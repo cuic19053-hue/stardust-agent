@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from typing import Any, Iterator
 
-from .agent import ModelUnavailable
+from .agent import ModelRequestRejected, ModelUnavailable
+from .storage import InsufficientCreditsError
 
 
 def model_events(agent: Any, project_id: str, payload: dict[str, Any], *, stream: bool) -> Iterator[dict[str, Any]]:
@@ -24,10 +25,14 @@ def model_events(agent: Any, project_id: str, payload: dict[str, Any], *, stream
             yield {"type": "delta", "text": response["message"]["content"]}
         yield response
         return
-    for event in _model_events(agent, project_id, payload, stream=stream):
-        if event["type"] == "response":
-            journal.record(idx, event)
-        yield event
+    try:
+        for event in _model_events(agent, project_id, payload, stream=stream):
+            if event["type"] == "response":
+                journal.record(idx, event)
+            yield event
+    except (ModelRequestRejected, InsufficientCreditsError):
+        journal.reject_model(idx)
+        raise
 
 
 def _model_events(agent: Any, project_id: str, payload: dict[str, Any], *, stream: bool) -> Iterator[dict[str, Any]]:

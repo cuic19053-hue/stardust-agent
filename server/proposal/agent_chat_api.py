@@ -13,8 +13,10 @@ from .review_runs import digest
 
 def trial_operation(store, user_id):
     journal = active_journal.get()
-    return (journal.execute("trial", {}, lambda: store.consume_free_chat(user_id))
-            if journal else store.consume_free_chat(user_id))
+    if journal:
+        journal.trial_user_id = user_id
+        return journal.execute("trial", {}, lambda: store.consume_free_chat(user_id))
+    return store.consume_free_chat(user_id)
 
 
 def refund_legacy_trial(store, user_id):

@@ -61,6 +61,48 @@ def test_agent_known_steps_resume_once_and_completion_is_atomic(cloud_db):
     assert db("select count(*) from agent_private.operations") == "0"
 
 
+def test_first_rejected_model_returns_only_its_own_trial(cloud_db):
+    db = cloud_db
+    owner = "00000000-0000-0000-0000-000000000003"
+    db(f"insert into auth.users(id,email) values('{owner}','qa@gmail.com');"
+       f"insert into projects(id,owner_id) values('trial','{owner}')")
+    args = request(db)
+    args["snapshot"]["project"]["id"] = "trial"
+
+    def rpc(action, **params):
+        return turn(db, action, {**params, "project_id": "trial"}, owner=owner)
+
+    task = rpc("open", **args)
+    def begin(idx, kind):
+        return rpc("begin", id=task["id"], idx=idx, kind=kind, request_hash="a" * 64)
+
+    def record(idx, result):
+        return rpc("record", id=task["id"], idx=idx, result=result)
+
+    def consume():
+        return int(db(f"select public.workbench_consume_free_chat('{owner}')"))
+
+    def remaining():
+        return int(db(f"select free_chat_count from workbench_credit_wallets where user_id='{owner}'"))
+
+    assert remaining() == 3
+    assert not begin(0, "trial")["cached"]
+    record(0, consume())
+    begin(1, "model")
+    record(1, {"type": "provider_rejected"})
+    assert remaining() == 3
+    assert "conflict" in record(1, {"type": "provider_rejected"})
+    assert remaining() == 3
+    assert not begin(0, "trial")["cached"]
+    record(0, consume())
+    begin(1, "model")
+    record(1, {"type": "response", "message": {"content": "已返回结果"}})
+    begin(2, "model")
+    record(2, {"type": "provider_rejected"})
+    assert remaining() == 2
+    assert begin(0, "trial")["cached"]
+
+
 def test_agent_unknown_call_and_changed_inputs_cannot_be_reexecuted(cloud_db):
     db = cloud_db
     args = request(db)
