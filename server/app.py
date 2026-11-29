@@ -2364,6 +2364,8 @@ def _chat_model_response(project_id, payload, request, fields):
     if cfg is not None and cfg.provider == "preset":
         wallet = store.get_workbench_credit_balance(user_id)
         if active_journal.get() or (wallet.get("trial_eligible") and wallet["free_chat_count"] > 0):
+            if not _platform_bundle_ready():
+                raise HTTPException(status_code=503, detail="工作台服务账户与实际用量结算尚未接通")
             # The atomic store operation rechecks eligibility in case recharge
             # races this balance read.
             remaining_free = trial_operation(store, user_id)
@@ -2379,10 +2381,6 @@ def _chat_model_response(project_id, payload, request, fields):
             .get("free_chat_count", 0)
         )
         if is_free:
-            if not _platform_bundle_ready():
-                # No model request was started, so restore the reserved trial.
-                refund_legacy_trial(store, user_id)
-                raise HTTPException(status_code=503, detail="工作台服务账户与实际用量结算尚未接通")
             stream_candidate = OllamaAgent(
                 store, tools,
                 base_url=os.environ["WOPALLY_MODEL_BASE_URL"].rstrip("/"),
@@ -2438,8 +2436,6 @@ def _chat_model_response(project_id, payload, request, fields):
 
     try:
         if is_free:
-            if not _platform_bundle_ready():
-                raise HTTPException(status_code=503, detail="工作台服务账户与实际用量结算尚未接通")
             candidate = OllamaAgent(
                 store, tools,
                 base_url=os.environ["WOPALLY_MODEL_BASE_URL"].rstrip("/"),

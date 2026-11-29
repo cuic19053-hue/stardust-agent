@@ -65,6 +65,7 @@ def material_digest(snapshot):
 class AgentJournal:
     def __init__(self, store, project_id, key, profile, message):
         self.store, self.project_id = store, project_id
+        self.trial_user_id = None
         self.index, self.lease, self.task_id = 0, secrets.token_hex(32), ""
         self.cloud = hasattr(store, "_rest")
         if os.environ.get("VERCEL") and not self.cloud:
@@ -245,6 +246,28 @@ class AgentJournal:
             if not db.execute("UPDATE agent_operations SET status='completed',result=? WHERE turn_id=? AND idx=? AND status='started'",
                               (encoded, self.task_id, idx)).rowcount:
                 raise JournalConflict("步骤结果已被其他执行记录。")
+
+    def reject_model(self, idx):
+        if self.cloud:
+            self.rpc("record", idx=idx, result={"type": "provider_rejected"})
+            return
+        with self.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._fence(db)
+            removed = db.execute(
+                "DELETE FROM agent_operations WHERE turn_id=? AND idx=? AND kind='model' AND status='started'",
+                (self.task_id, idx),
+            ).rowcount
+            if not removed or db.execute(
+                "SELECT 1 FROM agent_operations WHERE turn_id=? AND kind='model'", (self.task_id,),
+            ).fetchone():
+                return
+            trial = db.execute(
+                "DELETE FROM agent_operations WHERE turn_id=? AND kind='trial' AND status='completed' RETURNING result",
+                (self.task_id,),
+            ).fetchone()
+            if trial and json.loads(trial["result"]) >= 0:
+                self.store.refund_free_chat_in(db, self.trial_user_id)
 
     def execute(self, kind, request, call):
         idx, operation = self.begin(kind, request)

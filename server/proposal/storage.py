@@ -1115,20 +1115,20 @@ class Store:
 
     def refund_free_chat(self, user_id: str) -> int:
         user_id = str(user_id or "").strip()
-        now = utc_now()
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute(
-                "SELECT * FROM workbench_credit_wallets WHERE user_id = ?", (user_id,)
-            ).fetchone()
-            if not row or not normalize_trial_wallet(dict(row))["trial_eligible"]:
-                return 0
-            db.execute(
-                "UPDATE workbench_credit_wallets SET free_chat_count = MIN(3, free_chat_count + 1), updated_at = ? WHERE user_id = ?",
-                (now, user_id),
-            )
-            row = db.execute("SELECT free_chat_count FROM workbench_credit_wallets WHERE user_id = ?", (user_id,)).fetchone()
-            return int(row["free_chat_count"]) if row else 0
+            return self.refund_free_chat_in(db, user_id)
+
+    @staticmethod
+    def refund_free_chat_in(db, user_id: str) -> int:
+        row = db.execute("SELECT * FROM workbench_credit_wallets WHERE user_id=?", (user_id,)).fetchone()
+        if not row or not normalize_trial_wallet(dict(row))["trial_eligible"]:
+            return 0
+        row = db.execute(
+            "UPDATE workbench_credit_wallets SET free_chat_count=MIN(3,free_chat_count+1), updated_at=? "
+            "WHERE user_id=? RETURNING free_chat_count", (utc_now(), user_id),
+        ).fetchone()
+        return int(row["free_chat_count"])
 
     def get_workbench_credit_transactions(self, user_id: str, limit: int = 30) -> list[dict[str, Any]]:
         with self.connect() as db:

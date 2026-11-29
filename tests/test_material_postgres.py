@@ -532,6 +532,7 @@ from cloud_review_postgres_cases import (  # noqa: E402,F401
     test_scheduler_pause_invalidates_leases_and_resumes_only_safe_work as test_review_scheduler_pause,
 )
 from agent_journal_postgres_cases import (  # noqa: E402,F401
+    test_first_rejected_model_returns_only_its_own_trial,
     test_agent_rpc_private_owner_and_backend_boundaries,
     test_agent_known_steps_resume_once_and_completion_is_atomic,
     test_agent_reference_history_and_cross_device_receipts,

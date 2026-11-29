@@ -162,6 +162,21 @@ class ModelUnavailable(RuntimeError):
     pass
 
 
+class ModelRequestRejected(ModelUnavailable):
+    """The provider definitively rejected this request before returning output."""
+
+
+def _http_model_error(code: int, platform: bool, rejected: bool) -> ModelUnavailable:
+    if platform and code in {401, 403}:
+        message = (f"平台模型通道暂时拒绝请求（HTTP {code}），不是你的积分不足。"
+                   "请稍后重试或联系管理员检查平台通道；无需修改个人 API Key。")
+    elif platform and code == 400:
+        message = "平台模型通道暂时无法受理请求（HTTP 400），请稍后重试。"
+    else:
+        message = f"模型服务返回 HTTP {code}。请检查 API 地址、密钥、模型名和账户额度。"
+    return ModelRequestRejected(message) if rejected else ModelUnavailable(message)
+
+
 class OllamaAgent:
     def __init__(
         self,
@@ -326,16 +341,10 @@ class OllamaAgent:
                 if exc.code == 429 and attempt < attempts - 1:
                     time.sleep(0.5 * (attempt + 1))
                     continue
-                if usage_request_id and exc.code in DEFINITE_HTTP_REJECTIONS:
+                rejected = exc.code in DEFINITE_HTTP_REJECTIONS
+                if usage_request_id and rejected:
                     self.meter.refund(usage_request_id)
-                if self.platform_transport and exc.code in {401, 403}:
-                    raise ModelUnavailable(
-                        f"平台模型通道暂时拒绝请求（HTTP {exc.code}），不是你的积分不足。"
-                        "请稍后重试或联系管理员检查平台通道；无需修改个人 API Key。"
-                    ) from exc
-                raise ModelUnavailable(
-                    f"模型服务返回 HTTP {exc.code}。请检查 API 地址、密钥、模型名和账户额度。"
-                ) from exc
+                raise _http_model_error(exc.code, self.platform_transport, rejected) from exc
             except (TimeoutError, urllib.error.URLError, OSError, http.client.HTTPException) as exc:
                 # A timed-out POST may already be running upstream. Never
                 # automatically issue the same paid inference again.
@@ -599,17 +608,10 @@ class OllamaAgent:
                         and not full_content and not tool_calls_dict):
                     time.sleep(0.5 * (attempt + 1))
                     continue
-                if (usage_request_id and exc.code in DEFINITE_HTTP_REJECTIONS
-                        and not full_content and not tool_calls_dict):
+                rejected = exc.code in DEFINITE_HTTP_REJECTIONS and not full_content and not tool_calls_dict
+                if usage_request_id and rejected:
                     self.meter.refund(usage_request_id)
-                if self.platform_transport and exc.code in {401, 403}:
-                    raise ModelUnavailable(
-                        f"平台模型通道暂时拒绝请求（HTTP {exc.code}），不是你的积分不足。"
-                        "请稍后重试或联系管理员检查平台通道；无需修改个人 API Key。"
-                    ) from exc
-                raise ModelUnavailable(
-                    f"模型服务返回 HTTP {exc.code}。请检查 API 地址、密钥、模型名和账户额度。"
-                ) from exc
+                raise _http_model_error(exc.code, self.platform_transport, rejected) from exc
             except (TimeoutError, urllib.error.URLError, OSError, http.client.HTTPException) as exc:
                 if stream_complete:
                     break

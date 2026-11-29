@@ -77,6 +77,38 @@ def test_free_preset_chat_uses_platform_transport_without_deducting_credits(
     assert store.pending_workbench_usage("local_user") == []
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_durable_rejection_restores_trial_and_same_request_can_succeed(workspace, monkeypatch, stream):
+    from proposal import agent as agent_module
+    client, store, *_ = workspace
+    project_id = create_project(client)
+    monkeypatch.setattr(app_module, "_platform_bundle_ready", lambda: True)
+    monkeypatch.setenv("WOPALLY_MODEL_BASE_URL", "https://api.wopally.cn/v1")
+    monkeypatch.setenv("WOPALLY_WORKBENCH_API_KEY", "test-platform-key")
+    calls = []
+
+    def upstream(request, timeout=0):
+        calls.append(1)
+        if len(calls) == 1:
+            raise urllib.error.HTTPError(request.full_url, 400, "Rejected", {}, io.BytesIO(b"invalid model"))
+        if stream:
+            return io.BytesIO(b'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+        return io.BytesIO(b'{"choices":[{"message":{"role":"assistant","content":"ok"}}]}')
+
+    monkeypatch.setattr(agent_module, "wopally_urlopen", upstream)
+    body = {"message": "请给校园节水实验起一个名字", "llm_config": {"provider": "preset"},
+            "stream": stream, "idempotency_key": "qa-retry"}
+    path = f"/api/projects/{project_id}/chat"
+    failed = client.post(path, json=body)
+    assert "HTTP 400" in failed.text
+    assert store.get_workbench_credit_balance("local_user")["free_chat_count"] == 3
+    for _ in range(2):
+        answered = client.post(path, json=body)
+        assert answered.status_code == 200 and "ok" in answered.text
+        assert store.get_workbench_credit_balance("local_user")["free_chat_count"] == 2
+    assert len(calls) == 2
+
+
 def test_failed_free_preset_chat_restores_free_attempt_and_preserves_balance(workspace, monkeypatch):
     client, store, _retriever, _tools, _agent = workspace
     import proposal.agent as agent_module
