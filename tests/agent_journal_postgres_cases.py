@@ -19,6 +19,9 @@ def request(db, key="d", history=None):
 
 def test_agent_rpc_private_owner_and_backend_boundaries(cloud_db):
     db = cloud_db
+    for schema in ("agent_private", "review_private"):
+        assert db(f"select has_schema_privilege('authenticated','{schema}','usage')") == "f"
+    assert user(db, "list")["current_fingerprint"]
     turn(db, "open", request(db), secret="wrong", ok=False)
     turn(db, "open", request(db), owner=OTHER, ok=False)
     assert db("set role authenticated; select * from agent_private.turns", ok=False) == ""
@@ -28,6 +31,8 @@ def test_agent_rpc_private_owner_and_backend_boundaries(cloud_db):
     assert db("select count(*) from messages where project_id='p' and role='user'") == "1"
     assert "conflict" in turn(db, "open", request(db))
     assert "snapshot" not in turn(db, "list")[0]
+    db("revoke execute on function agent_private.api(text,text,jsonb) from authenticated")
+    turn(db, "list", ok=False)
 
 
 def test_agent_known_steps_resume_once_and_completion_is_atomic(cloud_db):

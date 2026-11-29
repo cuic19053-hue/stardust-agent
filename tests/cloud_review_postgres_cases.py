@@ -63,6 +63,10 @@ def cloud_db(sql, monkeypatch):
                      "20261117180705_agent_review_evidence_and_turn_recovery.sql",
                      "20261128070750_agent_turn_version_references.sql"):
         sql((ROOT / "supabase/migrations" / filename).read_text())
+    # Production backup hardening removed private schema lookup from authenticated.
+    sql("revoke usage on schema agent_private, review_private from authenticated")
+    dispatch = next((ROOT / "supabase/migrations").glob("*_restore_workbench_user_rpc_dispatch.sql"))
+    sql(dispatch.read_text())
     sql(f"""update workbench_backend_capability set secret_hash=sha256(convert_to('{BACKEND}','UTF8'));
       select public.workbench_grant_payment_credits('{UID}','isolated-review-fixture',1000000);
       update projects set state_json='{{"skill_id":"innovation-research","budget":"2000元"}}',
