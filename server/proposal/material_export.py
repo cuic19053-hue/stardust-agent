@@ -135,7 +135,7 @@ class BodyRegion:
 
 def export_material(store, project_id: str, folder: Path) -> dict[str, Any]:
     from .exporter import (_fill_labeled_tables, _fill_labeled_paragraphs, _replace_tokens,
-                           _match_section_id, _student_template_project, _template_unfilled_fields,
+                           _student_template_project, _template_unfilled_fields,
                            ensure_grant_income_export_safe, _open_word_template)
     folder.mkdir(parents=True, exist_ok=True)
     project = store.project_for_export(project_id) if hasattr(store, "project_for_export") else store.get_project(project_id)
@@ -162,28 +162,11 @@ def export_material(store, project_id: str, folder: Path) -> dict[str, Any]:
         warnings.append("学校模板暂不可用或无法打开；已使用通用格式保留正文，请重新上传模板并核对格式。")
     if used_template:
         document = template_document
-        regions = [(document, p) for p in document.paragraphs]
-        for table in document.tables:
-            for row in table.rows:
-                for cell in row.cells:
-                    regions.extend((cell, p) for p in cell.paragraphs)
-        for parent, paragraph in regions:
-            for sid in re.findall(r"\{\{section:([a-zA-Z0-9_-]+)\}\}", paragraph.text):
-                if sid not in project["sections"]:
-                    continue
-                token_sections.add(sid)
-                paragraph_anchors[sid] = (parent, paragraph)
-        # Locate original template regions before replacing their labels.
-        for table in document.tables:
-            for row in table.rows:
-                if len(row.cells) >= 2:
-                    sid = _match_section_id(row.cells[0].text, project)
-                    if sid:
-                        containers[sid] = row.cells[1]
-        replaced = _replace_tokens(document, project)
-        filled = _fill_labeled_tables(document, project) | _fill_labeled_paragraphs(document, project) | token_sections
-        for sid in token_sections:
-            parent, paragraph = paragraph_anchors[sid]
+        # Use destinations actually written by the shared form filler. Rescanning
+        # labels here can select a merged heading or a reserved approval cell.
+        replaced = _replace_tokens(document, project, token_sections, paragraph_anchors)
+        filled = _fill_labeled_tables(document, project, containers) | _fill_labeled_paragraphs(document, project) | token_sections
+        for sid, (parent, paragraph) in paragraph_anchors.items():
             # Keep template paragraph properties; replace only generated body.
             residual = paragraph.text.replace(str(project["sections"].get(sid) or "待补充"), "", 1)
             paragraph.clear()

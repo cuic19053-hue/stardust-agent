@@ -479,12 +479,10 @@ def _write_slot(paragraphs, value, row=None):
             flag.getparent().remove(flag)
 
 
-def _fill_budget_total(table, rows, project):
+def _fill_budget_amounts(table, rows, project):
     # A total is writable only in a column explicitly denominated in yuan.
     # Other columns can contain subtotals, commentary or the approved amount.
-    raw = str(project["state"].get("budget", "")).strip()
-    amount = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(万)?元", raw)
-    if not amount or not rows:
+    if not rows:
         return
     previous = table._tbl.getprevious()
     heading = Paragraph(previous, table._parent).text if previous is not None and previous.tag == qn("w:p") else ""
@@ -497,17 +495,21 @@ def _fill_budget_total(table, rows, project):
                 columns.append(cell._tc.grid_offset)
     if len(columns) != 1:
         return
-    totals = [cells for cells in rows[1:] if cells and _form_label(cells[0].text) in {"预算经费总额", "合计", "总计"}]
-    if len(totals) != 1:
-        return
-    for target in totals[0][1:]:
-        if (target._tc.grid_offset == columns[0] and target._tc.grid_span == 1 and not target._tc.vMerge
-                and not target._tc.xpath(_SPECIAL_XML) and all(_available(p) for p in target.paragraphs)):
-            yuan = Decimal(amount[1]) * (10000 if amount[2] else 1)
-            _write_slot(target.paragraphs, format(yuan, "f"))
+    for key, labels in (("budget", {"预算经费总额", "合计", "总计"}),
+                        ("equipment_budget", {"设备费", "设备购置费"})):
+        raw = str(project["state"].get(key, "")).strip()
+        amount = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(万)?元", raw)
+        targets = [cells for cells in rows[1:] if cells and _form_label(cells[0].text) in labels]
+        if not amount or len(targets) != 1:
+            continue
+        for target in targets[0][1:]:
+            if (target._tc.grid_offset == columns[0] and target._tc.grid_span == 1 and not target._tc.vMerge
+                    and not target._tc.xpath(_SPECIAL_XML) and all(_available(p) for p in target.paragraphs)):
+                yuan = Decimal(amount[1]) * (10000 if amount[2] else 1)
+                _write_slot(target.paragraphs, format(yuan, "f"))
 
 
-def _replace_tokens(document: Document, project: dict[str, Any], filled_sections=None) -> int:
+def _replace_tokens(document: Document, project: dict[str, Any], filled_sections=None, anchors=None) -> int:
     replacements = {
         "project_name": str(project["state"].get("project_name", "待补充")),
         "project_level": str(project.get("level", "待补充")),
@@ -526,7 +528,7 @@ def _replace_tokens(document: Document, project: dict[str, Any], filled_sections
                 replacements[label] = value
     count = 0
 
-    def replace_in_paragraph(paragraph) -> None:
+    def replace_in_paragraph(paragraph, parent) -> None:
         nonlocal count
         # Join/split runs so styled Word templates still retain the paragraph style.
         original = paragraph.text
@@ -540,6 +542,8 @@ def _replace_tokens(document: Document, project: dict[str, Any], filled_sections
         for key, value in project["sections"].items():
             token = f"{{{{section:{key}}}}}"
             if token in changed:
+                if anchors is not None and original.strip() == token:
+                    anchors[key] = (parent, paragraph)
                 changed = changed.replace(token, str(value or "待补充"))
                 if filled_sections is not None and str(value or "").strip():
                     filled_sections.add(key)
@@ -549,7 +553,7 @@ def _replace_tokens(document: Document, project: dict[str, Any], filled_sections
             count += 1
 
     for paragraph in document.paragraphs:
-        replace_in_paragraph(paragraph)
+        replace_in_paragraph(paragraph, document)
     for table in document.tables:
         if _reserved_table(table):
             continue
@@ -558,7 +562,7 @@ def _replace_tokens(document: Document, project: dict[str, Any], filled_sections
                 continue
             for cell in cells:
                 for paragraph in cell.paragraphs:
-                    replace_in_paragraph(paragraph)
+                    replace_in_paragraph(paragraph, cell)
     return count
 
 
@@ -592,13 +596,13 @@ def _template_unfilled_fields(document: Document) -> list[str]:
     return found[:50]
 
 
-def _fill_labeled_tables(document: Document, project: dict[str, Any]) -> set[str]:
+def _fill_labeled_tables(document: Document, project: dict[str, Any], destinations=None) -> set[str]:
     filled_sections: set[str] = set()
     tables = [(table, _physical_rows(table)) for table in document.tables if not _reserved_table(table)]
     originals = {cell._tc: cell.text for _, rows in tables for cells in rows for cell in cells}
     labels = Counter(_form_label(text) for text in originals.values())
     for table, rows in tables:
-        _fill_budget_total(table, rows, project)
+        _fill_budget_amounts(table, rows, project)
         for index, cells in enumerate(rows):
             if any(_RESERVED.search(c.text) for c in cells):
                 continue
@@ -631,6 +635,8 @@ def _fill_labeled_tables(document: Document, project: dict[str, Any]) -> set[str
                 _write_slot(target.paragraphs, value, target_row)
                 if field[0] == "section":
                     filled_sections.add(field[1])
+                    if destinations is not None:
+                        destinations.setdefault(field[1], target)
 
             # Some forms put several numbered titles and blank writing lines
             # inside one large cell. Resolve the slots before inserting any text.

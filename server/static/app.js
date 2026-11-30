@@ -1067,6 +1067,8 @@
   function showAuthGate(message = "") {
     $("#intakeCandidates")?.replaceChildren();
     $("#intakeArchive")?.replaceChildren();
+    $("#factUpdatePreview")?.replaceChildren();
+    if ($("#previewFactUpdate")) $("#previewFactUpdate").hidden = true;
     state.appStarted = false;
     $("#appShell").classList.add("hidden");
     $("#authGate").classList.remove("hidden");
@@ -2433,6 +2435,20 @@
       factFormProjectId = project.id;
       $("#factsEditor").classList.toggle("hidden", !draft.entries.size);
     }
+    $("#previewFactUpdate").hidden = !project.state?._pending_fact_update;
+    const updatePreview = $("#factUpdatePreview");
+    updatePreview.replaceChildren();
+    const latest = project.state?._fact_updates?.at(-1);
+    if (latest) {
+      const note = document.createElement("p");
+      note.textContent = "上次已同步：" + latest.quote;
+      updatePreview.append(note);
+      for (const row of latest.manual || []) {
+        const item = document.createElement("p");
+        item.textContent = row.title + " 仍需核对：" + row.text;
+        updatePreview.append(item);
+      }
+    }
     renderIntakeArchive();
     updateIntakeModelNote();
     const facts = { ...(state.project?.state?.confirmed_facts || {}) };
@@ -2456,7 +2472,7 @@
       box.className = `fact-chip ${val ? "" : "missing"} clickable`;
       box.title = val ? "点击展开编辑该字段" : "点击展开编辑并补充该字段";
       const label = document.createElement("small");
-      label.textContent = labels[key] || key.replace(/_/g, " ");
+      label.textContent = labels[key] || (key === "equipment_budget" ? "设备费预算" : key.replace(/_/g, " "));
       const value = document.createElement("span");
       value.textContent = val || "待补充 ＋";
       box.append(label, value);
@@ -3069,6 +3085,52 @@
       draft.saving = false;
       if (state.project?.id === view.id && factEdits.tracked(view.id, draft)) renderFactDraftStatus(state.project, draft);
     }
+  }
+
+  async function previewFactUpdate() {
+    const id = state.project?.id;
+    if (!id) return;
+    const owner = state.authSession?.user?.id;
+    const active = () => chatProjectIsActive(id) && owner === state.authSession?.user?.id;
+    const endpoint = "/api/projects/" + id + "/fact-update";
+    try {
+      await flushDraftEdits();
+      if (!active()) return;
+      const { plan } = await api(endpoint);
+      if (!active()) return;
+      if (!plan) { await loadProject(id); return; }
+      const root = $("#factUpdatePreview");
+      root.replaceChildren();
+      const line = value => {
+        const el = document.createElement("p");
+        el.textContent = value;
+        root.append(el);
+      };
+      line("本次口述：" + plan.quote);
+      const names = { budget: "项目总预算", equipment_budget: "设备费预算", duration: "项目周期" };
+      for (const [key, value] of Object.entries(plan.changes))
+        line(names[key] + "：" + (plan.previous[key] || "尚未填写") + " → " + (value || "撤回"));
+      for (const row of plan.impacts) line(row.title + "：" + (row.before || "新增") + " → " + row.after);
+      for (const row of plan.manual) line(row.title + " 需手动核对：" + row.text);
+      const save = button("确认并同步到草稿", "button button-primary button-small");
+      save.onclick = async () => {
+        if (!active()) return;
+        save.disabled = true;
+        try {
+          await flushDraftEdits();
+          if (!active()) return;
+          await api(endpoint, { method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token: plan.token }) });
+          if (active()) {
+            clearExportArtifacts();
+            window.MaterialPilot?.invalidateArtifacts?.();
+            await loadProject(id);
+            if (active()) toast("事实和对应草稿已同步。");
+          }
+        } catch (error) { if (active()) { save.disabled = false; toast(error.message, true); } }
+      };
+      root.append(save);
+    } catch (error) { if (active()) toast(error.message, true); }
   }
 
   function intakeCard(record) {
@@ -5696,6 +5758,7 @@
       if (e.target.files?.[0]) handleLeaderPhotoUpload(e.target.files[0]);
     });
     $("#removeLeaderPhotoBtn")?.addEventListener("click", handleLeaderPhotoDelete);
+    $("#previewFactUpdate").addEventListener("click", previewFactUpdate);
     $("#proposeIntakeBtn").addEventListener("click", proposeIntake);
     $("#proposeFactsBtn").addEventListener("click", proposeFacts);
     $("#paperSearchBtn").addEventListener("click", () => searchSources("paper"));
