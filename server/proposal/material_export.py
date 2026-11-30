@@ -136,7 +136,7 @@ class BodyRegion:
 def export_material(store, project_id: str, folder: Path) -> dict[str, Any]:
     from .exporter import (_fill_labeled_tables, _fill_labeled_paragraphs, _replace_tokens,
                            _student_template_project, _template_unfilled_fields,
-                           ensure_grant_income_export_safe, _open_word_template)
+                           ensure_grant_income_export_safe, _open_word_template, _style_generated_table)
     folder.mkdir(parents=True, exist_ok=True)
     project = store.project_for_export(project_id) if hasattr(store, "project_for_export") else store.get_project(project_id)
     project = {**project, "sections": visible_section_text(project)}
@@ -340,7 +340,8 @@ def export_material(store, project_id: str, folder: Path) -> dict[str, Any]:
         else:
             container = body_container
             heading = _text(container, f"{chapter_number(index)}、{section['title']}", heading=True)
-            heading.style = document.styles["Heading 1"]
+            if "Heading 1" in document.styles:
+                heading.style = document.styles["Heading 1"]
         content = project["sections"].get(sid) or "【待补充：本章内容】"
         section_blocks = blocks(content)
         explicit_ids = {b["id"] for b in section_blocks if b["type"] == "figure"}
@@ -360,7 +361,7 @@ def export_material(store, project_id: str, folder: Path) -> dict[str, Any]:
                 cap.paragraph_format.keep_with_next = True
                 rows = block["rows"]
                 table = container.add_table(rows=0, cols=max(map(len, rows)))
-                table.style = "Table Grid"
+                _style_generated_table(document, table)
                 for row in rows:
                     cells = table.add_row().cells
                     for k, value in enumerate(row):

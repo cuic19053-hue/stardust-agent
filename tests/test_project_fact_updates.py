@@ -29,6 +29,9 @@ def chat(client, base, message, **kwargs):
 def test_chat_correction_all_the_way_to_word(project_api, tmp_path, monkeypatch):
     client, store, p, base = project_api
     template = Document()
+    # Converted official forms can omit even Word's built-in heading styles.
+    for name in ("Heading 1", "Heading 2", "List Bullet", "List Number", "Table Grid"):
+        template.styles[name].delete()
     slot = template.add_table(1, 2)
     slot.cell(0, 0).text = "项目摘要"
     amounts = template.add_table(3, 2)

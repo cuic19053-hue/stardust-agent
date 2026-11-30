@@ -741,6 +741,33 @@ def _fill_labeled_paragraphs(document: Document, project: dict[str, Any]) -> set
     return filled_sections
 
 
+def _add_heading(document, text, level):
+    if f"Heading {level}" in document.styles:
+        return document.add_heading(text, level)
+    paragraph = document.add_paragraph()
+    paragraph.paragraph_format.keep_with_next = True
+    outline = OxmlElement("w:outlineLvl")
+    outline.set(qn("w:val"), str(level - 1))
+    paragraph._p.get_or_add_pPr().append(outline)
+    run = paragraph.add_run(text)
+    run.bold = True
+    run.font.size = Pt(16 if level == 1 else 14)
+    return paragraph
+
+
+def _style_generated_table(document, table):
+    if "Table Grid" in document.styles:
+        table.style = "Table Grid"
+        return
+    borders = OxmlElement("w:tblBorders")
+    for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        line = OxmlElement("w:" + edge)
+        line.set(qn("w:val"), "single")
+        line.set(qn("w:sz"), "4")
+        borders.append(line)
+    table._tbl.tblPr.append(borders)
+
+
 def _append_draft(
     document: Document,
     project: dict[str, Any],
@@ -759,10 +786,10 @@ def _append_draft(
     if not project.get("_used_template") and personal_letter:
         titles = [str(item.get("title", "")) for item in project.get("outline", [])]
         if not (len(titles) == 1 and skill_name in titles[0]):
-            heading = document.add_heading(f"{skill_name}申请书", level=1)
+            heading = _add_heading(document, f"{skill_name}申请书", level=1)
             heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
     elif not project.get("_used_template"):
-        title = document.add_heading(f"{skill_name}（草稿）", level=1)
+        title = _add_heading(document, f"{skill_name}（草稿）", level=1)
         title.alignment = WD_ALIGN_PARAGRAPH.CENTER
         notice = document.add_paragraph(
             "草稿：提交前请核对学校最新通知、全部事实与文献来源。文中“待补充”内容不得直接提交。"
@@ -780,7 +807,7 @@ def _append_draft(
             continue
         section_title = section.get("title", section_id or "未命名章节")
         content = str(project["sections"].get(section_id, "") or "待补充：请提供与本章节相关的真实信息。")
-        document.add_heading(section_title, level=2 if project.get("_used_template") else 1)
+        _add_heading(document, section_title, level=2 if project.get("_used_template") else 1)
         lines = content.splitlines()
         index = 0
         while index < len(lines):
@@ -801,7 +828,7 @@ def _append_draft(
                 if rows:
                     col_count = max(len(row) for row in rows)
                     table = document.add_table(rows=0, cols=col_count)
-                    table.style = "Table Grid"
+                    _style_generated_table(document, table)
                     for row in rows:
                         cells = table.add_row().cells
                         for cell_index in range(col_count):
@@ -814,9 +841,9 @@ def _append_draft(
 
     diagrams = project["diagrams"]
     if diagrams:
-        document.add_heading("技术路线与项目图示" if research_project else "材料图示", level=1)
+        _add_heading(document, "技术路线与项目图示" if research_project else "材料图示", level=1)
         for diagram in diagrams:
-            document.add_heading(diagram.get("title", "项目流程图"), level=2)
+            _add_heading(document, diagram.get("title", "项目流程图"), level=2)
             preview = Path(diagram.get("preview", ""))
             if preview.is_file():
                 try:
@@ -827,9 +854,9 @@ def _append_draft(
             if nodes:
                 document.add_paragraph(" → ".join(str(node) for node in nodes))
     elif include_all and research_project:
-        document.add_heading("研究方案图表", level=1)
+        _add_heading(document, "研究方案图表", level=1)
         table = document.add_table(rows=2, cols=2)
-        table.style = "Table Grid"
+        _style_generated_table(document, table)
         table.cell(0, 0).text = "技术路线图"
         table.cell(0, 1).text = "待补充：确认研究步骤后生成可编辑图表。"
         table.cell(1, 0).text = "项目进度图"
@@ -842,7 +869,7 @@ def _append_draft(
         if d["kind"] == "photo" and d.get("id") != leader_photo_id and Path(d["stored_path"]).is_file()
     ]
     if image_docs:
-        document.add_heading("项目实践照片", level=1)
+        _add_heading(document, "项目实践照片", level=1)
         for item in image_docs:
             document.add_paragraph(f"图片：{item['original_name']}")
             try:
@@ -850,7 +877,7 @@ def _append_draft(
             except Exception:
                 document.add_paragraph(f"待补充：无法嵌入图片 {item['original_name']}，请检查文件。")
     elif include_all and research_project:
-        document.add_heading("项目实践照片", level=1)
+        _add_heading(document, "项目实践照片", level=1)
         placeholder = document.add_table(rows=1, cols=1)
         placeholder.cell(0, 0).text = (
             "待补充实验/调研照片\n请上传真实项目照片，并说明时间、地点、参与人员和照片内容。"
@@ -859,7 +886,7 @@ def _append_draft(
 
     references = project["state"].get("references", [])
     if references:
-        document.add_heading("参考文献（待核对）", level=1)
+        _add_heading(document, "参考文献（待核对）", level=1)
         for index, ref in enumerate(references, 1):
             if isinstance(ref, dict):
                 authors = ", ".join(ref.get("authors", [])) or "作者待核"
@@ -876,7 +903,7 @@ def _append_draft(
                 document.add_paragraph(f"[{index}] {ref}")
     official_sources = project["state"].get("official_sources", [])
     if official_sources:
-        document.add_heading("政策与学校通知来源", level=1)
+        _add_heading(document, "政策与学校通知来源", level=1)
         for index, source in enumerate(official_sources, 1):
             if isinstance(source, dict):
                 published = source.get("published_at") or source.get("year") or "发布日期待核"
@@ -885,19 +912,19 @@ def _append_draft(
                     f"{published} — {source.get('url', '')} （请核对通知年份和适用范围）"
                 )
     elif include_all and research_project:
-        document.add_heading("参考文献", level=1)
+        _add_heading(document, "参考文献", level=1)
         document.add_paragraph("待补充：请确认并补充真实、相关且已阅读的参考文献。")
 
 
 def _add_markdown_paragraph(document: Document, text: str) -> None:
     if text.startswith("### "):
-        document.add_heading(text[4:].strip(), level=3)
+        _add_heading(document, text[4:].strip(), level=3)
         return
     if text.startswith("## "):
-        document.add_heading(text[3:].strip(), level=2)
+        _add_heading(document, text[3:].strip(), level=2)
         return
     if text.startswith("# "):
-        document.add_heading(text[2:].strip(), level=2)
+        _add_heading(document, text[2:].strip(), level=2)
         return
     style = None
     body = text
@@ -907,7 +934,9 @@ def _add_markdown_paragraph(document: Document, text: str) -> None:
         numbered = re.match(r"^\d+[.)、]\s*(.+)$", text)
         if numbered:
             style, body = "List Number", numbered.group(1)
-    paragraph = document.add_paragraph(style=style) if style else document.add_paragraph()
+    if style and style not in document.styles:
+        style, body = None, text
+    paragraph = document.add_paragraph(style=style)
     for part in re.split(r"(\*\*.+?\*\*)", body):
         if not part:
             continue
@@ -999,7 +1028,7 @@ def _add_generic_cover(document: Document, project: dict[str, Any]) -> None:
         rows.append(("负责人照片", "PHOTO_ATTACHMENT"))
 
     table = document.add_table(rows=len(rows), cols=2)
-    table.style = "Table Grid"
+    _style_generated_table(document, table)
     table.alignment = 1
     for index, (label, value) in enumerate(rows):
         table.cell(index, 0).text = label
