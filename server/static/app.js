@@ -5218,7 +5218,8 @@
         const citation = claimEvidenceText(row);
         if (!citation) continue;
         const item = document.createElement("li");
-        item.textContent = `${row.evidence ? "已定位原文" : "待对照原文"}『${row.claim}』 · ${citation}`;
+        item.textContent = `${row.status === "matched_paraphrase" ? "改写与材料字段一致" : row.evidence ? "已定位原文" : "待对照原文"}『${row.claim}』 · ${citation}`;
+        if (row.suggestion) item.append(document.createTextNode(" " + row.suggestion));
         list.append(item);
       }
       for (const item of result.low_confidence_ocr || []) {
@@ -5336,6 +5337,7 @@
       for (const row of item.fact_checks || []) {
         const citation = claimEvidenceText(row);
         if (citation) note.textContent += ` 『${row.claim}』可对照 ${citation}`;
+        if (row.suggestion) note.textContent += " " + row.suggestion;
       }
       const editor = document.createElement("textarea");
       editor.value = item.content;

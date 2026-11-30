@@ -7,6 +7,7 @@ import os
 import re
 from collections import Counter, defaultdict
 
+from . import fact_wording
 from .documents import split_into_chunks
 from .knowledge import PublicKnowledgeRetriever, matching_sources
 from .review_evidence import claim_type
@@ -19,7 +20,8 @@ ELIGIBILITY = re.compile(r"申报资格|申请资格|符合.{0,6}(?:申报|申�
                          r"(?:申报|申请)(?:条件|对象|人须|人应|人需|人为)|不在申报之列")
 DEADLINE = re.compile(r"截止|(?:申报|申请|报送|提交|报名).{0,8}截至|申报时间|报送时间|\d日.{0,12}(?:前|之前).{0,12}(?:报送|提交|申报)")
 RESULT = re.compile(r"(?:已|已经)(?:经)?(?:开展|发表|获批|建成|验证|观测|测得)|(?:完成了|取得了)(?:观测|实验|测试|调研|成果)")
-LABEL = {"budget": "预算", "completed": "已完成成果", "eligibility": "申报资格", "deadline": "截止日期"}
+LABEL = {"budget": "预算", "completed": "已完成成果", "eligibility": "申报资格", "deadline": "截止日期",
+         "interview": "访谈", "award": "获奖主体", "event_date": "项目日期"}
 POLICY = {"eligibility", "deadline"}
 LIMIT = 80
 
@@ -35,6 +37,11 @@ def _types(text):
     if not set(kinds) & POLICY:
         if claim_type(text) == "completed_result" or RESULT.search(text):
             kinds.append("completed")
+    frame = fact_wording.parse(text)
+    if frame:
+        kind = "budget" if frame.kind == "expense" else frame.kind
+        if kind not in kinds:
+            kinds.append(kind)
     return kinds
 
 
@@ -59,12 +66,19 @@ def _statements(text):
     for line in text.splitlines():
         for match in re.finditer(r"(?:\[来源[：:][^\]\n]*\]|[^。！？；;])+[。！？；;]?", line):
             statement = match.group()
+            if CITATION.sub("", statement).strip().endswith(("？", "?")):
+                continue
             refs = [tuple(p.strip() for p in re.split("[，,]", value, maxsplit=1))
                     for value in CITATION.findall(statement)]
             claim = _key(CITATION.sub("", statement))
             claim = re.sub(r"^(?:[-*] |#{1,6} )", "", claim).replace("**", "").strip()
             for fact in _separate_facts(claim):
                 kinds = _types(fact)
+                if refs and not kinds:
+                    if re.search(r"访谈|走访|采访", fact):
+                        kinds.append("interview")
+                    elif re.search(r"获奖|荣获|获.{0,20}等奖", fact):
+                        kinds.append("award")
                 if kinds:
                     yield fact, kinds, refs
 
@@ -113,7 +127,7 @@ def eligible_documents(project, documents, history):
             and d.get("confirmation_origin") == "user" and not d.get("low_confidence_count")]
 
 
-def _private_passages(doc, wanted, cited_locations):
+def _private_passages(doc, wanted, cited_locations, topics):
     lines = [line.strip() for line in doc["extracted_text"].splitlines() if line.strip()]
     chunk_refs = {ref for ref in cited_locations if re.fullmatch(r"片段 [1-9]\d*", ref)}
     bounds = []
@@ -139,13 +153,18 @@ def _private_passages(doc, wanted, cited_locations):
         ref = page or f"行 {line_no}"
         for match in re.finditer(r"[^。！？；;]+[。！？；;]?", line):
             quote = match[0].strip()
+            if quote.endswith(("?", "？")):
+                continue
             key = _key(quote)
+            frame = fact_wording.parse(quote) if topics else None
+            if frame and (frame.kind, frame.topic) not in topics:
+                frame = None
             refs = {ref}
             refs.update(label for left, right, label in bounds
                         if left <= start + match.start() and start + match.end() <= right)
             for fact in _separate_facts(key):
-                if fact in wanted or refs & cited_locations:
-                    yield fact, ref, refs, quote
+                if fact in wanted or refs & cited_locations or frame:
+                    yield fact, ref, refs, quote, frame
 
 
 def source_version(evidence):
@@ -160,40 +179,72 @@ def _private_evidence(rows, documents, retrieved):
     by_claim = defaultdict(list)
     names = Counter(d["original_name"] for d in documents)
     comparisons = {}
+    # Per topic / citation keep at most two different readings. Two already
+    # establish ambiguity; never select a convenient one by document order.
+    readings = defaultdict(dict)
+    topics = {(frame.kind, frame.topic) for claim in wanted if (frame := fact_wording.parse(claim))}
     if not wanted:
-        return by_claim, comparisons, names
+        return by_claim, comparisons, names, readings
     for doc in sorted(documents, key=lambda d: d["id"]):
         hits = None if retrieved is None else [h for h in retrieved if h.get("document_id") == doc["id"]]
         if hits == []:
             continue
         name = doc["original_name"]
         locations = {ref[1] for ref in requested_refs if len(ref) == 2 and ref[0] == name}
+        hit_refs = {h.get("source_ref", "") for h in hits or []}
+        visible = defaultdict(list)
+        for hit in hits or []:
+            if hit.get("source_name") != name:
+                continue
+            for line in hit.get("text", "").splitlines():
+                line = LOCATOR.sub("", line.strip())
+                for match in re.finditer(r"[^。！？；;]+[。！？；;]?", line):
+                    visible[match[0].strip()].append(hit)
         seen = set()
         matched_here = set()
         digest = None
-        for key, ref, locators, quote in _private_passages(doc, wanted, locations):
+        for key, ref, locators, quote, frame in _private_passages(doc, wanted, locations | hit_refs, topics):
             aliases = {(name, locator) for locator in locators}
             cited = aliases & requested_refs
-            if hits is not None and not any(quote in h.get("text", "") for h in hits):
+            aligned_hits = []
+            if hits is not None:
+                # Bind both exact and semantic matches to the retrieved location.
+                aligned_hits = [h for h in visible.get(quote, ()) if h.get("source_ref") in locators]
+                if not aligned_hits:
+                    continue
+                seen_locators = {h["source_ref"] for h in aligned_hits}
+                cited = {marker for marker in cited if marker[1] in seen_locators}
+                aliases = {(name, locator) for locator in seen_locators}
+            if not frame and key not in wanted and (not cited or all(r in comparisons and comparisons[r] is None for r in cited)):
                 continue
-            if key not in wanted and (not cited or all(r in comparisons for r in cited)):
-                continue
-            if (not cited and key in matched_here) or (key, ref) in seen:
+            if not frame and ((not cited and key in matched_here) or (key, ref) in seen):
                 continue
             if digest is None:
                 digest = hashlib.sha256(doc["extracted_text"].encode()).hexdigest()
             evidence = {"document_id": doc["id"], "source_name": name, "source_ref": ref,
                         "quote": quote[:600], "source_sha256": digest, "review_revision": doc.get("review_revision"),
                         "project_id": doc["project_id"]}
-            if key in wanted:
+            if aligned_hits:
+                evidence["retrieved_chunk_id"] = aligned_hits[0].get("chunk_id")
+            if frame:
+                markers = [None, *cited] if names[name] == 1 else [None]
+                for marker in markers:
+                    options = readings[(frame.kind, frame.topic, marker)]
+                    if len(options) < 2:
+                        options.setdefault(frame, evidence)
+            if key in wanted and (key, ref) not in seen and (cited or key not in matched_here):
                 matched_here.add(key)
                 seen.add((key, ref))
                 by_claim[key].append((aliases, evidence))
             if names[name] == 1:
                 for marker in cited:
-                    comparisons.setdefault(marker, evidence)
+                    if marker not in comparisons:
+                        comparisons[marker] = evidence
+                    elif comparisons[marker] and comparisons[marker]["quote"] != evidence["quote"]:
+                        # A page is a location, not a choice of one of its sentences.
+                        comparisons[marker] = None
 
-    return by_claim, comparisons, names
+    return by_claim, comparisons, names, readings
 
 
 def _policy_evidence(project, store, public_hits):
@@ -210,12 +261,14 @@ def _policy_evidence(project, store, public_hits):
     return policies
 
 
-def audit_claims(project, sections, documents, *, retrieved=None, public_hits=None, store=None, saved=False):
+def audit_claims(project, sections, documents, *, retrieved=None, public_hits=None, store=None, saved=False, wording_only=False):
     """Inspect the exact saved text. A generated claim must also use evidence seen on that run."""
     rows = []
     truncated = False
     for sid, content in sections.items():
         for claim, kinds, refs in _statements(str(content)):
+            if wording_only and (set(kinds) & POLICY or not (refs or fact_wording.parse(claim))):
+                continue
             if len(rows) == LIMIT:
                 truncated = True
                 break
@@ -223,7 +276,7 @@ def audit_claims(project, sections, documents, *, retrieved=None, public_hits=No
         if truncated:
             break
 
-    by_claim, comparisons, names = _private_evidence(rows, documents, retrieved)
+    by_claim, comparisons, names, readings = _private_evidence(rows, documents, retrieved)
     policies = _policy_evidence(project, store, public_hits) if any(set(r["kinds"]) & POLICY for r in rows) else {}
 
     pinned = {}
@@ -248,8 +301,30 @@ def audit_claims(project, sections, documents, *, retrieved=None, public_hits=No
                       (refs <= aliases and (is_policy or names[ev["source_name"]] == 1))]
         evidence = next((ev for ev in candidates if previous and source_version(ev) == previous),
                         next(iter(candidates), None))
+        frame = None if is_policy else fact_wording.parse(claim)
+        status = "matched_original"
+        different = []
+        ambiguous = False
+        comparison = None
+        if frame and len(refs) <= 1 and (retrieved is None or refs <= retrieved_refs):
+            options = readings.get((frame.kind, frame.topic, next(iter(refs), None)), {})
+            if len(options) > 1:
+                evidence = None
+                ambiguous = True
+            elif not evidence and options:
+                original, comparison = next(iter(options.items()))
+                different = frame.differences(original)
+                if not different:
+                    evidence = comparison
+                    status = "matched_paraphrase"
+        if ambiguous:
+            row["wording_relation"] = "ambiguous"
+        elif different:
+            row.update(wording_relation="different", differences=different)
+        elif frame and evidence:
+            row["wording_relation"] = "equivalent"
         changed = previous is not None and (not evidence or source_version(evidence) != previous)
-        row["status"] = "matched_original" if evidence and not changed else "needs_review"
+        row["status"] = status if evidence and not changed else "needs_review"
         row["claim"] = claim[:240]
         if changed:
             row["warning"] = f"保存时绑定的原文版本或位置已变化，『{claim[:100]}』待核对。"
@@ -258,6 +333,14 @@ def audit_claims(project, sections, documents, *, retrieved=None, public_hits=No
             warnings.append(row["warning"])
         elif evidence:
             row["evidence"] = evidence
+        elif ambiguous:
+            row["warning"] = f"『{claim[:100]}』有多种材料表述，请确认适用记录或标注具体来源。"
+            warnings.append(row["warning"])
+        elif different:
+            row["cited_passage"] = comparison
+            row["suggestion"] = f"若采用这份记录，可将本句改为『{comparison['quote']}』。"
+            row["warning"] = f"『{claim[:100]}』与材料的{'、'.join(different)}表述不同，请核对。"
+            warnings.append(row["warning"])
         else:
             subject = "、".join(LABEL[k] for k in row["kinds"])
             reason = "缺少适用于本校、本年度和该赛道的正式条款" if is_policy else "需与已确认材料的对应原句核对"
