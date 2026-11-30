@@ -214,7 +214,7 @@ class CloudReviewModel:
         return len(json.dumps(content, ensure_ascii=False).encode()) + len(json.dumps(schema).encode()) < 60000
 
     def __call__(self, run, content, schema):
-        from .review_prompt import SYSTEM_PROMPT
+        from .review_prompt import prompt_for
         meter = WorkbenchMeter(ReviewMeterStore(self.rpc), run["owner_id"],
                                int(os.environ["WOPALLY_WORKBENCH_API_KEY_ID"]), run["project_id"])
         meter.background_reconciliation = True
@@ -228,7 +228,7 @@ class CloudReviewModel:
         candidate._execution_deadline = time.monotonic() + 45
         try:
             response = candidate._post("/api/chat", {"model": run["model"], "format": "json",
-                "messages": [{"role": "system", "content": SYSTEM_PROMPT + "\n输出结构：" + json.dumps(schema, ensure_ascii=False)},
+                "messages": [{"role": "system", "content": prompt_for(content) + "\n输出结构：" + json.dumps(schema, ensure_ascii=False)},
                              {"role": "user", "content": json.dumps(content, ensure_ascii=False)}],
                 "options": {"temperature": 0, "num_predict": 1400}}, timeout=42)
         except InsufficientCreditsError:

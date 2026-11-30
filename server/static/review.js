@@ -56,12 +56,35 @@
           list.append(item);
         }
         details.append(list);
+        const equivalent = (report.wording_checks || []).filter(row => row.status === "matched_paraphrase" && row.evidence);
+        if (equivalent.length) {
+          const checked = document.createElement("details");
+          checked.append(text("summary", `改写与材料字段一致（${equivalent.length} 句）`));
+          for (const row of equivalent) {
+            checked.append(text("p", row.claim), text("blockquote",
+              `${row.evidence.source_name} · ${row.evidence.source_ref}：${row.evidence.quote}`));
+          }
+          details.append(checked);
+        }
+        const undecided = (report.wording_checks || []).filter(row => row.status === "needs_review" && !row.wording_relation);
+        if (undecided.length) {
+          const open = document.createElement("details");
+          open.append(text("summary", `材料能否支持本句，仍需核对（${undecided.length} 句）`));
+          for (const row of undecided) {
+            open.append(text("p", row.claim));
+            const source = row.cited_passage;
+            if (source) open.append(text("blockquote", `${source.source_name} · ${source.source_ref}：${source.quote}`));
+          }
+          details.append(open);
+        }
         if (report.unverified_hypotheses?.length) {
           const pending = document.createElement("details");
           pending.append(text("summary", `待人工判断的 AI 线索（${report.unverified_hypotheses.length} 条，未计为已发现问题）`));
           for (const hypothesis of report.unverified_hypotheses) {
             pending.append(text("p", `尚未验证的模型推测：${hypothesis.problem}`));
             pending.append(text("blockquote", `对应草稿：${hypothesis.draft_quote}`));
+            if (hypothesis.wording_quote_bound && hypothesis.suggestion)
+              pending.append(text("p", "AI 建议，需核对后采用：" + hypothesis.suggestion));
             for (const source of hypothesis.citations || []) {
               pending.append(text("blockquote", `原文匹配，支持关系未验证：${source.source_name} · ${source.source_ref}：${source.quote}`));
             }

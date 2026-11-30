@@ -9,6 +9,7 @@ from typing import Any, Literal, TypedDict
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, ConfigDict, Field
 
+from .claim_audit import CITATION, audit_claims, eligible_documents
 from .review_evidence import retrieve_claim_evidence
 from .review_verification import evidence_checks, follow_up_items, verify_model_issue
 from .review_runs import GRAPH_VERSION, PROMPT_VERSION, ReviewRuns
@@ -36,12 +37,35 @@ class ModelReview(BaseModel):
     issues: list[ModelIssue] = Field(max_length=6)
 
 
+class PairedIssue(ModelIssue):
+    citations: list[Citation] = Field(max_length=2)
+
+
+class PairedReview(ModelReview):
+    issues: list[PairedIssue] = Field(max_length=6)
+
+
+def wording_pairs(rows):
+    pairs = []
+    for row in rows:
+        source = row.get("cited_passage") or row.get("evidence")
+        if source and source.get("retrieved_chunk_id") and row["status"] != "matched_original":
+            pairs.append({"section_id": row["section_id"], "draft_quote": row["claim"],
+                          "evidence_id": source["retrieved_chunk_id"], "source_quote": source["quote"]})
+    # Give ambiguous wording the model budget before phrases the rules already resolved.
+    pending = {(r["section_id"], r["claim"]) for r in rows if not r.get("wording_relation")}
+    pairs.sort(key=lambda p: (p["section_id"], p["draft_quote"]) not in pending)
+    return pairs[:6]
+
+
 class ReviewState(TypedDict, total=False):
     run_id: str
     snapshot: dict
     evidence: list[dict]
     claims: list[dict]
     rule_issues: list[dict]
+    wording_checks: list[dict]
+    wording_prompt_used: bool
     model_issues: list[dict]
     issues: list[dict]
     unverified_hypotheses: list[dict]
@@ -85,7 +109,12 @@ def build_review_graph(runs: ReviewRuns, checkpointer, model_call=None, *, graph
     def retrieve(state):
         snapshot = state["snapshot"]
         claims, evidence = retrieve_claim_evidence(snapshot, SnapshotStore(snapshot), NoEmbedding())
-        return {"claims": claims, "evidence": evidence}
+        project = snapshot["project"]
+        hits = [{**hit, "text": hit["content"], "chunk_id": hit["id"]} for hit in evidence]
+        audit = audit_claims(project, project["sections"], eligible_documents(project, snapshot["documents"], []),
+                             retrieved=hits, wording_only=True)
+        return {"claims": claims, "evidence": evidence, "wording_checks": audit["claims"],
+                "warnings": ["部分可比对的草稿句子超出本次检查范围。"] if audit["truncated"] else []}
 
     def rules(state):
         project = state["snapshot"]["project"]
@@ -132,11 +161,22 @@ def build_review_graph(runs: ReviewRuns, checkpointer, model_call=None, *, graph
                    "priority_claims": [{"section_id": c["section_id"], "quote": c["quote"], "type": c["type"]}
                                        for c in state["claims"][:12]],
                    "evidence": state["evidence"]}
+        # Reuse the one requested model call. Pin evidence pairs at retrieval so
+        # resuming an older checkpoint cannot silently add new inputs.
+        pairs = wording_pairs(state.get("wording_checks", []))
+        response_type = ModelReview
+        if pairs:
+            extended = {**content, "wording_pairs": pairs}
+            accepts = getattr(model_call, "accepts_input", None)
+            if len(json.dumps(extended, ensure_ascii=False)) <= 26_000 and (
+                    not callable(accepts) or accepts(extended, PairedReview.model_json_schema())):
+                content = extended
+                response_type = PairedReview
         if len(json.dumps(content, ensure_ascii=False)) > 26_000:
             return {"model_issues": [], "model_status": "input_limit", "warnings": ["材料超过首版模型检查范围；本报告仅含规则检查。"]}
         if model_call is None:
             raise ValueError("本地模型检查服务未配置")
-        schema = ModelReview.model_json_schema()
+        schema = response_type.model_json_schema()
         accepts_input = getattr(model_call, "accepts_input", None)
         if callable(accepts_input) and not accepts_input(content, schema):
             return {"model_issues": [], "model_status": "input_limit", "warnings": ["材料超过本地模型上下文预算；本报告仅含规则检查。"]}
@@ -144,23 +184,66 @@ def build_review_graph(runs: ReviewRuns, checkpointer, model_call=None, *, graph
         if response.get("skip") == "insufficient_credits":
             return {"model_issues": [], "model_status": "insufficient_credits", "warnings": ["积分不足，模型未调用；本报告仅含规则检查。"]}
         try:
-            reviewed = ModelReview.model_validate_json(response["content"])
+            reviewed = response_type.model_validate_json(response["content"])
         except (ValueError, TypeError, KeyError):
             return {"model_issues": [], "model_status": "invalid_response", "warnings": ["模型未返回有效检查意见；本报告仅含规则检查。"],
                     "metrics": response.get("metrics", {})}
         return {"model_issues": [item.model_dump() for item in reviewed.issues], "model_status": "completed",
+                "wording_prompt_used": "wording_pairs" in content,
                 "metrics": response.get("metrics", {})}
 
     def verify(state):
         project = state["snapshot"]["project"]
         evidence = {item["id"]: item for item in state["evidence"]}
         issues = [*state["rule_issues"], *evidence_checks(state["snapshot"], state["claims"], state["evidence"])]
+        wording = state.get("wording_checks", [])
+        for row in wording:
+            if row.get("wording_relation") not in {"different", "ambiguous"}:
+                continue
+            passage = row.get("cited_passage")
+            citations = []
+            if passage:
+                citations.append({**passage, "id": passage["retrieved_chunk_id"]})
+            issues.append({"section_id": row["section_id"], "draft_quote": row["claim"],
+                "check_code": "fact_wording_" + row["claim_id"][:16], "kind": "needs_evidence",
+                "problem": row["warning"], "suggestion": row.get("suggestion", "请标出本句适用的材料版本和原话。"),
+                "origin": "rule", "verification": "rule_result", "citations": citations,
+                "support_status": row["wording_relation"]})
         warnings = list(state["warnings"])
         hypotheses = []
+        # Apply the citation check even when a pair exceeded the model input budget.
+        checkable = [r for r in wording if r["status"] != "matched_original"]
+        filtered = 0
         for issue in state["model_issues"]:
             verified, notices = verify_model_issue(project, issue, evidence)
             warnings.extend(notices)
             if verified:
+                excerpt = CITATION.sub("", issue["draft_quote"]).strip().rstrip("。！？；;")
+                targeted = [r for r in checkable if r["section_id"] == issue["section_id"]
+                            and excerpt and (excerpt in r["claim"] or r["claim"] in excerpt)]
+                if len(targeted) > 1:
+                    filtered += 1
+                    continue
+                if targeted:
+                    row = targeted[0]
+                    source = row.get("cited_passage") or row.get("evidence") or {}
+                    bound = [c for c in verified["citations"] if c["id"] == source.get("retrieved_chunk_id")
+                             and c["quote"].rstrip("。") == source["quote"].rstrip("。")]
+                    if not bound:
+                        filtered += 1
+                        warnings.append("有 AI 意见缺少与本句对应的材料引文，已保留原句供核对。")
+                        continue
+                    if row.get("wording_relation") in {"equivalent", "different", "ambiguous"}:
+                        # Present the reproducible comparison once. A matching
+                        # quote alone does not validate a competing AI rewrite.
+                        filtered += 1
+                        continue
+                    verified["citations"] = bound
+                    verified["wording_quote_bound"] = True
+                    # The model may call an evidence judgment a style suggestion.
+                    # Present any such revision as a hypothesis, never as a rule result.
+                    hypotheses.append(verified)
+                    continue
                 duplicate = next((i for i in issues if i.get("section_id") == verified["section_id"] and i.get("check_code")
                                   and i.get("check_code") == verified.get("check_code")), None)
                 if duplicate:
@@ -176,7 +259,11 @@ def build_review_graph(runs: ReviewRuns, checkpointer, model_call=None, *, graph
                 issues.append(verified)
         if not evidence:
             warnings.append("未检索到匹配的已确认材料，学校要求和事实依据仍需核对。")
-        return {"issues": issues, "unverified_hypotheses": hypotheses, "warnings": list(dict.fromkeys(warnings))}
+        metrics = dict(state.get("metrics", {}))
+        if filtered:
+            metrics["wording_opinions_filtered"] = filtered
+        return {"issues": issues, "unverified_hypotheses": hypotheses, "metrics": metrics,
+                "warnings": list(dict.fromkeys(warnings))}
 
     def save(state):
         run = runs.raw(state["run_id"])
@@ -195,6 +282,10 @@ def build_review_graph(runs: ReviewRuns, checkpointer, model_call=None, *, graph
                   "workflow_stage": ("awaiting_input" if follow_up_items(state["issues"]) else
                                      "awaiting_verification" if state["unverified_hypotheses"] else "reviewed"),
                   "notice": "本报告检查指定草稿快照。规则结果属于基础检查；模型意见及来源适用性待人工核对。"}
+        if state.get("wording_checks"):
+            report["wording_checks"] = state["wording_checks"]
+        if state.get("wording_prompt_used"):
+            report["prompt_version"] = PROMPT_VERSION + "+wording-v1"
         runs.update(run["id"], report=report)
         return {"report": report}
 

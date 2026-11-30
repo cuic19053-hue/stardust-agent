@@ -424,6 +424,7 @@
                   <p>明确核准的信息可用于后续草稿；赛道专属信息可添加自定义字段。</p>
                 </div>
                 <div class="panel-actions">
+                  <button type="button" id="previewFactUpdate" class="button button-small button-primary" hidden>预览事实更新</button>
                   <button id="proposeFactsBtn" class="button button-small button-secondary">从对话提取候选事实</button>
                   <button id="editFactsBtn" class="button button-small button-quiet">编辑全部字段</button>
                 </div>
@@ -439,6 +440,7 @@
                 <div id="intakeCandidates" class="fact-candidates" aria-live="polite"></div>
                 <div id="intakeArchive" class="fact-candidates"></div>
               </details>
+              <div id="factUpdatePreview" aria-live="polite"></div>
               <div id="factsSummary" class="facts-summary"></div>
               <div id="factCandidates" class="fact-candidates"></div>
               <div id="factsEditor" class="facts-editor hidden">

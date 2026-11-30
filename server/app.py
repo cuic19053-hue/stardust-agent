@@ -47,7 +47,7 @@ if str(SERVER_DIR) not in sys.path:
 from proposal.agent import DEFINITE_HTTP_REJECTIONS, ModelUnavailable, OllamaAgent
 from proposal.documents import ALLOWED_EXTENSIONS, MAX_UPLOAD_BYTES, Extraction, extract_file
 from proposal.export_api import register_export_api
-from proposal import observability, student_intake_workbench as intake
+from proposal import fact_updates, observability, student_intake_workbench as intake
 from proposal.ops_api import register_ops_api
 from proposal.chat_drafts import register_chat_drafts
 from proposal.credit_security import (
@@ -2274,6 +2274,9 @@ def chat(project_id: str, payload: ChatInput, request: Request) -> dict[str, Any
             "base_url": cfg.base_url,
             "key_hint": key_hint,
         }
+    amendment = fact_updates.amendment({**project, "state": state}, text)
+    if amendment:
+        state[fact_updates.PENDING] = amendment
     if state != project["state"]:
         fields["state"] = state
 
@@ -2282,7 +2285,7 @@ def chat(project_id: str, payload: ChatInput, request: Request) -> dict[str, Any
             store.update_project(project_id, expected_revision=project["material_revision"], **fields)
 
     def reply():
-        return _chat_reply(project_id, payload, request, project, state, fields, previous_assistant, ask_internet_track)
+        return _chat_reply(project_id, payload, request, project, state, fields, previous_assistant, ask_internet_track, amendment)
 
     if payload.idempotency_key or payload.resume_turn_id:
         from proposal.agent_chat_api import durable_chat
@@ -2291,21 +2294,25 @@ def chat(project_id: str, payload: ChatInput, request: Request) -> dict[str, Any
     return reply()
 
 
-def _chat_reply(project_id, payload, request, project, state, fields, previous_assistant, ask_internet_track):
+def _chat_reply(project_id, payload, request, project, state, fields, previous_assistant, ask_internet_track, amendment=None):
     text = payload.message.strip()
-    if ask_internet_track:
+    if ask_internet_track or amendment:
         from proposal.track_clarification import INTERNET_TRACK_QUESTION
+        message = INTERNET_TRACK_QUESTION
+        if amendment:
+            changes = "，".join(f"{fact_updates.LABELS[k]}{v or '撤回'}" for k, v in amendment["changes"].items())
+            message = f"已记录待确认的口述：{changes}。请在「材料事实与信息」中点击「预览事实更新」，核对受影响的章节后同步。"
         # Keyed turns persist both messages in the journal's open/complete operations.
         if not (payload.idempotency_key or payload.resume_turn_id):
             store.add_message(project_id, "user", text)
-            store.add_message(project_id, "assistant", INTERNET_TRACK_QUESTION)
+            store.add_message(project_id, "assistant", message)
         stream = bool(payload.stream or (request.headers.get("accept") == "text/event-stream")
                       or (request.query_params.get("stream") == "true"))
-        result = {"message": INTERNET_TRACK_QUESTION, "tool_calls": [], "model": "evidence-only",
+        result = {"message": message, "tool_calls": [], "model": "evidence-only",
                   "setup_updated": bool(fields), "free_chat": False}
         if stream:
             def clarification_events():
-                for event in ({"type": "delta", "text": INTERNET_TRACK_QUESTION}, {"type": "done", **result}):
+                for event in ({"type": "delta", "text": message}, {"type": "done", **result}):
                     yield f"event: {event['type']}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
             return StreamingResponse(clarification_events(), media_type="text/event-stream",
                                      headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
@@ -3030,6 +3037,21 @@ def _save_project_facts(
         "material_revision": saved["material_revision"],
         "project": {key: saved.get(key) for key in ("title", "level", "discipline", "school")},
     }
+
+
+class FactUpdateConfirmation(BaseModel):
+    token: str = Field(pattern="^[0-9a-f]{64}$")
+
+
+@app.get("/api/projects/{project_id}/fact-update")
+def preview_fact_update(project_id: str):
+    plan, _ = fact_updates.build_plan(_safe_project(project_id))
+    return {"plan": plan}
+
+
+@app.post("/api/projects/{project_id}/fact-update")
+def confirm_fact_update(project_id: str, payload: FactUpdateConfirmation):
+    return fact_updates.apply_plan(store, _safe_project(project_id), payload.token)
 
 
 @app.post("/api/projects/{project_id}/intake/propose")

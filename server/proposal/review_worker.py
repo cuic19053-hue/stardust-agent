@@ -14,7 +14,7 @@ from langsmith import tracing_context
 
 from .review_graph import build_review_graph
 from .review_runs import GRAPH_VERSION, ReviewNeedsReview, ReviewRuns
-from .review_prompt import SYSTEM_PROMPT
+from .review_prompt import prompt_for
 
 class LocalReviewModel:
     context_size = 16384
@@ -29,7 +29,7 @@ class LocalReviewModel:
 
     @staticmethod
     def messages(content):
-        return [{"role": "system", "content": SYSTEM_PROMPT},
+        return [{"role": "system", "content": prompt_for(content)},
                 {"role": "user", "content": json.dumps(content, ensure_ascii=False)}]
 
     def accepts_input(self, content, schema):

@@ -10,3 +10,12 @@ school_requirement 必须至少有一条来自 evidence 的有效原文引用；
 所有意见都属于修改参考；无法确定时说明还缺哪些信息。
 优先报告最重要的 4 条问题，最多 6 条，合并重复意见。
 problem 和 suggestion 各不超过 80 个汉字；逐字引用只截取必要的短句，不超过 120 个汉字。"""
+
+
+def prompt_for(content):
+    if not content.get("wording_pairs"):
+        return SYSTEM_PROMPT
+    return SYSTEM_PROMPT + """
+wording_pairs 是待比较的草稿句和材料原句。逐对核对谁做了什么、否定范围、计划与完成、估算与实支、日期与单位。
+意思相同的改写跳过。若草稿超出材料支持范围，引用对应 evidence_id 和完整 source_quote，并在 suggestion 给出只改本句的建议。
+一段材料只写了计划时，说明缺少完成依据；不能断言事情实际上没有发生。资料冲突时请学生确认。"""
