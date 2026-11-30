@@ -496,7 +496,7 @@ def _fill_budget_amounts(table, rows, project):
     if len(columns) != 1:
         return
     for key, labels in (("budget", {"预算经费总额", "合计", "总计"}),
-                        ("equipment_budget", {"设备费", "设备购置费"})):
+                        ("equipment_budget", {"设备费", "设备费预算"})):
         raw = str(project["state"].get(key, "")).strip()
         amount = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(万)?元", raw)
         targets = [cells for cells in rows[1:] if cells and _form_label(cells[0].text) in labels]
