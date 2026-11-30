@@ -85,10 +85,10 @@ def test_student_preview_pins_paraphrase_and_invalidates_an_updated_revision(wor
 
 def test_model_review_receives_bound_pairs_once_and_preserves_the_saved_sentence(workspace):
     store, _, p = workspace
-    text = "[行 1] 团队获得校园设计赛二等奖。"
+    text = "[行 1] 拟访谈三位老师。\n[行 2] 团队获得校园设计赛二等奖。"
     doc = source(store, p, text)
     store.replace_chunks(doc["id"], [{"source_ref": "行 1", "content": text}], expected_text=text)
-    body = "本人荣获校园设计赛二等奖[来源：记录.txt，行 1]。"
+    body = "本人荣获校园设计赛二等奖[来源：记录.txt，行 2]。"
     store.update_project(p["id"], sections={"foundation": body})
     runs = ReviewRuns(store)
     runs.submit(p["id"], "facts", runs.current(p["id"]), "model", "test-model")
@@ -98,6 +98,7 @@ def test_model_review_receives_bound_pairs_once_and_preserves_the_saved_sentence
         return {"content": json.dumps({"issues": []})}
     with ReviewWorker(store, model_call=infer) as worker:
         report = worker.run_once()["report"]
+    assert report["wording_checks"][0]["cited_passage"]["source_ref"] == "行 2"
     assert len(calls) == 1 and len(calls[0]) == 1
     assert calls[0][0]["source_quote"] == "团队获得校园设计赛二等奖。"
     issue, = [i for i in report["issues"] if i.get("check_code", "").startswith("fact_wording_")]
@@ -154,3 +155,22 @@ def test_ambiguous_page_and_partial_hit_do_not_bind_a_model_quote(workspace):
         for draft in ("计划访谈3名教师。", "拟访谈三位老师。"):
             row, = audit_claims(p, {"s": draft}, [doc], retrieved=[unseen])["claims"]
             assert row["status"] == "needs_review" and not row.get("evidence")
+
+
+def test_multiline_chunk_uses_only_verified_locations(workspace):
+    store, _, p = workspace
+    text = "[行 1] 拟访谈三位老师。\n[行 2] 团队获得校园设计赛二等奖。"
+    doc = source(store, p, text)
+    hit = {"document_id": doc["id"], "source_name": "记录.txt", "source_ref": "行 1",
+           "text": text, "chunk_id": "same-chunk"}
+    def compare(candidate, citation=""):
+        body = "本人荣获校园设计赛二等奖" + citation + "。"
+        return audit_claims(p, {"s": body}, [doc], retrieved=[candidate])["claims"][0]
+    row = compare(hit)
+    assert row["differences"] == ["获奖主体"]
+    assert row["cited_passage"]["source_ref"] == "行 2"
+    assert row["cited_passage"]["retrieved_chunk_id"] == "same-chunk"
+    assert "differences" not in compare(hit, "[来源：记录.txt，行 1]")
+    for invalid in ({**hit, "text": text.replace("三位", "五位")}, {**hit, "source_ref": "行 2"},
+                    {**hit, "text": text.splitlines()[0]}):
+        assert "cited_passage" not in compare(invalid)

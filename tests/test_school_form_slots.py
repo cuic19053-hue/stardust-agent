@@ -106,3 +106,19 @@ def test_blank_spacer_before_existing_prose_is_not_an_empty_slot():
     before = cell._tc.xml
     assert not _fill_labeled_tables(doc, project())
     assert cell._tc.xml == before
+
+
+def test_numbered_school_equipment_row_receives_amount_only_when_unambiguous():
+    doc = Document()
+    data = project()
+    data["state"]["equipment_budget"] = "4000元"
+    for other in ("3. 实验装置试制费", "设备费"):
+        table = doc.add_table(3, 3)
+        table.cell(0, 1).text = "预算经费（元）"
+        table.cell(0, 2).text = "阶段下达经费"
+        table.cell(1, 0).text = "2. 仪器设备购置费"
+        table.cell(2, 0).text = other
+    _fill_labeled_tables(doc, data)
+    assert doc.tables[0].cell(1, 1).text == "4000"
+    assert not doc.tables[0].cell(1, 2).text and not doc.tables[0].cell(2, 1).text
+    assert not any(row.cells[1].text for row in doc.tables[1].rows[1:])

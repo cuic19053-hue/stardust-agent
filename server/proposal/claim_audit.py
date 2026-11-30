@@ -173,6 +173,32 @@ def source_version(evidence):
             if k in evidence}
 
 
+def _located_hits(hits, documents):
+    """A retrieved chunk can span several labeled lines, paragraphs or pages."""
+    originals = {doc["id"]: doc["extracted_text"] for doc in documents}
+    for hit in hits:
+        text = hit.get("text", "")
+        lines = text.splitlines()
+        if len(lines) < 2:
+            yield hit
+            continue
+        labels = [LOCATOR.match(line.strip()) for line in lines]
+        first = next((match for match in labels if match), None)
+        if first is None:
+            yield hit
+            continue
+        # The index names the first location. Expand only a verbatim chunk of
+        # this document, retaining the original chunk ID for every citation.
+        if first[1] != hit.get("source_ref") or text not in originals.get(hit.get("document_id"), ""):
+            continue
+        ref = None
+        for line, label in zip(lines, labels):
+            if label:
+                ref = label[1]
+            if ref:
+                yield {**hit, "source_ref": ref, "text": line}
+
+
 def _private_evidence(rows, documents, retrieved):
     wanted = {r["claim"] for r in rows if not set(r["kinds"]) & POLICY and len(r["claim"]) <= 600}
     requested_refs = {ref for row in rows for ref in row["refs"]}
@@ -276,6 +302,8 @@ def audit_claims(project, sections, documents, *, retrieved=None, public_hits=No
         if truncated:
             break
 
+    if retrieved is not None:
+        retrieved = list(_located_hits(retrieved, documents))
     by_claim, comparisons, names, readings = _private_evidence(rows, documents, retrieved)
     policies = _policy_evidence(project, store, public_hits) if any(set(r["kinds"]) & POLICY for r in rows) else {}
 
