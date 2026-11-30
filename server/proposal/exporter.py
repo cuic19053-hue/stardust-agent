@@ -5,6 +5,7 @@ import io
 import zipfile
 import hashlib
 import json
+from collections import Counter
 from copy import deepcopy
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -13,6 +14,9 @@ from xml.etree import ElementTree
 
 from docx import Document
 from docx.opc.exceptions import PackageNotFoundError
+from docx.enum.table import WD_ROW_HEIGHT_RULE
+from docx.oxml.ns import qn
+from docx.table import _Cell
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.text.paragraph import Paragraph
@@ -378,7 +382,132 @@ def _field_value(project: dict[str, Any], field: tuple[str, ...]) -> str:
     return str(project.get(field[0], "") or "待补充")
 
 
-def _replace_tokens(document: Document, project: dict[str, Any]) -> int:
+# Only whole Word labels are actionable. An instruction mentioning a section,
+# or an existing answer containing its title, is not a destination.
+_FORM_ALIASES = {
+    "创新点与项目特色": "innovations", "项目的特色与创新点": "innovations",
+    "项目特色与创新点": "innovations", "项目研究进度安排": "schedule",
+    "项目实施进度安排": "schedule", "国内外研究现状": "background",
+    "项目摘要": "abstract", "已有基础": "foundation", "项目实施计划": "schedule",
+}
+_RESERVED = re.compile(r"签[名字章署]|盖章|公章|(?:导师|教师|学院|学校|专家组|领导小组|评审|审核|审批).{0,12}意见|学校批准经费")
+_SPECIAL_XML = ".//w:drawing|.//w:pict|.//w:object|.//w:sdt|.//w:fldChar|.//w:fldSimple|.//w:sectPr|.//w:br[@w:type]|.//w:hyperlink|.//w:tbl"
+
+
+def _form_label(text):
+    text = re.sub(r"^\s*(?:[（(][一二三四五六七八九十0-9]+[）)]|[一二三四五六七八九十]+[、．.]|\d+[、．.]?)\s*", "", text)
+    text = re.sub(r"[（(]\s*\d+\s*字(?:以内|左右)?\s*[）)]\s*$", "", text.strip())
+    return re.sub(r"\s+", "", text).strip("：:")
+
+
+def _form_field(text, project):
+    label = _form_label(text)
+    if not label or _RESERVED.search(label):
+        return None
+    matches = [item["id"] for item in project["outline"] if label == _form_label(item.get("title", ""))]
+    if len(matches) == 1:
+        return ("section", matches[0])
+    if len(matches) > 1:
+        return None
+    if label in LABEL_FIELDS and len(label) >= 4 and LABEL_FIELDS[label][0] == "section":
+        titled = [item["id"] for item in project["outline"] if label in _form_label(item.get("title", ""))]
+        if len(titled) == 1:
+            return ("section", titled[0])
+    if label in _FORM_ALIASES:
+        return ("section", _FORM_ALIASES[label])
+    if label == "研究目的":
+        return ("state", "goal")
+    if label == "研究方法" and project["sections"].get("research_route"):
+        return ("section", "research_route")
+    if label == "研究方案":
+        return ("section", "research_route")
+    if label in {"预算", "经费预算", "预期成果"}:
+        sid = {"预算": "budget", "经费预算": "budget", "预期成果": "expected_output"}[label]
+        if project["sections"].get(sid):
+            return ("section", sid)
+    return LABEL_FIELDS.get(label)
+
+
+def _physical_rows(table):
+    return [[_Cell(tc, table) for tc in row._tr.tc_lst] for row in table.rows]
+
+
+def _reserved_table(table):
+    previous = table._tbl.getprevious()
+    while previous is not None and previous.tag == qn("w:p"):
+        title = Paragraph(previous, table._parent).text.strip()
+        if title:
+            if _RESERVED.search(title) and len(title) < 40:
+                return True
+            break
+        previous = previous.getprevious()
+    first = table._tbl.tr_lst[:1]
+    if first and len(first[0].tc_lst) == 1:
+        title = _Cell(first[0].tc_lst[0], table).text.strip()
+        return bool(len(title) < 40 and _RESERVED.search(title))
+    return False
+
+
+def _available(paragraph, label="", field=()):
+    if paragraph._p.xpath(_SPECIAL_XML):
+        return False
+    text = paragraph.text.strip()
+    if not text or re.fullmatch(r"[_—－\-：:（）() ]+", text):
+        return True
+    if re.fullmatch(r"[（(]?(?:待补充|请填写|填写)(?:本栏|此处|" + re.escape(label) + r")?[）)]?", text):
+        return True
+    tokens = {label, *field[1:]}
+    if field[:2] == ("confirmed", "family_income"):
+        tokens.add("年收入")
+    return any(text in ("【" + key + "】", "{{" + key + "}}") for key in tokens if key)
+
+
+def _write_slot(paragraphs, value, row=None):
+    # Preserve the original paragraph, first run formatting and every label.
+    # Additional blank form lines can take successive paragraphs of the draft.
+    lines = value.splitlines() or [value]
+    for index, paragraph in enumerate(paragraphs[:len(lines)]):
+        runs = paragraph.runs
+        for run in runs:
+            run.clear()
+        run = runs[0] if runs else paragraph.add_run()
+        run.text = "\n".join(lines[index:]) if index == len(paragraphs) - 1 else lines[index]
+    if row is not None:
+        if row.height_rule == WD_ROW_HEIGHT_RULE.EXACTLY:
+            row.height_rule = WD_ROW_HEIGHT_RULE.AT_LEAST
+        for flag in row._tr.xpath("./w:trPr/w:cantSplit"):
+            flag.getparent().remove(flag)
+
+
+def _fill_budget_total(table, rows, project):
+    # A total is writable only in a column explicitly denominated in yuan.
+    # Other columns can contain subtotals, commentary or the approved amount.
+    raw = str(project["state"].get("budget", "")).strip()
+    amount = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(万)?元", raw)
+    if not amount or not rows:
+        return
+    previous = table._tbl.getprevious()
+    heading = Paragraph(previous, table._parent).text if previous is not None and previous.tag == qn("w:p") else ""
+    table_yuan = bool(re.search(r"预算.*单位\s*[：:]\s*元", heading))
+    columns = []
+    for cell in rows[0]:
+        label = _form_label(cell.text).replace("（", "(").replace("）", ")")
+        if label in {"金额(元)", "预算金额(元)", "预算经费(元)"} or (table_yuan and label == "金额"):
+            if cell._tc.grid_span == 1:
+                columns.append(cell._tc.grid_offset)
+    if len(columns) != 1:
+        return
+    totals = [cells for cells in rows[1:] if cells and _form_label(cells[0].text) in {"预算经费总额", "合计", "总计"}]
+    if len(totals) != 1:
+        return
+    for target in totals[0][1:]:
+        if (target._tc.grid_offset == columns[0] and target._tc.grid_span == 1 and not target._tc.vMerge
+                and not target._tc.xpath(_SPECIAL_XML) and all(_available(p) for p in target.paragraphs)):
+            yuan = Decimal(amount[1]) * (10000 if amount[2] else 1)
+            _write_slot(target.paragraphs, format(yuan, "f"))
+
+
+def _replace_tokens(document: Document, project: dict[str, Any], filled_sections=None) -> int:
     replacements = {
         "project_name": str(project["state"].get("project_name", "待补充")),
         "project_level": str(project.get("level", "待补充")),
@@ -401,6 +530,8 @@ def _replace_tokens(document: Document, project: dict[str, Any]) -> int:
         nonlocal count
         # Join/split runs so styled Word templates still retain the paragraph style.
         original = paragraph.text
+        if _RESERVED.search(original):
+            return
         changed = original
         for key, value in replacements.items():
             for token in (f"{{{{{key}}}}}", f"【{key}】"):
@@ -410,6 +541,8 @@ def _replace_tokens(document: Document, project: dict[str, Any]) -> int:
             token = f"{{{{section:{key}}}}}"
             if token in changed:
                 changed = changed.replace(token, str(value or "待补充"))
+                if filled_sections is not None and str(value or "").strip():
+                    filled_sections.add(key)
         if changed != original:
             paragraph.clear()
             paragraph.add_run(changed)
@@ -418,8 +551,12 @@ def _replace_tokens(document: Document, project: dict[str, Any]) -> int:
     for paragraph in document.paragraphs:
         replace_in_paragraph(paragraph)
     for table in document.tables:
-        for row in table.rows:
-            for cell in row.cells:
+        if _reserved_table(table):
+            continue
+        for cells in _physical_rows(table):
+            if any(_RESERVED.search(cell.text) for cell in cells):
+                continue
+            for cell in cells:
                 for paragraph in cell.paragraphs:
                     replace_in_paragraph(paragraph)
     return count
@@ -457,47 +594,73 @@ def _template_unfilled_fields(document: Document) -> list[str]:
 
 def _fill_labeled_tables(document: Document, project: dict[str, Any]) -> set[str]:
     filled_sections: set[str] = set()
-    replaceable = {"_", "—", "-", " ", "（", "）", "(", ")", "：", ":"}
-    labels = [_clean_label(row.cells[0].text) for table in document.tables for row in table.rows
-              if len(row.cells) >= 2]
-    for table in document.tables:
-        for row in table.rows:
-            if len(row.cells) < 2:
+    tables = [(table, _physical_rows(table)) for table in document.tables if not _reserved_table(table)]
+    originals = {cell._tc: cell.text for _, rows in tables for cells in rows for cell in cells}
+    labels = Counter(_form_label(text) for text in originals.values())
+    for table, rows in tables:
+        _fill_budget_total(table, rows, project)
+        for index, cells in enumerate(rows):
+            if any(_RESERVED.search(c.text) for c in cells):
                 continue
-            raw_label = row.cells[0].text
-            label = _clean_label(raw_label)
-            section_id = _match_section_id(raw_label, project)
-            matching = next(
-                (field for key, field in LABEL_FIELDS.items() if _clean_label(key) == label),
-                None,
-            )
-            if section_id:
-                matching = ("section", section_id)
-            if not matching:
-                continue
-            if matching[0] == "confirmed":
-                if not _can_fill_confirmed_field(project, matching) or labels.count(label) != 1:
+            row = table.rows[index]
+            # Physical cells exclude the duplicated grid positions of a horizontal merge.
+            # A vMerge continuation is not a new writable destination.
+            for col, cell in enumerate(cells):
+                raw_label = originals[cell._tc]
+                field = _form_field(raw_label, project)
+                if not field or cell._tc.vMerge == "continue":
                     continue
-            target = row.cells[1]
-            existing = target.text.strip()
-            bracket = re.fullmatch(r"【([^【】]{1,40})】|\{\{([^{}]{1,80})\}\}", existing)
-            token_label = _clean_label((bracket.group(1) or bracket.group(2)) if bracket else "")
-            acceptable_tokens = {label, *(_clean_label(key) for key in matching[1:])}
-            if matching[0] == "confirmed" and matching[1] == "family_income":
-                acceptable_tokens.add("年收入")
-            has_placeholder = (
-                not existing
-                or set(existing) <= replaceable
-                or any(marker in existing for marker in ("请填写", "待补充", "填写", "________"))
-                or bool(bracket and token_label in acceptable_tokens)
-            )
-            if has_placeholder:
-                value = _field_value(project, matching)
+                label = _form_label(raw_label)
+                if field[0] == "confirmed" and (col != 0 or labels[label] != 1 or not _can_fill_confirmed_field(project, field)):
+                    continue
+                if col + 1 < len(cells):
+                    target = cells[col + 1]
+                    target_row = row
+                elif len(cells) == 1 and index + 1 < len(rows) and len(rows[index + 1]) == 1 and field[0] == "section":
+                    target = rows[index + 1][0]
+                    target_row = table.rows[index + 1]
+                else:
+                    continue
+                if target._tc.vMerge or target._tc.xpath(_SPECIAL_XML):
+                    continue
+                if not all(_available(p, label, field) for p in target.paragraphs):
+                    continue
+                value = _field_value(project, field)
                 if value == "待补充":
                     continue
-                target.text = value
-                if matching[0] == "section" and value != "待补充":
-                    filled_sections.add(matching[1])
+                _write_slot(target.paragraphs, value, target_row)
+                if field[0] == "section":
+                    filled_sections.add(field[1])
+
+            # Some forms put several numbered titles and blank writing lines
+            # inside one large cell. Resolve the slots before inserting any text.
+            if len(cells) != 1 or cells[0]._tc.vMerge or not originals[cells[0]._tc].strip():
+                continue
+            paragraphs = cells[0].paragraphs
+            slots = []
+            for i, paragraph in enumerate(paragraphs[:-1]):
+                field = _form_field(paragraph.text, project)
+                if not field or field[0] not in {"section", "state"}:
+                    continue
+                end = i + 1
+                while end < len(paragraphs) and _available(paragraphs[end]):
+                    end += 1
+                if end == i + 1:
+                    continue
+                if end < len(paragraphs):
+                    following = paragraphs[end]
+                    # A spacer before prefilled prose is not an empty answer.
+                    next_label = (_form_field(following.text, project) or following._p.xpath("./w:pPr/w:numPr")
+                                  or re.match(r"^\s*\d+[.、．].{1,40}[：:]\s*$", following.text))
+                    if not next_label:
+                        continue
+                slots.append((field, paragraphs[i + 1:end]))
+            for field, paragraphs in slots:
+                value = _field_value(project, field)
+                if value != "待补充":
+                    _write_slot(paragraphs, value, row)
+                    if field[0] == "section":
+                        filled_sections.add(field[1])
     leader_photo_id = project.get("state", {}).get("leader_photo")
     leader_photo_doc = next(
         (d for d in project.get("_documents", []) if d.get("id") == leader_photo_id),
@@ -510,9 +673,11 @@ def _fill_labeled_tables(document: Document, project: dict[str, Any]) -> set[str
     )
     if leader_photo_path:
         photo_keywords = ("贴照片", "免冠照片", "一寸照片", "二寸照片", "证件照", "近期照片", "本人照片", "负责人照片")
-        for table in document.tables:
-            for row in table.rows:
-                for cell in row.cells:
+        for table, rows in tables:
+            for cells in rows:
+                if any(_RESERVED.search(cell.text) for cell in cells):
+                    continue
+                for cell in cells:
                     cleaned = _clean_label(cell.text)
                     if cleaned in {"照片", "贴照片处", "免冠照片", "一寸照片", "二寸照片", "本人照片", "证件照", "负责人照片"} or any(k in cleaned for k in photo_keywords):
                         cell.text = ""
@@ -530,19 +695,13 @@ def _fill_labeled_paragraphs(document: Document, project: dict[str, Any]) -> set
     """Fill an empty paragraph immediately following a recognizable template label."""
     filled_sections: set[str] = set()
     paragraphs = list(document.paragraphs)
-    labels = [_clean_label(paragraph.text) for paragraph in paragraphs]
-    for index, paragraph in enumerate(paragraphs):
-        raw_label = paragraph.text.strip()
+    originals = [paragraph.text.strip() for paragraph in paragraphs]
+    labels = [_clean_label(text) for text in originals]
+    for paragraph, raw_label in zip(paragraphs, originals):
         if not raw_label or len(raw_label) > 140:
             continue
-        section_id = _match_section_id(raw_label, project)
         normalized = _clean_label(raw_label)
-        field = next(
-            (value for key, value in LABEL_FIELDS.items() if _clean_label(key) == normalized),
-            None,
-        )
-        if section_id:
-            field = ("section", section_id)
+        field = _form_field(raw_label, project)
         if not field:
             continue
         if field[0] == "confirmed":
@@ -551,20 +710,26 @@ def _fill_labeled_paragraphs(document: Document, project: dict[str, Any]) -> set
         value = _field_value(project, field)
         if value == "待补充":
             continue
-        next_paragraph = paragraphs[index + 1] if index + 1 < len(paragraphs) else None
-        if next_paragraph and (
-            not next_paragraph.text.strip()
-            or any(marker in next_paragraph.text for marker in ("请填写", "待补充", "________"))
-        ):
+        # Cover pages often reserve an underlined run on the label line.
+        # Reusing it keeps the cover in its original section and page layout.
+        runs = paragraph.runs
+        if (field[0] != "section" and runs and runs[-1].underline and not runs[-1].text.strip()
+                and not paragraph._p.xpath(_SPECIAL_XML)):
+            runs[-1].text = value
+            continue
+        sibling = paragraph._p.getnext()
+        if sibling is not None and sibling.tag == qn("w:tbl"):
+            continue  # The actual destinations belong to the form below this heading.
+        next_paragraph = Paragraph(sibling, paragraph._parent) if sibling is not None and sibling.tag == qn("w:p") else None
+        if next_paragraph is not None and _available(next_paragraph, _form_label(raw_label), field):
             target = next_paragraph
+        elif field[0] == "confirmed":
+            continue
         else:
-            if field[0] == "confirmed":
-                continue
             xml_paragraph = OxmlElement("w:p")
             paragraph._p.addnext(xml_paragraph)
             target = Paragraph(xml_paragraph, paragraph._parent)
-            paragraphs.insert(index + 1, target)
-        target.text = value
+        _write_slot([target], value)
         if field[0] == "section":
             filled_sections.add(field[1])
     return filled_sections
@@ -939,11 +1104,8 @@ def export_project(store: Store, project_id: str, output_path: str | Path) -> di
         _add_generic_cover(document, project)
     # A section token replaced in the template is already placed; don't append
     # a duplicate section at the end of the exported document.
-    template_text = "\n".join([*(p.text for p in document.paragraphs),
-        *(cell.text for table in document.tables for row in table.rows for cell in row.cells)]) if used_template else ""
-    token_sections = {sid for sid in re.findall(r"\{\{section:([a-zA-Z0-9_-]+)\}\}", template_text)
-                      if str(project["sections"].get(sid, "")).strip()}
-    token_count = _replace_tokens(document, project) if used_template else 0
+    token_sections: set[str] = set()
+    token_count = _replace_tokens(document, project, token_sections) if used_template else 0
     table_sections = _fill_labeled_tables(document, project) if used_template else set()
     paragraph_sections = _fill_labeled_paragraphs(document, project) if used_template else set()
     filled_sections = table_sections | paragraph_sections | token_sections
