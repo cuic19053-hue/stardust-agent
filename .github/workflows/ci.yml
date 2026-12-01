@@ -153,7 +153,7 @@ jobs:
   model-quality:
     name: 模型质量回归
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -204,6 +204,25 @@ jobs:
             "$ollama" pull qwen2.5:1.5b
           fi
           uv run --no-sync python -m server.evals.quality_gate --output "$RUNNER_TEMP/quality-results"
+          report="$RUNNER_TEMP/quality-results/notice-amendments.json"
+          # Calibrate the small CI model separately from the existing quality thresholds.
+          # Keep its actual decisions, including abstentions and incorrect judgments.
+          if ! uv run --no-sync python -m server.evals.amendment_benchmark --model qwen2.5:1.5b --output "$report"; then
+            echo "::warning::Review the notice amendment benchmark outcomes in the job summary."
+          fi
+          python - "$report" "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json, sys
+          from pathlib import Path
+          data = json.loads(Path(sys.argv[1]).read_text())
+          with Path(sys.argv[2]).open("a") as out:
+              print("### 大创通知变更配对评测", file=out)
+              for row in data["results"]:
+                  print(f"- {row['case']} / {row['arm']} — {row['outcome']} ({row['model_calls']} calls)", file=out)
+          model_rows = [row for row in data["results"] if row["arm"] == "agents"]
+          assert data["model_identity"] and len(model_rows) == data["synthetic_cases"]
+          assert all(row["model_calls"] > 0 and row["outcome"] != "error" for row in model_rows)
+          assert all(row["met_expectation"] for row in data["results"] if row["arm"] == "rules")
+          PY
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
         with:
