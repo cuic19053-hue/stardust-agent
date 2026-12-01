@@ -269,3 +269,48 @@ def test_local_writer_never_derives_approvals_from_prose_or_missing_votes(votes)
     response.pop("selected_ids", None)
     response["votes"] = {"P1": True, "P2": False}
     assert json.loads(_local_response({"content": json.dumps(response)}, packet)["content"])["selected_ids"] == ["P1"]
+
+
+@pytest.mark.parametrize(("actions", "outcome", "selected"), [
+    ({"P4": "提议采用此修改", "P6": "提议采用此修改"}, "continue", ["P4", "P6"]),
+    ({"P4": "保留原文并转人工", "P6": "保留原文并转人工"}, "review", []),
+    ({"P4": "提议采用此修改", "P6": "保留原文并转人工"}, "review", []),
+    ({}, None, None),
+    ({"P4": "提议采用此修改"}, None, None),
+    ({"P4": "提议采用此修改", "P6": True}, None, None),
+    ({"P4": "提议采用此修改", "P6": "已经修改好了"}, None, None),
+    ({"P4": "提议采用此修改", "P6": "提议采用此修改", "P5": "提议采用此修改"}, None, None),
+    ('{"actions":{"P4":"保留原文并转人工","P4":"提议采用此修改","P6":"提议采用此修改"},"reason":"提出修改"}', None, None),
+    ('{"outcome":"review","votes":{"P4":false,"P6":false},"reason":"修订后的摘要中申请资助金额符合通知上限。"}', None, None),
+])
+def test_focused_local_writer_obeys_explicit_actions_even_when_prose_favors_the_edit(actions, outcome, selected):
+    calls = []
+    def transport(_path, payload, timeout):
+        calls.append(payload)
+        if len(calls) == 1:
+            content = '{"plan":"A"}'
+        else:
+            fields = payload["format"]["properties"]
+            assert set(fields) == {"actions", "reason"}
+            choices = {"type": "string", "enum": ["提议采用此修改", "保留原文并转人工"]}
+            assert fields["actions"]["properties"] == {"P4": choices, "P6": choices}
+            assert fields["actions"]["required"] == ["P4", "P6"]
+            assert "尚未采用" in payload["messages"][0]["content"]
+            observed = json.loads(payload["messages"][1]["content"])["observations"][0]["result"]
+            assert [row["before"] for row in observed] == ["9200元", "9200元"]
+            content = actions if isinstance(actions, str) else json.dumps({
+                "actions": actions, "reason": "修订后的摘要中申请资助金额符合通知上限。",
+            })
+        return {"message": {"content": content}}
+
+    agent = SimpleNamespace(model="test", provider="ollama", platform_transport=False, meter=None,
+                            _execution_deadline=None, _post=transport, _record_usage=lambda *_: None)
+    result = run_role("writer", {"candidate_ids": ["P4", "P6"], "revision_task": "只处置反馈位置"},
+                      {"read_local_edits": RoleTool("核查标出的拟改位置", {"type": "object", "properties": {}},
+                           lambda _: [{"id": h, "before": "9200元", "after": "8000元"} for h in ("P4", "P6")])},
+                      model_call=bind_model(agent, "p"))
+    assert len(calls) == 2
+    if outcome is None:
+        assert result["status"] == "needs_review" and result["decision"] is None
+    else:
+        assert result["decision"]["outcome"] == outcome and result["decision"]["selected_ids"] == selected

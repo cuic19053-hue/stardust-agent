@@ -61,13 +61,14 @@ def test_rule_veto_does_not_earn_credit_for_an_incorrect_model_decision():
     assert bench.score("conflicting_caps", report, arm="agents", observed_calls=2)["met_expectation"]
 
 
-@pytest.mark.parametrize("model_behavior", ["approve", "abstain", "revise"])
+@pytest.mark.parametrize("model_behavior", ["approve", "abstain", "revise", "revision_hold"])
 def test_measurement_tracks_provider_plan_raw_votes_and_distinct_actual_reads(model_behavior, supported):
     """Exercise the production role protocol with controlled loopback HTTP responses."""
     import httpx
 
     requests = []
     responses = []
+    revision_requested = model_behavior in {"revise", "revision_hold"}
 
     def provider(request):
         payload = json.loads(request.content)
@@ -80,14 +81,20 @@ def test_measurement_tracks_provider_plan_raw_votes_and_distinct_actual_reads(mo
             # The first notice role deliberately chooses a non-default evidence plan.
             choice = plans[1] if len(requests) == 1 else plans[0]
             response = {"plan": choice["id"]}
+        elif "actions" in schema:
+            assert "revision_task" in user["context"] and user["observations"]
+            actions = {slot: "提议采用此修改" for slot in schema["actions"]["properties"]}
+            if model_behavior == "revision_hold":
+                actions["P2"] = "保留原文并转人工"
+            response = {"actions": actions, "reason": "fixture decision"}
         else:
             assert user["observations"]
             response = {"outcome": "continue", "reason": "fixture decision"}
             if "votes" in schema:
                 response["votes"] = {slot: model_behavior != "abstain" for slot in schema["votes"]["properties"]}
-                if model_behavior == "revise" and len(requests) == 6:
+                if revision_requested and len(requests) == 6:
                     response["votes"] = {slot: slot == "P1" for slot in response["votes"]}
-                if model_behavior == "revise" and len(requests) == 8:
+                if revision_requested and len(requests) == 8:
                     response["outcome"] = "review"
             else:
                 response["selected_ids"] = []
@@ -99,11 +106,11 @@ def test_measurement_tracks_provider_plan_raw_votes_and_distinct_actual_reads(mo
     with httpx.Client(base_url="http://127.0.0.1:11434", transport=httpx.MockTransport(provider)) as client:
         model = bench.MeasuredOllama("fixture", client, {"seed": 42})
         run = bench.run_case("confirmed_funding_not_total", model=model)
-    successful = model_behavior != "abstain"
+    successful = model_behavior in {"approve", "revise"}
     assert run["met_expectation"] is successful, run.get("error")
     assert run["outcome"] == ("completed" if successful else "abstained")
     calls = run["inferences"]
-    assert len(calls) == {"approve": 8, "abstain": 6, "revise": 12}[model_behavior]
+    assert len(calls) == {"approve": 8, "abstain": 6, "revise": 12, "revision_hold": 10}[model_behavior]
     assert [call["response"] for call in calls] == responses
     assert [call["response_schema"] for call in calls] == [payload["format"] for payload in requests]
     assert [call["request_messages"] for call in calls] == [payload["messages"] for payload in requests]
@@ -114,14 +121,18 @@ def test_measurement_tracks_provider_plan_raw_votes_and_distinct_actual_reads(mo
         assert not select["observations_seen"] and "proposed_reads" not in decide
         assert select["role"] == decide["role"]
     assert calls[0]["selected_plan"] == calls[0]["offered_plans"][1]["id"]
-    assert calls[5]["returned_votes"] == {"P1": successful, "P2": model_behavior == "approve",
+    assert calls[5]["returned_votes"] == {"P1": model_behavior != "abstain", "P2": model_behavior == "approve",
                                           "P3": model_behavior == "approve"}
+    if model_behavior == "revision_hold":
+        assert calls[9]["returned_actions"] == {"P2": "保留原文并转人工", "P3": "提议采用此修改"}
+        assert run["trace"][4]["decision"]["outcome"] == "review" and not run["trace"][4]["additions"]
     if successful:
         assert calls[-1]["returned_votes"] == {}
         assert run["resulting_sections"] == bench.EXPECTED
     if model_behavior == "revise":
         assert calls[7]["returned_votes"] and all(calls[7]["returned_votes"].values())
-        assert calls[9]["returned_votes"] == {"P2": True, "P3": True}
+        assert calls[9]["returned_actions"] == {"P2": "提议采用此修改", "P3": "提议采用此修改"}
+        assert "returned_votes" not in calls[9]
         revision = run["trace"][4]
         original = set(run["trace"][2]["decision"]["selected_ids"])
         additions = set(revision["decision"]["selected_ids"])
@@ -144,7 +155,8 @@ def test_measurement_tracks_provider_plan_raw_votes_and_distinct_actual_reads(mo
         # repetition, or an actual provider call beyond the documented budget.
         for defect in ("missing_feedback", "truncated_first_pass", "duplicate", "extra_call", "truncated_provider",
                        "ignored_reads", "reapprove_original", "forget_original", "wrong_referral",
-                       "missing_revision_task", "fabricated_excerpt", "false_provider_vote"):
+                       "missing_revision_task", "fabricated_excerpt", "misreported_action", "hold_action",
+                       "missing_action", "extra_action", "invalid_action", "duplicate_action", "legacy_outcome"):
             trace = deepcopy(run["trace"])
             measurements = deepcopy(calls)
             revision = trace[4]
@@ -174,10 +186,27 @@ def test_measurement_tracks_provider_plan_raw_votes_and_distinct_actual_reads(mo
                 else:
                     parsed["observations"][0]["result"]["candidates"][0]["after_excerpt"] = "造出的摘录"
                 raw_user["content"] = json.dumps(parsed, ensure_ascii=False)
-            elif defect == "false_provider_vote":
+            elif defect == "duplicate_action":
+                measurements[9]["response"]["content"] = (
+                    '{"actions":{"P2":"保留原文并转人工","P2":"提议采用此修改","P3":"提议采用此修改"},"reason":"已核查"}'
+                )
+            elif defect in {"misreported_action", "hold_action", "missing_action", "extra_action",
+                            "invalid_action", "legacy_outcome"}:
                 response = measurements[9]["response"]
                 parsed = json.loads(response["content"])
-                parsed["votes"]["P2"] = False
+                if defect in {"misreported_action", "hold_action"}:
+                    parsed["actions"]["P2"] = "保留原文并转人工"
+                elif defect == "missing_action":
+                    del parsed["actions"]["P2"]
+                elif defect == "extra_action":
+                    parsed["actions"]["P1"] = "提议采用此修改"
+                elif defect == "invalid_action":
+                    parsed["actions"]["P2"] = True
+                else:
+                    parsed["outcome"] = "continue"
+                if defect != "misreported_action":
+                    measurements[9]["returned_actions"] = parsed["actions"]
+                parsed["reason"] = "所有修改均应采用"
                 response["content"] = json.dumps(parsed)
             else:
                 measurements.append(calls[-1])

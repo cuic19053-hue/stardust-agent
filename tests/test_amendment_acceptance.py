@@ -300,21 +300,29 @@ def test_verifier_returns_a_grounded_finding_to_writer_before_partial_human_appr
                 packet = observation["result"]
                 reply = {"outcome": "continue", "reason": "已核对依据。"}
                 if observation["tool"] == "read_local_edits":
-                    ballot = list(payload["format"]["properties"]["votes"]["properties"])
-                    writer_reads.append((packet, ballot, data["context"]["candidate_ids"]))
-                    reply["votes"] = {}
-                    for row in packet["candidates"]:
-                        finding = row.get("referred_finding")
-                        if finding:
+                    schema = payload["format"]["properties"]
+                    context = data["context"]
+                    if "revision_task" in context:
+                        assert set(schema) == {"actions", "reason"}
+                        choices = schema["actions"]["properties"]
+                        actions = {}
+                        for row in packet["candidates"]:
+                            assert set(choices[row["id"]]["enum"]) == {"提议采用此修改", "保留原文并转人工"}
+                            finding = row["referred_finding"]
                             # Reconsider only a supported change at the exact flagged amount.
                             text = SECTIONS[finding["section"]]
-                            reply["votes"][row["id"]] = (
+                            supported = (
                                 text[finding["start"]:finding["end"]] == row["before"]
                                 and finding["quote"] in row["before_excerpt"]
                                 and row["after"] in row["after_excerpt"]
                             )
-                        else:
-                            reply["votes"][row["id"]] = row["section"] != "summary"
+                            actions[row["id"]] = "提议采用此修改" if supported else "保留原文并转人工"
+                        reply = {"actions": actions, "reason": "已复核指出的修改位置和金额。"}
+                    else:
+                        assert set(schema) == {"outcome", "votes", "reason"}
+                        choices = schema["votes"]["properties"]
+                        reply["votes"] = {row["id"]: row["section"] != "summary" for row in packet["candidates"]}
+                    writer_reads.append((packet, list(choices), context["candidate_ids"]))
                 elif observation["tool"] == "read_verification_packet":
                     findings = packet["draft"]["independent_checks"]["findings"]
                     checks.append(findings)

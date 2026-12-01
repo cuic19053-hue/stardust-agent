@@ -45,7 +45,7 @@ def run(monkeypatch, *, second="all", first_check="review", final_check="continu
                 from server.proposal.amendment_model import _local_exchange
                 wire, schema = _local_exchange(messages, [])
                 assert json.loads(wire[1]["content"])["context"]["revision_task"] == context["revision_task"]
-                assert set(schema["properties"]["votes"]["properties"]) == set(context["candidate_ids"])
+                assert set(schema["properties"]["actions"]["properties"]) == set(context["candidate_ids"])
                 feedback.append(review)
                 if second == "previous_only":
                     ids = review["previously_selected"]

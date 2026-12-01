@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from server.proposal.amendment_agents import preview_edits, verify_draft
+from server.proposal.amendment_model import _distinct_fields
 from server.proposal.amendment_runtime import plan_amendment
 
 SECTIONS = {"summary": "本项目申请资助9200元。", "budget": "差旅费3000元；材料费6200元。",
@@ -76,19 +77,26 @@ def revision_provenance(rows, patches, inferences):
         if not user["context"].get("revision_task") or user["context"].get("role") != "writer":
             return False
         packet = next((obs["result"] for obs in user["observations"] if obs["tool"] == "read_local_edits"), {})
-        votes = call.get("returned_votes") or {}
         candidates = {p["id"]: p for p in packet.get("candidates", [])}
-        if (packet.get("verifier_feedback") != feedback or set(votes) != set(candidates)
-                or set(user["context"]["candidate_ids"]) != set(candidates)
-                or json.loads(call["response"]["content"]).get("votes") != votes
-                or not all(type(v) is bool for v in votes.values())):
+        handles = set(candidates)
+        actions = call.get("returned_actions")
+        try:
+            raw = json.loads(call["response"]["content"], object_pairs_hook=_distinct_fields)
+        except (ValueError, TypeError, RecursionError):
+            return False
+        schema = call["response_schema"]["properties"].get("actions", {})
+        if (packet.get("verifier_feedback") != feedback or set(user["context"]["candidate_ids"]) != handles
+                or set(schema.get("properties", {})) != handles or set(schema.get("required", [])) != handles):
+            return False
+        if (not isinstance(raw, dict) or set(raw) != {"actions", "reason"}
+                or not isinstance(actions, dict) or set(actions) != handles or raw["actions"] != actions
+                or not isinstance(raw["reason"], str) or not 0 < len(raw["reason"].strip()) <= 180
+                or any(action != "提议采用此修改" for action in actions.values())):
             return False
         # Match model-visible P handles to stable patch IDs by source location and exact replacement.
         by_position = {(p["section"], p["start"], p["end"]): p for p in patches}
         actual = set()
-        for handle, candidate in candidates.items():
-            if not votes[handle]:
-                continue
+        for candidate in candidates.values():
             patch = by_position.get((candidate["section"], candidate["section_start"], candidate["section_end"]))
             if not patch or (candidate["before"], candidate["after"]) != (patch["before"], patch["after"]):
                 return False
@@ -102,7 +110,7 @@ def revision_provenance(rows, patches, inferences):
                     or candidate["after_excerpt"] != expected_after):
                 return False
             actual.add(patch["id"])
-        if actual != added or sum(votes.values()) != len(added):
+        if actual != added or len(actions) != len(added):
             return False
     return True
 
@@ -231,7 +239,8 @@ class MeasuredOllama:
             obs.update(prompt_tokens=body.get("prompt_eval_count"), output_tokens=body.get("eval_count"),
                        response=message, done_reason=body.get("done_reason"))
             try:
-                decoded = json.loads(message["content"])
+                decoded = json.loads(message["content"],
+                                     object_pairs_hook=_distinct_fields if "actions" in schema["properties"] else None)
             except (KeyError, TypeError, ValueError, RecursionError):
                 decoded = None
             if isinstance(decoded, dict):
@@ -243,6 +252,8 @@ class MeasuredOllama:
                         obs["proposed_reads"] = match["reads"]
                 elif not selecting and "votes" in schema["properties"] and isinstance(decoded.get("votes"), dict):
                     obs["returned_votes"] = decoded["votes"]
+                elif not selecting and "actions" in schema["properties"] and isinstance(decoded.get("actions"), dict):
+                    obs["returned_actions"] = decoded["actions"]
             # Keep the raw provider response immutable while giving the runtime its stop signal.
             if body.get("done_reason") is not None:
                 message = {**message, "finish_reason": body["done_reason"]}

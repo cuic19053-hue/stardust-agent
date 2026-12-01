@@ -50,6 +50,8 @@ def _decision_prompt(role, *, votes=False):
             "outcome 填 continue 或 review，reason 用一句话说明依据。" + selection)
 
 
+PROPOSE_EDIT = "提议采用此修改"
+HOLD_EDIT = "保留原文并转人工"
 MAX_TOOLS_PER_ROLE = 4
 MAX_CONTEXT_BYTES = 16_000
 MAX_EVIDENCE_BYTES = 24_000
@@ -129,7 +131,18 @@ def _local_exchange(messages, schemas):
         props = {"outcome": {"type": "string", "enum": context.get("outcomes", ["continue", "review"])}}
         role = context.get("role")
         system = messages[0]["content"]
-        if role in ("writer", "verifier"):
+        decision_context = {"role": role, "candidate_ids": allowed}
+        if role == "writer" and "revision_task" in context:
+            decision_context["revision_task"] = context["revision_task"]
+            action = {"type": "string", "enum": [PROPOSE_EDIT, HOLD_EDIT]}
+            props = {"actions": _object({key: action for key in allowed})}
+            system = (EVIDENCE_BOUNDARY +
+                      "你要决定是否向学生提议这项修改。当前预览在退回位置仍是 before_excerpt 中的旧文字。"
+                      "after_excerpt 是假设学生批准后的文字，尚未采用。核对该位置、通知与学生确认。"
+                      f"原句需要纠正且拟改文字有依据，选「{PROPOSE_EDIT}」；"
+                      f"原句无需修改、依据不足或拟改不当，选「{HOLD_EDIT}」。"
+                      "逐项填写 actions，用一句 reason 说明采取这些行动的依据。")
+        elif role in ("writer", "verifier"):
             props["votes"] = _object({key: {"type": "boolean"} for key in allowed})
             system = _decision_prompt(role, votes=True)
         else:
@@ -137,23 +150,25 @@ def _local_exchange(messages, schemas):
             props["selected_ids"] = {"type": "array", "items": item, "maxItems": len(allowed)}
         props["reason"] = {"type": "string", "maxLength": 180}
         fmt = _object(props)
-        decision_context = {"role": role, "candidate_ids": allowed}
-        if role == "writer" and "revision_task" in context:
-            decision_context["revision_task"] = context["revision_task"]
-            reason = fmt["properties"]["reason"]
-            fmt = _object({"reason": reason, "outcome": props["outcome"], "votes": props["votes"]})
         user = {"context": decision_context, "observations": observations}
     return [{"role": "system", "content": system}, {"role": "user", "content": _json(user)}], fmt
+
+
+def _distinct_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate decision field")
+    return fields
 
 
 def _local_response(message, payload):
     if not isinstance(message, dict) or message.get("finish_reason") in {"length", "max_tokens"}:
         return {}
     schema = payload["format"]["properties"]
-    if "plan" not in schema and "votes" not in schema:
+    if not {"plan", "votes", "actions"}.intersection(schema):
         return message
     try:
-        reply = json.loads(message.get("content", ""))
+        reply = json.loads(message.get("content", ""), object_pairs_hook=_distinct_fields if "actions" in schema else None)
     except (ValueError, TypeError, RecursionError):
         return {}
     if not isinstance(reply, dict) or set(reply) != set(schema):
@@ -164,6 +179,16 @@ def _local_response(message, payload):
             if reply["plan"] == plan["id"]:
                 return {"tool_calls": [{"function": read} for read in plan["reads"]]}
         return {}
+    if "actions" in schema:
+        actions = reply["actions"]
+        if (not isinstance(actions, dict) or not actions or set(actions) != set(schema["actions"]["properties"])
+                or any(a not in (PROPOSE_EDIT, HOLD_EDIT) for a in actions.values())
+                or not isinstance(reply["reason"], str) or not 0 < len(reply["reason"].strip()) <= 180):
+            return {}
+        proposed = all(value == PROPOSE_EDIT for value in actions.values())
+        decision = {"outcome": "continue" if proposed else "review", "selected_ids": list(actions) if proposed else [],
+                    "reason": reply["reason"]}
+        return {**message, "content": _json(decision)}
     votes = reply.pop("votes")
     if (not isinstance(votes, dict) or set(votes) != set(schema["votes"]["properties"])
             or any(type(v) is not bool for v in votes.values())):
