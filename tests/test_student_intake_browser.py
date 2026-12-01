@@ -24,7 +24,9 @@ def test_on_device_review_keeps_both_sources_and_blocks_unresolved_conflicts():
     assert item["fact"]["status"] == "conflict" and item["can_confirm"] is False
     assert {source["turn_id"] for source in item["fact"]["evidence"]} == {"u1", "u2"}
     assert "4300" in result["questions"][0] and "6800" in result["questions"][0]
-    assert json.loads(browser.review(prepared, json.dumps(proposal), "length"))["facts"] == []
+    recovered = json.loads(browser.review(prepared, "incomplete model output", "length"))
+    assert recovered["decision"] == "source_only"
+    assert recovered["facts"] == [item]
 
 
 def test_on_device_source_minimization_and_input_limits():
@@ -111,7 +113,8 @@ def test_browser_recovers_the_two_recorded_model_errors_at_the_actual_turn():
         model_fact("identity.major", "环境设计", "stated", "u3", major),
     ]
     assert reviewed["questions"] == [] and "42000" not in json.dumps(reviewed, ensure_ascii=False)
-    assert not device_review(text, wrong_turn, finish="length")["facts"]
+    recovered = device_review(text, wrong_turn, finish="length")
+    assert recovered["decision"] == "source_only" and recovered["facts"] == reviewed["facts"]
 
 
 def test_self_introduction_keeps_separate_identity_fields_and_original_quotes():
@@ -328,3 +331,21 @@ def test_device_review_rejects_strings_over_the_limit_deferred_by_sampling(key, 
     assert issue["type"] == "string_too_long" and issue["loc"][-1] == key
     result = device_review(quote + "。", item)
     assert result["decision"] == "needs_manual_review" and result["facts"] == []
+
+
+@pytest.mark.parametrize("tail,expected", [
+    ("我计划绘制一张水质采样点位图，还没动笔。", "一张水质采样点位图"),
+    ("我准备编制一份设备维护清单。", "一份设备维护清单"),
+    ("同学计划绘制一张巡检路线图。", None),
+    ("如果获批，我计划绘制一张巡检路线图。", None),
+])
+def test_full_length_last_line_keeps_only_own_unconditional_deliverables(tail, expected):
+    lines = ["今天整理课程笔记。"] * 11 + [tail]
+    lines[5] += "甲" * (600 - len("\n".join(lines)))
+    result = device_review("\n".join(lines), finish="length")
+    plans = [item["fact"] for item in result["facts"] if item["fact"]["field"] == "project.expected_output"]
+    if expected is None:
+        assert not plans
+    else:
+        assert len(plans) == 1 and plans[0]["value"] == expected and plans[0]["status"] == "planned"
+        assert plans[0]["evidence"][0]["turn_id"] == "u12"

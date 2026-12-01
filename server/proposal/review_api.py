@@ -18,6 +18,7 @@ class ReviewInput(BaseModel):
     idempotency_key: str = Field(min_length=1, max_length=160)
     fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
     mode: Literal["rules", "model"] = "rules"
+    chapter_review: bool = False
     parent_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
 
@@ -60,7 +61,7 @@ def register_review_api(app, get_store, is_cloud, platform_ready=lambda: False):
                 ready = False
         return {"enabled": ready, "execution": "cloud_queue" if cloud else "local_worker",
                 "ai_available": bool(platform_ready()) if cloud else True,
-                "ai_label": "平台 AI 预审（预留 2 积分，按实际用量结算）" if cloud else "同时检查论证与事实依据（使用本地模型）"}
+                "ai_label": "平台 AI 预审（长文分章分段，每次调用预留 2 积分，各次按实际用量结算）" if cloud else "同时检查论证与事实依据（使用本地模型）"}
 
     @app.get("/api/projects/{project_id}/reviews")
     def list_reviews(project_id: str):
@@ -88,7 +89,7 @@ def register_review_api(app, get_store, is_cloud, platform_ready=lambda: False):
             raise HTTPException(503, "本地预审模型配置不正确")
         try:
             return runs.submit(project_id, payload.idempotency_key, payload.fingerprint, payload.mode, model,
-                               parent_id=payload.parent_id)
+                               parent_id=payload.parent_id, **({"chapter_review": payload.chapter_review} if is_cloud() else {}))
         except ReviewConflict as exc:
             raise HTTPException(409, str(exc)) from None
         except InsufficientCreditsError as exc:

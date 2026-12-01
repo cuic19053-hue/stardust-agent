@@ -63,6 +63,7 @@ def cloud_db(sql, monkeypatch):
                      "20261117180705_agent_review_evidence_and_turn_recovery.sql",
                      "20261128070750_agent_turn_version_references.sql"):
         sql((ROOT / "supabase/migrations" / filename).read_text())
+    sql((ROOT / "supabase/migrations/20261201102000_chapter_review.sql").read_text())
     # Production backup hardening removed private schema lookup from authenticated.
     sql("revoke usage on schema agent_private, review_private from authenticated")
     dispatch = next((ROOT / "supabase/migrations").glob("*_restore_workbench_user_rpc_dispatch.sql"))
@@ -267,3 +268,30 @@ def test_commit_then_timeout_reuses_response_and_never_rebills(cloud_db):
     assert advance(db, billed_model(calls))["status"] == "completed"
     assert calls == [1]
     assert user(db, "get", {"id": run["id"]})["billing"]["status"] == "settled"
+
+def test_chapter_model_calls_keep_separate_receipts_and_replay(cloud_db):
+    db, calls = cloud_db, []
+    sections = {k: "合成研究材料。" * 1600 for k in ("method", "budget", "last")}
+    db(f"update projects set sections_json={literal(sections)} where id='p'")
+    run = user(db, "submit", {"mode": "model", "key": "split", "fingerprint": user(db, "list")["current_fingerprint"],
+                              "graph_version": "proposal-review-cloud-v3"})
+    # Lose the second part's acknowledgement after both billing and result committed.
+    flaky = SQLRPC(db)
+    original, failed = flaky.call, []
+    def lose_ack(action, **args):
+        result = original(action, **args)
+        if action == "model_result" and len(calls) == 2 and not failed:
+            failed.append(True)
+            raise RuntimeError("synthetic lost chapter acknowledgement")
+        return result
+    flaky.call = lose_ack
+    advance(db, billed_model(calls), rpc_factory=lambda *_: flaky)
+    assert failed and len(calls) == 2
+    db("update review_private.runs set notified_until=now()-interval '1 minute'; select review_private.dispatch()")
+    assert advance(db, billed_model(calls))["status"] == "completed"
+    saved = user(db, "get", {"id": run["id"]})
+    assert saved["report"]["complete"] and len(calls) == 6
+    assert saved["billing"]["actual_micro_cny"] == 12345 * len(calls)
+    assert saved["billing"]["calls"] == len(calls)
+    assert int(db("select count(*) from token_usages")) == len(calls)
+    assert saved["report"]["coverage"]["last"]["reviewed_chars"] == len(sections["last"])

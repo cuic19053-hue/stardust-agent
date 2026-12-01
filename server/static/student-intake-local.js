@@ -39,6 +39,7 @@
     byId("review-note").textContent = result.decision === "needs_manual_review"
       ? "本次结果无法完整核对。请缩短口述或补充主体、时间后重试。"
       : !result.facts.length ? "本次没有找到可核对的条目。可以补充一项具体经历再试。"
+      : result.decision === "source_only" ? "模型输出未完成。下列条目来自逐句核对的原话，请检查是否有遗漏。"
       : result.decision === "partial_review" ? "部分候选缺少可靠依据。请先核对下列条目的字段、状态和原话。"
       : "请对照字段、状态和引文，勾选你确认无误的条目。";
     for (const item of result.facts) {

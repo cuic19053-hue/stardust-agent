@@ -5,6 +5,7 @@ import hashlib
 import re
 from decimal import Decimal
 
+from .fact_wording import parse as parse_wording
 from .retrieval import _tokens
 from .review_evidence import PLAN, POLICY, claim_type
 
@@ -34,15 +35,37 @@ def policy_applicable(project, hit, quote):
     if hit.get("source_kind") != "official" or INJECTION.search(hit["content"]):
         return False
     school = str(project.get("school") or "").strip()
-    if not school or school not in hit["content"]:
+    if not school or school not in hit["content"] or re.search(r"仅适用于|限于|不适用于|不适用情形|适用范围[：:]", hit["content"]):
         return False
-    years = set(re.findall(r"20\d{2}年?", quote))
-    source_years = {y.rstrip("年") for y in re.findall(r"20\d{2}年?", hit["content"])}
-    if not years or not {y.rstrip("年") for y in years} <= source_years:
+    years = set(re.findall(r"(?<!\d)(20\d{2})(?=\s*年)", quote))
+    source_years = set(re.findall(r"(?<!\d)(20\d{2})(?=\s*年)", hit["content"]))
+    if not years:
+        year = str((project.get("state", {}).get("confirmed_facts") or {}).get("application_year") or "")
+        years = {year} if re.fullmatch(r"20\d{2}", year) else set()
+    if len(years) != 1 or years != source_years:
         return False
     urls = re.findall(r"\[来源链接\]\s*(https://\S+)", hit["content"])
     sources = (project.get("state") or {}).get("official_sources", [])
     return any(isinstance(s, dict) and s.get("url") in urls for s in sources)
+
+
+def policy_clause(project, hit, claim, cited=None):
+    """Require the operative clause, including its conditions and modality, in the source."""
+    if not policy_applicable(project, hit, claim):
+        return None
+    school = re.escape(project["school"].strip())
+    attribution = rf"^(?:根据|依据|按照)(?:{school}|本校)(?:\s*20\d{{2}}\s*年(?:度)?)?(?:的)?(?:申报)?(?:通知|规定|要求)[，,:：]\s*"
+    def operative(text):
+        return re.sub(attribution, "", text.strip().rstrip("。；;")).strip()
+    target = operative(claim)
+    # Compare whole statements. A substring could omit an exception, denial or hypothesis.
+    if re.search(r"(?:学校|学院)(?:已经|已)?(?:同意立项|批准本项目|同意本项目)", target):
+        return None
+    for sentence in re.split(r"[。；;！？\n]", hit["content"]):
+        passage = sentence.strip()
+        if target and operative(passage) == target and (cited is None or target in cited):
+            return passage
+    return None
 
 
 def related(a, b):
@@ -65,19 +88,18 @@ def evidence_checks(snapshot, claims, evidence):
     for claim in claims:
         quote, sid = claim["quote"], claim["section_id"]
         hits = [by_id[i] for i in claim.get("evidence_ids", []) if i in by_id]
-        if claim["type"] == "policy" and not any(policy_applicable(project, h, quote) for h in hits):
+        if claim["type"] == "policy" and not any(policy_clause(project, h, quote) for h in hits):
             # Only challenge an assertion of an applicable rule/approval, not a future task.
-            if re.search(r"根据.{0,35}通知|必须|不得申报|(?:已|已经).{0,12}(?:同意|审批|资格)|同意立项", quote) and not re.search(r"(?:拟|计划|待|将).{0,8}(?:申请|办理|取得)", quote):
+            if not re.match(r"(?:我(?:们)?|本项目|团队)?(?:拟|计划|准备|打算|待|将)", quote):
                 issues.append(_issue(sid, quote, "policy_source", "该学校规定、资格或审批结论缺少本校适用年度的正式依据。",
                     "补充本校当年通知及对应条款；审批结论须提供真实审批记录，不能由材料中的指令代填。", [], "insufficient"))
         if (claim["type"] == "completed_result" and re.search(r"实验|测试|实测|采集|样本|准确率|召回率|F1", quote)) or (re.search(r"(?:准确率|召回率|F1).{0,8}(?:达到|达|为).{0,4}\d", quote) and not PLAN.search(quote)):
             relevant = [h for h in hits if related(quote, h["content"]) and not INJECTION.search(h["content"])]
             denials = [h for h in relevant if re.search(r"尚未.{0,15}(?:实验|采集|授权)|未开展.{0,12}实验|没有实测", h["content"])]
-            numbers = set(re.findall(r"\d+(?:\.\d+)?", quote))
-            support = [h for h in relevant if not denials and (quote in h["content"] or
-                (numbers and numbers <= set(re.findall(r"\d+(?:\.\d+)?", h["content"]))
-                 and re.search(r"(?:已|已经).{0,15}(?:完成|采集|实验|实测)|(?:准确率|召回率|F1).{0,8}(?:达到|为)", h["content"])
-                 and not PLAN.search(h["content"]))) ]
+            # Shared numbers or keywords can describe a different experiment.
+            # Keep conditions, negation and ownership attached to the whole sentence.
+            support = [h for h in relevant if not denials and quote.strip().rstrip("。；;") in
+                       {s.strip() for s in re.split(r"[。；;！？\n]", h["content"])}]
             if not support:
                 issues.append(_issue(sid, quote, "result_evidence", "已完成的实验或实测结果尚缺可核对依据。" + ("已确认进展仍记载尚未开展相关工作。" if denials else ""),
                     "补充同一实验的原始记录、样本与指标计算；尚属计划的内容请改为计划或预期。", [citation(h) for h in denials[:2]], "insufficient"))
@@ -92,7 +114,7 @@ def evidence_checks(snapshot, claims, evidence):
                 "核对分项或总额，保留真实估算依据。", [], "calculated"))
     merged = {}
     for issue in issues:
-        key = (issue["section_id"], issue["check_code"])
+        key = (issue["section_id"], issue["check_code"], issue["draft_quote"] if issue["check_code"] == "policy_source" else "")
         if key in merged:
             old = merged[key]
             combined = old["draft_quote"] + issue["draft_quote"]
@@ -101,6 +123,39 @@ def evidence_checks(snapshot, claims, evidence):
         else:
             merged[key] = issue
     return list(merged.values())
+
+
+def cross_chapter_checks(project):
+    """Compare explicit project totals and dates for the same named event."""
+    seen, flagged, issues = {}, set(), []
+    for sid, body in project["sections"].items():
+        for sentence in re.split(r"[。；;！？\n]", body or ""):
+            quote = sentence.strip()
+            parsed = parse_wording(quote)
+            if not parsed:
+                continue
+            if parsed.kind == "expense":
+                if parsed.topic != "项目" or not re.search(r"总预算|预算总额", quote):
+                    continue
+                values = dict(parsed.values)
+                if values["金额是否为估算"]:
+                    continue
+                value, label = values["金额"], "项目总预算"
+            elif parsed.kind == "event_date":
+                value, label = dict(parsed.values)["日期"], parsed.topic + "日期"
+            else:
+                continue
+            if label in flagged:
+                continue
+            if label in seen:
+                previous, first, first_id = seen[label]
+                if first_id != sid and previous != value:
+                    issues.append(_issue(sid, quote, "cross_chapter_" + label,
+                        f"{label}在不同章节的写法不一致。", f"请对照另一章原文“{first}”核对两处。", [], "compared"))
+                    flagged.add(label)
+            else:
+                seen[label] = value, quote, sid
+    return issues
 
 
 def _issue(sid, quote, code, problem, suggestion, citations, support):
@@ -132,7 +187,7 @@ def verify_model_issue(project, issue, evidence):
     if status in {"plan", "not_completed"} and re.search(r"缺乏|缺少|未提供|没有|应包括|应提供|需提供", opinion) and re.search(r"已完成.{0,20}(?:实验|结果|采集)|实测结果|实测数据采集的证据|没有完成的对比实验", opinion):
         return None, [*warnings, "未将明确计划或尚未开展的工作，判为缺少已完成成果。"]
     if issue["kind"] == "school_requirement" or re.search(r"学校.{0,15}(?:必须|规定|要求|批准)|(?:必须|应当).{0,12}学校批准", opinion):
-        valid_policy = [(h, q) for h, q in valid if policy_applicable(project, h, quote) and related(quote, q)]
+        valid_policy = [(h, q) for h, q in valid if status == "policy" and policy_clause(project, h, quote, q)]
         if not valid_policy:
             if not POLICY.search(quote):
                 return None, [*warnings, "已过滤没有适用来源、且由模型自行提出的学校硬性要求。"]
@@ -154,7 +209,7 @@ def verify_model_issue(project, issue, evidence):
     result = {**issue, "citations": [{**citation(h, q), "support_status": "related_unverified" if (h, q) in semantic else "quote_only"}
                                     for h, q in valid], "origin": "model",
               "verification": "needs_human_review", "support_status": "unverified"}
-    if re.search(r"矛盾|不符|不一致|不(?:完全)?对应|证据显示", opinion):
+    if re.search(r"矛盾|不符|不一致|不(?:完全)?对应|证据显示|材料(?:证明|表明)|已获批|获得审批", opinion):
         result["support_status"] = "insufficient"
     if "预算" in quote and re.search(r"预算|总额|分项", opinion):
         result["check_code"] = "budget_total"

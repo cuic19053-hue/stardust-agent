@@ -40,6 +40,10 @@
       if (report) {
         details.append(text("p", report.notice));
         if (!report.complete) details.append(text("p", "AI 检查未完成，以下仅含已完成的检查结果。"));
+        for (const [sid, row] of Object.entries(report.coverage || {})) {
+          const title = report.section_titles?.[sid] || sid;
+          details.append(text("p", `${title} · AI 已检查 ${row.reviewed_chars}/${row.total_chars} 字（${row.parts} 段）`));
+        }
         for (const warning of report.warnings || []) details.append(text("p", warning));
         const list = document.createElement("ol");
         for (const issue of report.issues || []) {
@@ -159,7 +163,7 @@
       let pending;
       try { pending = JSON.parse(sessionStorage.getItem(storageKey) || "null"); } catch {}
       if (!pending || pending.fingerprint !== inputs.current_fingerprint || pending.mode !== mode || (pending.parent_id || null) !== parentId) {
-        pending = { idempotency_key: crypto.randomUUID(), fingerprint: inputs.current_fingerprint, mode, parent_id: parentId };
+        pending = { idempotency_key: crypto.randomUUID(), fingerprint: inputs.current_fingerprint, mode, chapter_review: mode === "model", parent_id: parentId };
       }
       try { sessionStorage.setItem(storageKey, JSON.stringify(pending)); } catch {}
       const run = await host.api(`/api/projects/${projectId}/reviews`, {
