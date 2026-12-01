@@ -27,8 +27,14 @@ def clause_context(doc, clause):
     if not clause:
         return {"document": doc["original_name"], "excerpt": "\n".join(lines[:5])[:800]}
     pos = clause["line"] - 1
-    return {"document": doc["original_name"], "clause": clause,
+    return {"document": doc["original_name"], "clause": cited_clause(clause),
             "before": lines[pos-1][-300:] if pos > 0 else "", "after": lines[pos+1][:300] if pos+1 < len(lines) else ""}
+
+
+def cited_clause(clause):
+    if not clause:
+        return None
+    return {key: clause[key] for key in ("source_name", "source_ref", "quote", "amount")}
 
 
 def plan_amendment(previous, current, sections, scope, adjustment, *, model=None, project_id="", prior=None):
@@ -62,11 +68,19 @@ def plan_amendment(previous, current, sections, scope, adjustment, *, model=None
     model_call = bind_model(model, project_id)
     result["model"] = model.model
 
-    def decide(role, context, tools, candidate_ids=(), *, read_options=()):
-        context = {**context, "candidate_ids": list(candidate_ids), "outcomes": ["continue", "review"]}
+    def decide(role, context, tools, handles=None, *, read_options=()):
+        # Short handles exist only for the current role invocation. Stable source
+        # IDs cross the workflow boundary only after this model's evidence check.
+        handles = handles or {}
+        context = {**context, "default_tool": next(iter(tools)), "candidate_ids": list(handles),
+                   "evidence_plans": [list(option) for option in read_options] or [[next(iter(tools))]],
+                   "outcomes": ["continue", "review"]}
         record = run_role(role, context, tools, model_call=model_call)
         record["tools"] = [entry["name"] for entry in record["tool_calls"] if entry["status"] == "completed"]
         choice = record.get("decision") or {}
+        if choice:
+            choice = {**choice, "selected_ids": [handles[handle] for handle in choice["selected_ids"]]}
+            record["decision"] = choice
         read_complete = not read_options or any(set(option) <= set(record["tools"]) for option in read_options)
         permitted = choice.get("outcome") == "continue" and read_complete
         if not permitted:
@@ -95,17 +109,22 @@ def plan_amendment(previous, current, sections, scope, adjustment, *, model=None
         return {"previous": clause_context(previous, notice["previous"]), "current": clause_context(current, notice["current"])}
 
     def notice_evidence():
-        return {**notice_scope(), "previous": notice["previous"], "current": notice["current"],
+        return {**notice_scope(), "previous": cited_clause(notice["previous"]), "current": cited_clause(notice["current"]),
                 "status": notice["status"], "reason": notice["reason"]}
 
     notice_tool = read_tool("比对所选旧版及新版通知的适用范围、资助条款、出处和金额。", notice_evidence)
     accepted = decide(
-        "notice", {"task": "比对两个版本的适用范围和条款。可用综合对照，或查看原始条款上下文及项目范围。"},
+        "notice", {"task": "核对两版资助上限。先用 compare_notice_clauses。",
+                   "decision_rule": "两份原文都适用且金额明确可 continue。状态 needs_review、范围或金额不明选 review。selected_ids 填空数组。"},
         {"compare_notice_clauses": notice_tool,
          "read_notice_scope": read_tool("查看项目学校、年度、赛道及两版通知原始标题。", notice_scope),
          "read_cap_passages": read_tool("查看原始资助条款原句与前后行，用于分辨限定词或例外。", notices_in_context)},
         read_options=(("compare_notice_clauses",), ("read_notice_scope", "read_cap_passages")))
-    if not accepted or notice["status"] == "needs_review":
+    if not accepted:
+        return finish()
+    if notice["status"] == "needs_review":
+        result["trace"][-1].update(status="needs_review", reason=notice["reason"])
+        result["status"] = "needs_review"
         return finish()
 
     def budget_lines(section=None):
@@ -130,7 +149,8 @@ def plan_amendment(previous, current, sections, scope, adjustment, *, model=None
 
     interview_tool = read_tool("核对申请原句、差额、学生确认的科目及预算调整。", budget_evidence)
     accepted = decide(
-        "interview", {"task": "核对学生确认、草稿金额与差额，需补充信息时在 reason 提出具体问题。"},
+        "interview", {"task": "核对学生调整。先用 inspect_budget_gap。",
+                      "decision_rule": "有超额但缺少学生确认，选 review 并写出要问的问题。确认科目、金额和原稿均一致并且调整足够，选 continue。无需调整可 continue。selected_ids 填空数组。"},
         {"inspect_budget_gap": interview_tool,
          "calculate_funding_gap": read_tool("从申请金额、有效上限和确认调整计算差额，返回数值及确认状态。", lambda: {
              **{k: interview[k] for k in ("requested_amount", "cap", "shortfall", "revised_amount", "status")},
@@ -151,31 +171,41 @@ def plan_amendment(previous, current, sections, scope, adjustment, *, model=None
     if interview["status"] != "ready":
         return finish()
 
-    def candidate_rows():
-        return {"confirmed_adjustment": interview["adjustment"], "notice_clause": notice["current"],
-                "candidates": candidates}
-
+    model_patches = {}
+    handles = {}
+    for index, patch in enumerate(candidates, start=1):
+        handle = f"P{index}"
+        handles[handle] = patch["id"]
+        model_patches[handle] = {"id": handle, **{k: patch[k] for k in ("section", "quote", "before", "after")}}
     by_id = {patch["id"]: patch for patch in candidates}
 
-    def read_patch_window(patch_id):
-        patch = by_id[patch_id]
+    def candidate_rows():
+        return {"confirmed_adjustment": interview["adjustment"], "requested_before": interview["requested_amount"],
+                "requested_after": interview["revised_amount"], "notice_clause": cited_clause(notice["current"]),
+                "candidates": list(model_patches.values())}
+
+    def read_patch_window(handle):
+        patch = by_id[handles[handle]]
         text = sections[patch["section"]]
         start = max(0, patch["start"] - 160)
         end = min(len(text), patch["end"] + 160)
-        return {"candidate": patch, "chapter_excerpt": text[start:end], "excerpt_start": start,
-                "confirmed_adjustment": interview["adjustment"], "current_cap": notice["current"]}
+        return {"candidate": model_patches[handle], "chapter_excerpt": text[start:end], "excerpt_start": start,
+                "confirmed_adjustment": interview["adjustment"], "requested_after": interview["revised_amount"],
+                "current_cap": cited_clause(notice["current"])}
 
     writer = decide(
-        "writer", {"task": "审查候选原句和新旧金额。chapter_index 中的章节与 candidate_ids 顺序对应。只选择有证据的候选。",
+        "writer", {"task": "选择可交学生确认的改动。先用 read_local_edits。chapter_index 与 candidate_ids 同序。",
+                   "decision_rule": "逐项核对原句、资助条款和学生确认。每个依据充分的改动都把其 P 编号放入 selected_ids，选 continue。全部缺少依据则 review。保留句中的项目总成本。",
                    "chapter_index": [p["section"] for p in candidates]},
-        {"read_local_edits": read_tool("读取带原文的逐处改稿候选及学生确认依据。", candidate_rows),
-         "inspect_edit_context": read_choice("按改稿编号读取所在章节上下文、学生确认及上限依据。",
-                                             "patch_id", by_id, read_patch_window)},
-        by_id)
+        {"read_local_edits": read_tool("读取全部候选原句、改前改后金额和确认依据。", candidate_rows),
+         "inspect_edit_context": read_choice("按 P 编号读取该处改动的原始上下文及确认依据。",
+                                             "patch_id", handles, read_patch_window)},
+        handles, read_options=(("read_local_edits",), ("inspect_edit_context",)))
     if not writer:
         return finish()
     selected = set(writer["selected_ids"])
     if not selected:
+        result["trace"][-1].update(status="needs_review", reason="写作 Agent 没有选中任何有依据的改动。")
         result["status"] = "needs_review"
         return finish()
 
@@ -183,6 +213,9 @@ def plan_amendment(previous, current, sections, scope, adjustment, *, model=None
     proposed = domain.preview_edits(sections, patches)
     verified = domain.verify_draft(previous, current, proposed, adjustment, scope=scope, original_sections=sections, prior=prior)
     result["proposed_verification"] = verified
+
+    finding_ids = {f"F{index}": f["id"] for index, f in enumerate(verified["findings"], start=1)}
+    findings = [{**finding, "id": handle} for handle, finding in zip(finding_ids, verified["findings"])]
 
     def read_proposed_sections():
         # Inspect the amended text itself, including adjacent language that distinguishes
@@ -194,15 +227,16 @@ def plan_amendment(previous, current, sections, scope, adjustment, *, model=None
             target = patch["start"] + offsets.get(sid, 0)
             snippets.append({"section": sid, "quote": proposed[sid][max(0, target - 100):target + len(patch["after"]) + 100]})
             offsets[sid] = offsets.get(sid, 0) + len(patch["after"]) - len(patch["before"])
-        return {"excerpts": snippets, "confirmed_adjustment": adjustment, "independent_checks": verified}
+        return {"excerpts": snippets, "confirmed_adjustment": adjustment, "independent_checks": {**verified, "findings": findings}}
 
     def combined_evidence():
         return {"notice": notice_evidence(), "draft": read_proposed_sections()}
 
-    verifier = decide("verifier", {"task": "检查能否交学生核对。在 selected_ids 列出你认定仍未解决的问题编号，可保留部分提案供学生选择。"},
+    verifier = decide("verifier", {"task": "先用 read_verification_packet 同时读通知与改后章节。",
+                                    "decision_rule": "先核对原文，再决定。依据不清或 needs_review 选 review。有依据且可交学生核对选 continue。把仍成立的问题 F 编号放入 selected_ids，无问题填空数组。"},
                       {"read_verification_packet": read_tool("同时读取通知依据、草稿原句、确认的调整及复算结果。", combined_evidence),
                        "read_notice_evidence": notice_tool, "read_draft_evidence": read_tool("看改稿后的章节片段、学生确认和独立核算结果。", read_proposed_sections)},
-                      [finding["id"] for finding in verified["findings"]],
+                      finding_ids,
                       read_options=(("read_verification_packet",), ("read_notice_evidence", "read_draft_evidence")))
     record = result["trace"][-1]
     verified["model_flagged_ids"] = (record.get("decision") or {}).get("selected_ids", [])

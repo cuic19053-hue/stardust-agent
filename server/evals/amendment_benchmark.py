@@ -96,7 +96,11 @@ class MeasuredOllama:
     def _post(self, endpoint, payload, timeout):
         assert endpoint == "/api/chat"
         start = time.monotonic()
-        obs = {"offered_tools": [s["function"]["name"] for s in payload["tools"]]}
+        user = json.loads(payload["messages"][-1]["content"])
+        phase = "choose_reads" if "reads" in payload["format"]["properties"] else "decide"
+        obs = {"phase": phase, "offered_tools": [s["name"] for s in user.get("available_tools", [])],
+               "observations_seen": [entry["tool"] for entry in user.get("observations", [])],
+               "response_schema": payload["format"]}
         self.calls.append(obs)
         try:
             resp = self.client.post(endpoint, json={**payload, "options": {**payload["options"], "seed": 42}},

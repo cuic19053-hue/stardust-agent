@@ -24,7 +24,8 @@ def model_gate(settings, monkeypatch):
 
 
 def body(notices):
-    return {**notices, "mode": "agents", "llm_config": {"provider": "ollama", "model": "bounded-model"},
+    return {**notices, "mode": "agents", "llm_config": {"provider": "openai_compatible", "model": "bounded-model",
+                                                         "base_url": "https://model.example.invalid/v1", "api_key": "fixture"},
             "adjustment": ADJUSTMENT}
 
 
@@ -115,7 +116,10 @@ def test_roles_can_choose_original_sources_and_select_a_single_inspected_clause(
     assert {row["section"] for row in evidence_read["find_budget_lines"]["excerpts"]} == {"budget"}
     assert evidence_read["calculate_funding_gap"]["shortfall"] == 1200
     patch, = result["patches"]
-    assert patch["id"] == evidence_read["inspect_edit_context"]["candidate"]["id"]
+    inspected = evidence_read["inspect_edit_context"]["candidate"]
+    assert inspected["id"].startswith("P") and inspected["id"] != patch["id"]
+    assert result["trace"][2]["decision"]["selected_ids"] == [patch["id"]]
+    assert (inspected["section"], inspected["before"], inspected["after"]) == (patch["section"], patch["before"], patch["after"])
     assert patch["quote"] in evidence_read["inspect_edit_context"]["chapter_excerpt"]
     checked = result["proposed_verification"]
     assert result["status"] == "ready_with_findings"

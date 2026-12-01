@@ -150,31 +150,56 @@ def test_new_notice_text_invalidates_a_partially_accepted_adjustment(student):
     assert ok(client.get(project))["sections"]["summary"] == SECTIONS["summary"]
 
 
-def test_four_agents_use_role_specific_tools_before_a_student_saves_the_draft(student, monkeypatch):
+@pytest.mark.parametrize("split_reads", [False, True], ids=["combined-evidence", "targeted-evidence"])
+def test_four_agents_use_role_specific_tools_before_a_student_saves_the_draft(student, monkeypatch, split_reads):
     client, project, notices = student
     model_requests = []
+    inspected = []
+    scopes = {
+        "compare_notice_clauses": {"compare_notice_clauses", "read_notice_scope", "read_cap_passages"},
+        "inspect_budget_gap": {"inspect_budget_gap", "calculate_funding_gap", "find_budget_lines"},
+        "read_local_edits": {"read_local_edits", "inspect_edit_context"},
+        "read_verification_packet": {"read_verification_packet", "read_notice_evidence", "read_draft_evidence"},
+    }
 
     def transport(self, endpoint, payload, timeout):
-        assert endpoint == "/api/chat"
-        messages = payload["messages"]
-        names = [tool["function"]["name"] for tool in payload["tools"]]
-        model_requests.append(names)
-        if names:
-            assert [m["role"] for m in messages] == ["system", "user"]
-            calls = [
-                {"id": f"read-{i}", "function": {"name": name, "arguments": {}}}
-                for i, name in enumerate(names)
-            ]
-            return {"message": {"tool_calls": calls}}
-        assert messages[-1]["role"] == "tool"
-        context = json.loads(messages[1]["content"])
-        observations = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
+        assert endpoint == "/api/chat" and not payload["tools"]
+        assert [m["role"] for m in payload["messages"]] == ["system", "user"]
+        assert isinstance(payload["format"], dict), "loopback Ollama should constrain both JSON responses"
+        data = json.loads(payload["messages"][1]["content"])
+        context = data["context"]
+        if "available_tools" in data:
+            assert "reads" in payload["format"]["properties"]
+            tools = {tool["name"]: tool for tool in data["available_tools"]}
+            default = context["default_tool"]
+            assert set(tools) == scopes[default]
+            if split_reads and default == "read_local_edits":
+                options = tools["inspect_edit_context"]["parameters"]["properties"]["patch_id"]["enum"]
+                reads = [{"name": "inspect_edit_context", "arguments": {"patch_id": item}} for item in options]
+            elif split_reads:
+                reads = [{"name": name, "arguments": {"section": "budget"} if name == "find_budget_lines" else {}}
+                         for name in tools if name != default]
+            else:
+                reads = [{"name": default, "arguments": {}}]
+            inspected.append([row["name"] for row in reads])
+            model_requests.append("select")
+            return {"message": {"content": json.dumps({"reads": reads})}}
+        assert set(payload["format"]["properties"]) == {"outcome", "selected_ids", "reason"}
+        observations = data["observations"]
+        assert [row["tool"] for row in observations] == inspected[-1]
+        assert all(isinstance(row["result"], dict) and row["result"] for row in observations)
+        results = [row["result"] for row in observations]
+        if any(row["tool"] in {"compare_notice_clauses", "read_cap_passages"} for row in observations):
+            excerpts = json.dumps(results, ensure_ascii=False)
+            assert "8000元" in excerpts and "1万元" in excerpts
         waiting_for_student = any(
-            observation.get("budget", {}).get("status") == "needs_confirmation"
-            for observation in observations
+            value.get("budget", value).get("status") == "needs_confirmation" for value in results
         )
-        decision = {"outcome": "review" if waiting_for_student else "continue",
-                    "selected_ids": context["candidate_ids"],
+        ids = context["candidate_ids"]
+        if "read_local_edits" in inspected[-1] or "inspect_edit_context" in inspected[-1]:
+            assert len(ids) == len(SECTIONS) and all(handle.startswith("P") for handle in ids)
+        model_requests.append("decide")
+        decision = {"outcome": "review" if waiting_for_student else "continue", "selected_ids": ids,
                     "reason": "等待学生确认科目调整。" if waiting_for_student else "已核对工具提供的依据。"}
         return {"message": {"content": json.dumps(decision, ensure_ascii=False)}}
 
@@ -192,7 +217,8 @@ def test_four_agents_use_role_specific_tools_before_a_student_saves_the_draft(st
     assert ready["mode"] == "agents"
     assert [row["role"] for row in ready["trace"]] == ["notice", "interview", "writer", "verifier"]
     assert all(row["status"] == "completed" and row["tools"] for row in ready["trace"])
-    assert len(model_requests) == 12
+    assert model_requests == ["select", "decide"] * 6
+    assert [row["tools"] for row in ready["trace"]] == inspected[-4:]
     assert ready["patches"] and ready["proposed_verification"]["status"] == "passed"
     assert ok(client.get(project))["sections"] == SECTIONS
 

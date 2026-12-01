@@ -142,8 +142,8 @@ def test_ollama_protocol_two_turns_record_actual_usage_and_grounded_result():
             size = int(self.headers["Content-Length"])
             data = json.loads(self.rfile.read(size))
             requests.append((self.path, data))
-            message = ({"role": "assistant", "tool_calls": [action("read", {})]}
-                       if data["tools"] else {"role": "assistant", **decide(["cap"])})
+            message = ({"role": "assistant", "content": json.dumps({"reads": [{"name": "read", "arguments": {}}]})}
+                       if "reads" in data["format"]["properties"] else {"role": "assistant", **decide(["cap"])})
             result = json.dumps({"message": message, "prompt_eval_count": 5, "eval_count": 2}).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(result)))
@@ -168,7 +168,15 @@ def test_ollama_protocol_two_turns_record_actual_usage_and_grounded_result():
             thread.join(5)
     assert result["decision"]["selected_ids"] == ["cap"]
     assert [path for path, _ in requests] == ["/api/chat", "/api/chat"]
-    assert requests[1][1]["messages"][-1]["tool_call_id"] == "evidence-1"
+    planning, decision = requests[0][1], requests[1][1]
+    assert not planning["tools"] and not decision["tools"]
+    assert set(planning["format"]["properties"]) == {"reads"}
+    assert "selected_ids" not in planning["messages"][0]["content"]
+    offered = json.loads(planning["messages"][-1]["content"])["available_tools"]
+    assert [tool["name"] for tool in offered] == ["read"]
+    observations = json.loads(decision["messages"][-1]["content"])["observations"]
+    assert observations == [{"tool": "read", "result": {"id": "cap"}}]
+    assert decision["format"]["properties"]["selected_ids"]["items"]["enum"] == ["cap"]
     assert [u["total_tokens"] for u in usages] == [7, 7]
 
 
@@ -180,3 +188,22 @@ def test_byok_network_validation_error_uses_workbench_error_path():
                             _execution_deadline=None, model="byok", _post=rejected)
     with pytest.raises(ModelUnavailable, match="自定义模型地址"):
         bind_model(agent, "p")([], [])
+
+
+@pytest.mark.parametrize("first_content", [
+    '{"outcome": "continue", "selected_ids": [], "reason": "需要查看两版通知的适用范围和条款，以便进行比对。"}',
+    '{"reads":[{"name":"save_project","arguments":{}}]}',
+    '{"reads":[{"name":"read","arguments":{"project":"somewhere-else"}}]}',
+])
+def test_local_structured_read_requires_authorized_model_choice_before_first_evidence(first_content):
+    sent, read = [], []
+    def transport(_, payload, timeout):
+        sent.append(payload)
+        return {"message": {"role": "assistant", "content": first_content, "finish_reason": "stop"}}
+    agent = SimpleNamespace(model="qwen2.5:1.5b", provider="ollama", platform_transport=False, meter=None,
+                            _execution_deadline=None, _post=transport, _record_usage=lambda *_: None)
+    result = run_role("notice", {"candidate_ids": []},
+                      {"read": RoleTool("获取通知", {"type": "object", "properties": {}}, lambda args: read.append(args))},
+                      model_call=bind_model(agent, "p"))
+    assert len(sent) == 1 and not read and result["decision"] is None
+    assert result["model_calls"] == 1 and result["status"] == "needs_review"
