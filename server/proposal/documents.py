@@ -4,6 +4,7 @@ import io
 import codecs
 import re
 import zipfile
+from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -16,6 +17,8 @@ from pypdf import PdfReader
 ALLOWED_EXTENSIONS = {".docx", ".pdf", ".txt", ".md", ".png", ".jpg", ".jpeg", ".webp"}
 MAX_UPLOAD_BYTES = 50_000_000  # Decimal MB, within the Supabase Free file-size ceiling.
 MAX_PDF_PAGES = 100
+CHUNK_CHARS = 900
+CHUNK_OVERLAP = 120
 _OCR_LOCK = Lock()
 _PDF_RENDER_LOCK = Lock()
 
@@ -197,7 +200,7 @@ def extract_file(filename: str, data: bytes) -> Extraction:
     )
 
 
-def split_into_chunks(text: str, max_chars: int = 900, overlap: int = 120) -> list[str]:
+def split_into_chunks(text: str, max_chars: int = CHUNK_CHARS, overlap: int = CHUNK_OVERLAP) -> list[str]:
     """Split text into retrieval-sized chunks without losing paragraph boundaries."""
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n|\n", text) if p.strip()]
     chunks: list[str] = []
@@ -225,4 +228,38 @@ def split_into_chunks(text: str, max_chars: int = 900, overlap: int = 120) -> li
             current = (tail + "\n" + paragraph).strip()
     if current:
         chunks.append(current)
+    return chunks
+
+
+def _pdf_page_chunks(page: str) -> Iterator[str]:
+    """Keep verbatim spans for citation checks and the original searchable page label."""
+    start = 0
+    while start < len(page):
+        end = min(start + CHUNK_CHARS, len(page))
+        if end < len(page):
+            newline = page.rfind("\n", start + CHUNK_CHARS // 2, end)
+            if newline >= 0:
+                end = newline + 1
+        passage = page[start:end].strip()
+        if passage:
+            yield passage
+        if end == len(page):
+            break
+        start = end - CHUNK_OVERLAP
+
+
+def located_chunks(text: str) -> list[tuple[str, str]]:
+    """Keep a PDF passage and its page together, even when one page needs several chunks."""
+    pages = re.split(r"(?m)^(\[第[ \t]*\d+[ \t]*页\][ \t]*\r?)$", text.strip())
+    chunks = []
+    if len(pages) > 1 and not pages[0]:
+        for heading, body in zip(pages[1::2], pages[2::2]):
+            if body.strip():
+                ref = heading.strip()[1:-1]
+                chunks.extend((ref, passage) for passage in _pdf_page_chunks((heading + body).rstrip()))
+        return chunks
+
+    for index, passage in enumerate(split_into_chunks(text), 1):
+        match = re.search(r"\[(第\s*\d+\s*页|段落\s*\d+|表格\s*\d+\s*第\s*\d+\s*行|行\s*\d+|图片 OCR)\]", passage)
+        chunks.append((match[1] if match else f"片段 {index}", passage))
     return chunks
