@@ -99,10 +99,16 @@ class MeasuredOllama:
         assert endpoint == "/api/chat"
         start = time.monotonic()
         user = json.loads(payload["messages"][-1]["content"])
-        phase = "choose_reads" if "reads" in payload["format"]["properties"] else "decide"
-        obs = {"phase": phase, "offered_tools": [s["name"] for s in user.get("available_tools", [])],
+        schema = payload["format"]
+        selecting = "plan" in schema["properties"]
+        obs = {"phase": "choose_reads" if selecting else "decide",
+               "role": user["context"].get("role"), "request_messages": payload["messages"],
+               "offered_tools": [s["name"] for s in user.get("available_tools", [])],
                "observations_seen": [entry["tool"] for entry in user.get("observations", [])],
-               "response_schema": payload["format"]}
+               "response_schema": schema}
+        plans = user.get("evidence_plans", [])
+        if selecting:
+            obs["offered_plans"] = plans
         self.calls.append(obs)
         try:
             resp = self.client.post(endpoint, json={**payload, "options": {**payload["options"], **self.options}},
@@ -113,11 +119,25 @@ class MeasuredOllama:
                 obs["provider_error"] = resp.text[:1000]
             resp.raise_for_status()
             body = resp.json()
-            message = dict(body["message"])
+            message = body["message"]
             obs.update(prompt_tokens=body.get("prompt_eval_count"), output_tokens=body.get("eval_count"),
                        response=message, done_reason=body.get("done_reason"))
+            try:
+                decoded = json.loads(message["content"])
+            except (KeyError, TypeError, ValueError, RecursionError):
+                decoded = None
+            if isinstance(decoded, dict):
+                if selecting and set(decoded) == {"plan"} and isinstance(decoded["plan"], str):
+                    obs["selected_plan"] = decoded["plan"]
+                    # These reads were proposed. Only a later observation proves execution.
+                    match = next((plan for plan in plans if plan["id"] == decoded["plan"]), None)
+                    if match:
+                        obs["proposed_reads"] = match["reads"]
+                elif not selecting and "votes" in schema["properties"] and isinstance(decoded.get("votes"), dict):
+                    obs["returned_votes"] = decoded["votes"]
+            # Keep the raw provider response immutable while giving the runtime its stop signal.
             if body.get("done_reason") is not None:
-                message["finish_reason"] = body["done_reason"]
+                message = {**message, "finish_reason": body["done_reason"]}
             return {"message": message}
         finally:
             obs["elapsed_ms"] = round((time.monotonic() - start) * 1000)

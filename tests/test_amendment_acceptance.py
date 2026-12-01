@@ -150,57 +150,79 @@ def test_new_notice_text_invalidates_a_partially_accepted_adjustment(student):
     assert ok(client.get(project))["sections"]["summary"] == SECTIONS["summary"]
 
 
-@pytest.mark.parametrize("split_reads", [False, True], ids=["combined-evidence", "targeted-evidence"])
-def test_four_agents_use_role_specific_tools_before_a_student_saves_the_draft(student, monkeypatch, split_reads):
+ROLE_TOOLS = {
+    "compare_notice_clauses": {"compare_notice_clauses", "read_notice_scope", "read_cap_passages"},
+    "inspect_budget_gap": {"inspect_budget_gap", "calculate_funding_gap", "find_budget_lines"},
+    "read_local_edits": {"read_local_edits", "inspect_edit_context"},
+    "read_verification_packet": {"read_verification_packet", "read_notice_evidence", "read_draft_evidence"},
+}
+
+
+def choose_evidence_plan(data, targeted):
+    context = data["context"]
+    default = context["default_tool"]
+    available = {tool["name"] for tool in data["available_tools"]}
+    assert available == ROLE_TOOLS[default]
+    plans = data["evidence_plans"]
+    assert all({read["name"] for read in plan["reads"]} <= available for plan in plans)
+    if not targeted:
+        return next(plan for plan in plans if [r["name"] for r in plan["reads"]] == [default])
+    if default == "read_local_edits":
+        # Use the targeted read batch containing the expense line.
+        handle = next(handle for handle, section in zip(context["candidate_ids"], context["chapter_index"])
+                      if section == "budget")
+        target = {"name": "inspect_edit_context", "arguments": {"patch_id": handle}}
+        return next(plan for plan in plans if target in plan["reads"])
+    return next(plan for plan in plans if {r["name"] for r in plan["reads"]} == available - {default})
+
+
+@pytest.mark.parametrize("case", ["all-patches", "targeted-budget", "withhold-summary"])
+def test_four_agents_use_role_specific_tools_before_a_student_saves_the_draft(student, monkeypatch, case):
     client, project, notices = student
     model_requests = []
     inspected = []
-    scopes = {
-        "compare_notice_clauses": {"compare_notice_clauses", "read_notice_scope", "read_cap_passages"},
-        "inspect_budget_gap": {"inspect_budget_gap", "calculate_funding_gap", "find_budget_lines"},
-        "read_local_edits": {"read_local_edits", "inspect_edit_context"},
-        "read_verification_packet": {"read_verification_packet", "read_notice_evidence", "read_draft_evidence"},
-    }
 
     def transport(self, endpoint, payload, timeout):
         assert endpoint == "/api/chat" and not payload["tools"]
         assert [m["role"] for m in payload["messages"]] == ["system", "user"]
-        assert isinstance(payload["format"], dict), "loopback Ollama should constrain both JSON responses"
+        properties = payload["format"]["properties"]
         data = json.loads(payload["messages"][1]["content"])
-        context = data["context"]
         if "available_tools" in data:
-            assert "reads" in payload["format"]["properties"]
-            tools = {tool["name"]: tool for tool in data["available_tools"]}
-            default = context["default_tool"]
-            assert set(tools) == scopes[default]
-            if split_reads and default == "read_local_edits":
-                options = tools["inspect_edit_context"]["parameters"]["properties"]["patch_id"]["enum"]
-                reads = [{"name": "inspect_edit_context", "arguments": {"patch_id": item}} for item in options]
-            elif split_reads:
-                reads = [{"name": name, "arguments": {"section": "budget"} if name == "find_budget_lines" else {}}
-                         for name in tools if name != default]
-            else:
-                reads = [{"name": default, "arguments": {}}]
-            inspected.append([row["name"] for row in reads])
+            assert set(properties) == {"plan"}
+            plan = choose_evidence_plan(data, case == "targeted-budget")
+            inspected.append([row["name"] for row in plan["reads"]])
             model_requests.append("select")
-            return {"message": {"content": json.dumps({"reads": reads})}}
-        assert set(payload["format"]["properties"]) == {"outcome", "selected_ids", "reason"}
+            return {"message": {"content": json.dumps({"plan": plan["id"]})}}
+
         observations = data["observations"]
         assert [row["tool"] for row in observations] == inspected[-1]
-        assert all(isinstance(row["result"], dict) and row["result"] for row in observations)
         results = [row["result"] for row in observations]
+        assert all(isinstance(result, dict) and result for result in results)
         if any(row["tool"] in {"compare_notice_clauses", "read_cap_passages"} for row in observations):
-            excerpts = json.dumps(results, ensure_ascii=False)
-            assert "8000元" in excerpts and "1万元" in excerpts
-        waiting_for_student = any(
-            value.get("budget", value).get("status") == "needs_confirmation" for value in results
-        )
-        ids = context["candidate_ids"]
-        if "read_local_edits" in inspected[-1] or "inspect_edit_context" in inspected[-1]:
-            assert len(ids) == len(SECTIONS) and all(handle.startswith("P") for handle in ids)
+            evidence = json.dumps(results, ensure_ascii=False)
+            assert "8000元" in evidence and "1万元" in evidence
+        waiting = any(value.get("budget", value).get("status") == "needs_confirmation" for value in results)
+        decision = {"outcome": "review" if waiting else "continue",
+                    "reason": "等待学生确认科目调整。" if waiting else "已核对工具提供的依据。"}
+        if "votes" in properties:
+            ids = data["context"]["candidate_ids"]
+            assert set(properties["votes"]["properties"]) == set(ids)
+            votes = dict.fromkeys(ids, True)
+            if {"read_local_edits", "inspect_edit_context"}.intersection(inspected[-1]):
+                candidates = [candidate for result in results for candidate in result.get("candidates", [])]
+                candidates += [result["candidate"] for result in results if "candidate" in result]
+                assert set(ids) == {candidate["id"] for candidate in candidates}
+                assert all(handle.startswith("P") for handle in ids)
+                if case != "all-patches":
+                    keep = {"budget"} if case == "targeted-budget" else {"financing", "budget"}
+                    votes = {candidate["id"]: candidate["section"] in keep for candidate in candidates}
+                    if case == "withhold-summary":
+                        assert set(votes.values()) == {True, False}
+            decision["votes"] = votes
+        else:
+            assert set(properties) == {"outcome", "selected_ids", "reason"}
+            decision["selected_ids"] = []
         model_requests.append("decide")
-        decision = {"outcome": "review" if waiting_for_student else "continue", "selected_ids": ids,
-                    "reason": "等待学生确认科目调整。" if waiting_for_student else "已核对工具提供的依据。"}
         return {"message": {"content": json.dumps(decision, ensure_ascii=False)}}
 
     monkeypatch.setattr(app.OllamaAgent, "_post", transport)
@@ -219,15 +241,19 @@ def test_four_agents_use_role_specific_tools_before_a_student_saves_the_draft(st
     assert all(row["status"] == "completed" and row["tools"] for row in ready["trace"])
     assert model_requests == ["select", "decide"] * 6
     assert [row["tools"] for row in ready["trace"]] == inspected[-4:]
-    assert ready["patches"] and ready["proposed_verification"]["status"] == "passed"
+    wanted = {"all-patches": set(SECTIONS), "targeted-budget": {"budget"},
+              "withhold-summary": {"budget", "financing"}}[case]
+    assert {patch["section"] for patch in ready["patches"]} == wanted
+    expected_status = "passed" if wanted == set(SECTIONS) else "issues"
+    assert ready["proposed_verification"]["status"] == expected_status
     assert ok(client.get(project))["sections"] == SECTIONS
 
     saved = ok(client.post(url + "/apply", json=approval(notices, ready, ready["patches"])))
-    assert saved["verification"]["status"] == "passed"
+    assert saved["verification"]["status"] == expected_status
     assert len(model_requests) == 12
-    current = ok(client.get(project))["sections"]
-    assert current["summary"] == "本项目申请资助8000元。观察周期为六个月。"
-    assert current["financing"] == "项目总成本9200元，其中申请资助8000元。"
+    changed = {"summary": "本项目申请资助8000元。观察周期为六个月。", "budget": "差旅费1800元；材料费6200元。",
+               "financing": "项目总成本9200元，其中申请资助8000元。"}
+    assert ok(client.get(project))["sections"] == {**SECTIONS, **{k: changed[k] for k in wanted}}
 
 
 def test_historical_notices_remain_in_owner_receipt_outside_ordinary_chat_context(student):

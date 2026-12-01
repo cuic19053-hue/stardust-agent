@@ -142,8 +142,9 @@ def test_ollama_protocol_two_turns_record_actual_usage_and_grounded_result():
             size = int(self.headers["Content-Length"])
             data = json.loads(self.rfile.read(size))
             requests.append((self.path, data))
-            message = ({"role": "assistant", "content": json.dumps({"reads": [{"name": "read", "arguments": {}}]})}
-                       if "reads" in data["format"]["properties"] else {"role": "assistant", **decide(["cap"])})
+            body = ({"plan": "A"} if "plan" in data["format"]["properties"]
+                    else {"outcome": "continue", "votes": {"cap": True}, "reason": "已核对条款"})
+            message = {"role": "assistant", "content": json.dumps(body)}
             result = json.dumps({"message": message, "prompt_eval_count": 5, "eval_count": 2}).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(result)))
@@ -170,13 +171,16 @@ def test_ollama_protocol_two_turns_record_actual_usage_and_grounded_result():
     assert [path for path, _ in requests] == ["/api/chat", "/api/chat"]
     planning, decision = requests[0][1], requests[1][1]
     assert not planning["tools"] and not decision["tools"]
-    assert set(planning["format"]["properties"]) == {"reads"}
+    assert planning["format"]["properties"]["plan"] == {"type": "string", "enum": ["A"]}
     assert "selected_ids" not in planning["messages"][0]["content"]
     offered = json.loads(planning["messages"][-1]["content"])["available_tools"]
     assert [tool["name"] for tool in offered] == ["read"]
     observations = json.loads(decision["messages"][-1]["content"])["observations"]
     assert observations == [{"tool": "read", "result": {"id": "cap"}}]
-    assert decision["format"]["properties"]["selected_ids"]["items"]["enum"] == ["cap"]
+    assert decision["format"]["properties"]["votes"] == {
+        "type": "object", "properties": {"cap": {"type": "boolean"}},
+        "required": ["cap"], "additionalProperties": False,
+    }
     assert [u["total_tokens"] for u in usages] == [7, 7]
 
 
@@ -192,6 +196,9 @@ def test_byok_network_validation_error_uses_workbench_error_path():
 
 @pytest.mark.parametrize("first_content", [
     '{"outcome": "continue", "selected_ids": [], "reason": "需要查看两版通知的适用范围和条款，以便进行比对。"}',
+    '{"reads":[{"name":"read_notice_scope","arguments":{}}]}',
+    '{"plan":"read_notice_scope"}',
+    '{"plan":"Z"}',
     '{"reads":[{"name":"save_project","arguments":{}}]}',
     '{"reads":[{"name":"read","arguments":{"project":"somewhere-else"}}]}',
 ])
@@ -233,14 +240,32 @@ def test_cold_ollama_budget_respects_host_and_earlier_deadlines(monkeypatch, bas
     assert timeouts == [expected]
 
 
-def test_ollama_read_grammar_uses_supported_item_level_union_and_limits_reads():
-    from server.proposal.amendment_model import _local_exchange
+def test_ollama_plan_enum_only_exposes_complete_read_combinations():
+    from server.proposal.amendment_model import _local_exchange, _local_response
     plans = [["full"], ["scope", "cap"]]
     messages = [{"role": "system", "content": "choose"}, {"role": "user", "content": json.dumps({"evidence_plans": plans})}]
     tool = RoleTool("read", {"type": "object", "properties": {}}, lambda _: None)
-    _, schema = _local_exchange(messages, [tool.schema(k) for k in ("full", "scope", "cap")])
-    reads = schema["properties"]["reads"]
-    assert set(reads) == {"type", "minItems", "maxItems", "items"}
-    assert reads["type"] == "array" and reads["minItems"] == 1 and reads["maxItems"] == 2
-    assert set(reads["items"]) == {"anyOf"}
-    assert [item["properties"]["name"]["enum"] for item in reads["items"]["anyOf"]] == [["full"], ["scope"], ["cap"]]
+    wire, schema = _local_exchange(messages, [tool.schema(k) for k in ("full", "scope", "cap")])
+    assert schema["properties"] == {"plan": {"type": "string", "enum": ["A", "B"]}}
+    packet = {"messages": wire, "format": schema}
+    selected = _local_response({"content": '{"plan":"B"}'}, packet)
+    assert [call["function"] for call in selected["tool_calls"]] == [
+        {"name": "scope", "arguments": {}}, {"name": "cap", "arguments": {}},
+    ]
+
+
+@pytest.mark.parametrize("votes", [None, {}, {"P1": "true", "P2": False}, {"P1": True}, {"P1": True, "P2": True, "P3": True}])
+def test_local_writer_never_derives_approvals_from_prose_or_missing_votes(votes):
+    from server.proposal.amendment_model import _local_exchange, _local_response
+    context = {"role": "writer", "candidate_ids": ["P1", "P2", "P3"]}
+    messages = [{"role": "system", "content": "decide"}, {"role": "user", "content": json.dumps(context)},
+                {"role": "tool", "tool_name": "read", "content": '[{"id":"P1"},{"id":"P2"}]'}]
+    wire, schema = _local_exchange(messages, [])
+    assert json.loads(wire[-1]["content"])["context"]["candidate_ids"] == ["P1", "P2"]
+    packet = {"messages": wire, "format": schema}
+    response = {"outcome": "continue", "reason": "所有候选改动都与已确认事实相符。"}
+    response.update({"votes": votes} if votes is not None else {"selected_ids": []})
+    assert not _local_response({"content": json.dumps(response)}, packet)
+    response.pop("selected_ids", None)
+    response["votes"] = {"P1": True, "P2": False}
+    assert json.loads(_local_response({"content": json.dumps(response)}, packet)["content"])["selected_ids"] == ["P1"]

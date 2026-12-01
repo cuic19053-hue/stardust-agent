@@ -58,3 +58,75 @@ def test_rule_veto_does_not_earn_credit_for_an_incorrect_model_decision():
     assert not bench.score("conflicting_caps", report, arm="agents", observed_calls=2)["met_expectation"]
     report["trace"][0]["decision"]["outcome"] = "review"
     assert bench.score("conflicting_caps", report, arm="agents", observed_calls=2)["met_expectation"]
+
+
+@pytest.mark.parametrize("approve_every_patch", [True, False])
+def test_measurement_tracks_provider_plan_raw_votes_and_distinct_actual_reads(approve_every_patch):
+    """Exercise the production role protocol with controlled loopback HTTP responses."""
+    import httpx
+
+    requests = []
+    responses = []
+
+    def provider(request):
+        payload = json.loads(request.content)
+        user = json.loads(payload["messages"][-1]["content"])
+        schema = payload["format"]["properties"]
+        requests.append(payload)
+        if "plan" in schema:
+            plans = user["evidence_plans"]
+            assert [p["id"] for p in plans] == schema["plan"]["enum"]
+            # The first notice role deliberately chooses a non-default evidence plan.
+            choice = plans[1] if len(requests) == 1 else plans[0]
+            response = {"plan": choice["id"]}
+        else:
+            assert user["observations"]
+            response = {"outcome": "continue", "reason": "fixture decision"}
+            if "votes" in schema:
+                response["votes"] = {slot: approve_every_patch for slot in schema["votes"]["properties"]}
+            else:
+                response["selected_ids"] = []
+        raw = {"role": "assistant", "content": json.dumps(response, ensure_ascii=False)}
+        responses.append(raw)
+        return httpx.Response(200, json={"message": raw, "done_reason": "stop",
+                                         "prompt_eval_count": 113, "eval_count": 8})
+
+    with httpx.Client(base_url="http://127.0.0.1:11434", transport=httpx.MockTransport(provider)) as client:
+        model = bench.MeasuredOllama("fixture", client, {"seed": 42})
+        run = bench.run_case("confirmed_funding_not_total", model=model)
+    assert run["met_expectation"] is approve_every_patch, run.get("error")
+    assert run["outcome"] == ("completed" if approve_every_patch else "abstained")
+    calls = run["inferences"]
+    assert len(calls) == (8 if approve_every_patch else 6)
+    assert [call["response"] for call in calls] == responses
+    assert [call["response_schema"] for call in calls] == [payload["format"] for payload in requests]
+    assert [call["request_messages"] for call in calls] == [payload["messages"] for payload in requests]
+    for select, decide in zip(calls[::2], calls[1::2]):
+        assert select["phase"] == "choose_reads" and decide["phase"] == "decide"
+        assert select["selected_plan"] in {p["id"] for p in select["offered_plans"]}
+        assert [read["name"] for read in select["proposed_reads"]] == decide["observations_seen"]
+        assert not select["observations_seen"] and "proposed_reads" not in decide
+        assert select["role"] == decide["role"]
+    assert calls[0]["selected_plan"] == calls[0]["offered_plans"][1]["id"]
+    assert calls[5]["returned_votes"] == {"P1": approve_every_patch, "P2": approve_every_patch,
+                                          "P3": approve_every_patch}
+    if approve_every_patch:
+        assert calls[7]["returned_votes"] == {}
+        assert run["resulting_sections"] == bench.EXPECTED
+
+
+def test_invalid_raw_plan_remains_visible_without_claiming_any_tool_executed():
+    import httpx
+
+    raw = {"role": "assistant", "content": '{"plan":"outside-the-enum"}', "thinking": "fixture diagnostic"}
+
+    def provider(_request):
+        return httpx.Response(200, json={"message": raw, "done_reason": "stop"})
+
+    with httpx.Client(base_url="http://127.0.0.1:11434", transport=httpx.MockTransport(provider)) as client:
+        run = bench.run_case("confirmed_funding_not_total", model=bench.MeasuredOllama("fixture", client, {}))
+    assert not run["met_expectation"] and run["outcome"] == "abstained"
+    first, = run["inferences"]
+    assert first["response"] == raw and first["selected_plan"] == "outside-the-enum"
+    assert not first["observations_seen"] and "proposed_reads" not in first
+    assert first["prompt_tokens"] is None and first["output_tokens"] is None
