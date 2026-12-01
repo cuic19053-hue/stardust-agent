@@ -9,6 +9,7 @@ import math
 import os
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 from .agent import ModelUnavailable
 from .material_network import safe_urlopen
@@ -48,12 +49,23 @@ def _local_exchange(messages, schemas):
     context = json.loads(messages[1]["content"])
     if schemas:
         functions = [schema["function"] for schema in schemas]
-        choices = [_object({"name": {"type": "string", "enum": [fn["name"]]}, "arguments": fn["parameters"]})
-                   for fn in functions]
-        fmt = _object({"reads": {"type": "array", "minItems": 1, "maxItems": MAX_TOOLS_PER_ROLE,
-                                 "items": {"anyOf": choices} if len(choices) > 1 else choices[0]}})
+        by_name = {f["name"]: f for f in functions}
+        plans = context.get("evidence_plans") or [[name] for name in by_name]
+        alternatives = []
+        for plan in plans:
+            steps = [_object({"name": {"type": "string", "enum": [name]},
+                              "arguments": by_name[name]["parameters"]}) for name in plan]
+            if len(steps) == 1:
+                # A parameterized read may inspect several distinct candidate IDs.
+                maximum = MAX_TOOLS_PER_ROLE if by_name[plan[0]]["parameters"].get("properties") else 1
+                alternatives.append({"type": "array", "items": steps[0], "minItems": 1, "maxItems": maximum})
+            else:
+                # The plan fixes the evidence sources, in order, without hardcoding any arguments.
+                alternatives.append({"type": "array", "prefixItems": steps, "items": False,
+                                     "minItems": len(steps), "maxItems": len(steps)})
+        fmt = _object({"reads": {"anyOf": alternatives} if len(alternatives) > 1 else alternatives[0]})
         system = messages[0]["content"] + (
-            "按 JSON 格式在 reads 中选择完整的取证方案，逐项填写 name、arguments。"
+            "从 evidence_plans 中只选一整套方案，不混选。推荐综合工具时只调用它一次。逐项填写 name、arguments。"
             "优先考虑 context.default_tool，它可一次取得本角色所需的完整材料；"
             "也可以选择 evidence_plans 中其他完整的只读方案。无参数工具的 arguments 填 {}。"
         )
@@ -69,7 +81,9 @@ def _local_exchange(messages, schemas):
                        "selected_ids": {"type": "array", "items": item, "maxItems": len(allowed)},
                        "reason": {"type": "string", "maxLength": 180}})
         system = messages[0]["content"]
-        user = {"context": context, "observations": observations}
+        decision_context = {key: context[key] for key in ("candidate_ids", "chapter_index", "decision_rule")
+                            if key in context}
+        user = {"context": decision_context, "observations": observations}
     return [{"role": "system", "content": system}, {"role": "user", "content": _json(user)}], fmt
 
 
@@ -100,7 +114,13 @@ def bind_model(candidate, project_id):
     if agent.platform_transport and agent.meter is None:
         raise ValueError("通知变更协作需要用户授权的计费模型。")
     # Preserve an earlier serverless deadline. The cap is shared across all roles.
-    deadline = time.monotonic() + (43 if os.getenv("VERCEL") == "1" else 240)
+    serverless = os.getenv("VERCEL") == "1"
+    local_cpu = (not serverless and agent.provider == "ollama"
+                 and urlsplit(getattr(agent, "base_url", "")).hostname in {"127.0.0.1", "localhost", "::1"})
+    # CPU-only Ollama can spend several minutes on cold model load and prompt prefill.
+    per_call_timeout = 300 if local_cpu else 75
+    run_timeout = 900 if local_cpu else 43 if serverless else 240
+    deadline = time.monotonic() + run_timeout
     if agent._execution_deadline is not None:
         deadline = min(deadline, agent._execution_deadline)
     agent._execution_deadline = deadline
@@ -121,7 +141,7 @@ def bind_model(candidate, project_id):
         elif not schemas:
             payload["format"] = "json"
         try:
-            response = agent._post("/api/chat", payload, timeout=min(remaining, 75))
+            response = agent._post("/api/chat", payload, timeout=min(remaining, per_call_timeout))
         except ValueError:
             # The pinned BYOK opener rejects private resolutions and redirects.
             if byok:

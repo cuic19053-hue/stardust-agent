@@ -88,9 +88,11 @@ class MeasuredOllama:
     meter = None
     _execution_deadline = None
 
-    def __init__(self, model, client):
+    def __init__(self, model, client, options):
         self.model = model
         self.client = client
+        self.base_url = str(client.base_url)
+        self.options = options
         self.calls = []
 
     def _post(self, endpoint, payload, timeout):
@@ -103,7 +105,7 @@ class MeasuredOllama:
                "response_schema": payload["format"]}
         self.calls.append(obs)
         try:
-            resp = self.client.post(endpoint, json={**payload, "options": {**payload["options"], "seed": 42}},
+            resp = self.client.post(endpoint, json={**payload, "options": {**payload["options"], **self.options}},
                                     timeout=timeout)
             resp.raise_for_status()
             body = resp.json()
@@ -160,16 +162,21 @@ def main(argv=None):
     parser.add_argument("--model", default="qwen2.5:7b")
     parser.add_argument("--base-url", default="http://127.0.0.1:11434", type=local_url)
     parser.add_argument("--rules-only", action="store_true")
+    parser.add_argument("--cpu-threads", type=int, choices=range(1, 33), metavar="N",
+                        help="Run Ollama on CPU using N threads and an 8192-token context.")
     parser.add_argument("--output", type=Path, default=None)
     args = parser.parse_args(argv)
     now = datetime.now(timezone.utc)
+    options = {"seed": 42}
+    if args.cpu_threads:
+        options.update(num_ctx=8192, num_thread=args.cpu_threads, num_gpu=0)
     output = args.output or Path("outputs/evals") / f"amendment-{now:%Y%m%dT%H%M%S%fZ}.json"
     if output.exists():
         parser.error("Choose a new output file to preserve earlier runs.")
     root = Path(__file__).resolve().parents[2]
     sources = ("server/evals/amendment_benchmark.py", "server/proposal/amendment_agents.py",
                "server/proposal/amendment_runtime.py", "server/proposal/amendment_model.py")
-    data = {"time_utc": now.isoformat(), "synthetic_cases": len(CASES), "seed": 42,
+    data = {"time_utc": now.isoformat(), "synthetic_cases": len(CASES), "seed": 42, "ollama_options": options,
             "sources_sha256": {p: sha256((root/p).read_bytes()).hexdigest() for p in sources},
             "requested_model": args.model, "model_identity": None, "monetary_cost": None,
             "note": "Local electricity and hardware cost are unmeasured. Token counts are provider-reported.",
@@ -179,7 +186,7 @@ def main(argv=None):
         if not args.rules_only:
             try:
                 data["model_identity"] = identify_model(client, args.model)
-                model = MeasuredOllama(args.model, client)
+                model = MeasuredOllama(args.model, client, options)
             except (ValueError, TypeError, KeyError, httpx.HTTPError) as exc:
                 data["model_error"] = str(exc)
         for case in CASES:

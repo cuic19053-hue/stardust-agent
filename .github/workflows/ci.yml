@@ -153,7 +153,7 @@ jobs:
   model-quality:
     name: 模型质量回归
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
@@ -205,7 +205,7 @@ jobs:
           fi
       - name: 大创通知协作真实推理
         run: |
-          uv run --no-sync python -m server.evals.amendment_benchmark --model qwen2.5:1.5b --output "$RUNNER_TEMP/notice-amendments.json"
+          uv run --no-sync python -m server.evals.amendment_benchmark --model qwen2.5:1.5b --cpu-threads 4 --output "$RUNNER_TEMP/notice-amendments.json"
       - uses: actions/upload-artifact@v4
         if: ${{ always() && steps.local-model.outcome == 'success' }}
         with:

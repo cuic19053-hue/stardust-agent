@@ -207,3 +207,39 @@ def test_local_structured_read_requires_authorized_model_choice_before_first_evi
                       model_call=bind_model(agent, "p"))
     assert len(sent) == 1 and not read and result["decision"] is None
     assert result["model_calls"] == 1 and result["status"] == "needs_review"
+
+
+@pytest.mark.parametrize(("base", "vercel", "earlier", "elapsed", "expected"), [
+    ("http://127.0.0.1:11434", "", None, 0, 300),
+    ("http://[::1]:11434", "", None, 650, 250),
+    ("http://localhost:11434", "", 100, 0, 100),
+    ("http://127.0.0.1:11434", "1", None, 0, 43),
+    ("http://remote.invalid:11434", "", None, 0, 75),
+])
+def test_cold_ollama_budget_respects_host_and_earlier_deadlines(monkeypatch, base, vercel, earlier, elapsed, expected):
+    from server.proposal import amendment_model
+    clock = [10.0]
+    monkeypatch.setattr(amendment_model.time, "monotonic", lambda: clock[0])
+    monkeypatch.setenv("VERCEL", vercel)
+    timeouts = []
+    def post(path, payload, timeout):
+        timeouts.append(timeout)
+        return {"message": decide([])}
+    agent = SimpleNamespace(model="test", provider="ollama", platform_transport=False, meter=None, base_url=base,
+                            _execution_deadline=10+earlier if earlier else None, _post=post, _record_usage=lambda *_: None)
+    call = bind_model(agent, "test")
+    clock[0] += elapsed
+    call([{"role": "system", "content": "decide"}, {"role": "user", "content": "{}"}], [])
+    assert timeouts == [expected]
+
+
+def test_ollama_read_grammar_excludes_mixing_full_and_alternative_plan():
+    from server.proposal.amendment_model import _local_exchange
+    plans = [["full"], ["scope", "cap"]]
+    messages = [{"role": "system", "content": "choose"}, {"role": "user", "content": json.dumps({"evidence_plans": plans})}]
+    tool = RoleTool("read", {"type": "object", "properties": {}}, lambda _: None)
+    _, schema = _local_exchange(messages, [tool.schema(k) for k in ("full", "scope", "cap")])
+    full, split = schema["properties"]["reads"]["anyOf"]
+    assert full["maxItems"] == 1 and full["items"]["properties"]["name"]["enum"] == ["full"]
+    assert [item["properties"]["name"]["enum"] for item in split["prefixItems"]] == [["scope"], ["cap"]]
+    assert split["maxItems"] == 2 and split["items"] is False
