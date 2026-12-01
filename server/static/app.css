@@ -2201,6 +2201,27 @@ button[type="submit"]:active,
   margin-top: 3px;
 }
 
+.amendment-panel {
+  border-top: 1px solid var(--border-light);
+  padding: 14px 0;
+  color: var(--text-heading);
+  font-size: 13px;
+}
+.amendment-panel summary { cursor: pointer; font-weight: 600; }
+.amendment-body, .amendment-results, .amendment-patches, #amendmentInterview:not([hidden]) {
+  display: grid; gap: 10px; margin-top: 12px;
+}
+.amendment-panel .button { justify-self: start; }
+.amendment-panel p, .amendment-panel blockquote, .amendment-panel .field { margin: 0; }
+.amendment-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); gap: 10px; }
+.amendment-fields select, .amendment-fields input { min-width: 0; width: 100%; }
+.amendment-panel article { border-left: 2px solid var(--border-light); padding: 4px 10px; }
+.amendment-panel blockquote { padding: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.amendment-panel label { overflow-wrap: anywhere; }
+.amendment-panel .amendment-sources { display: grid; gap: 8px; }
+.amendment-panel .amendment-patches fieldset { display: grid; gap: 8px; border: 1px solid var(--border-light); border-radius: var(--radius-md); }
+.amendment-panel .amendment-diff { white-space: pre-wrap; overflow-wrap: anywhere; }
+
 .review-result {
   border: 1px solid var(--border-light);
   border-radius: var(--radius-md);

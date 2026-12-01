@@ -376,6 +376,24 @@ class SupabaseStore:
         )
         return self._project_row(rows[0]) if rows else None
 
+    def apply_amendment(self, project_id: str, *, expected_revision: int,
+                        document_versions: dict[str, int], sections: dict[str, str],
+                        receipt: dict) -> dict[str, Any] | None:
+        from .materials import MaterialConflict, prepare_update
+        from .storage import state_with_amendment
+        project = self.get_project(project_id)
+        if not project:
+            return None
+        if expected_revision != project["material_revision"]:
+            raise MaterialConflict("项目已变化，请重新预览。")
+        result = self._rest("rpc/apply_notice_amendment", "POST", payload={
+            "p_project_id": project_id, "p_revision": expected_revision, "p_documents": document_versions,
+            "p_fields": prepare_update(project, {"sections": sections, "state": state_with_amendment(project["state"], receipt)}),
+        })
+        if result and result.get("conflict"):
+            raise MaterialConflict("项目或通知已变化，请重新预览。")
+        return self._project_row(result) if result else None
+
     def add_document(
         self,
         project_id: str,

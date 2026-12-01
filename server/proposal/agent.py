@@ -706,7 +706,8 @@ class OllamaAgent:
         allowed_state = {
             key: value
             for key, value in state.items()
-            if key not in {"fact_sources", "references", "official_sources"} and not key.startswith("_")
+            if key not in {"fact_sources", "references", "official_sources", "notice_amendments"}
+            and not key.startswith("_")
         }
         return {
             "title": project["title"],

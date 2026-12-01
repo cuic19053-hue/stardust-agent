@@ -30,7 +30,7 @@ SERVER_DIR = Path(__file__).resolve().parent
 STATIC_DIR = SERVER_DIR / "static"
 ASSET_VERSIONS = {
     name: hashlib.sha256((STATIC_DIR / name).read_bytes()).hexdigest()[:16]
-    for name in ("app.js", "app.css", "material.js", "review.js", "material-upload.js", "draft-recovery.js", "section-edits.js", "fact-edits.js", "word-export.js",
+    for name in ("app.js", "app.css", "material.js", "review.js", "amendment-agents.js", "material-upload.js", "draft-recovery.js", "section-edits.js", "fact-edits.js", "word-export.js",
                  "student-intake-demo.js", "student-intake-demo.css", "student-intake-demo.json",
                  "student-intake-local.js", "student-intake-worker.js", "student-intake-local.css",
                  "intake-0p5b-v1/model.json")
@@ -335,8 +335,14 @@ local_chat_service = LocalChatAPI(
     lambda: CLOUD_MODE,
 )
 register_local_chat_api(app, local_chat_service)
+from proposal.amendment_api import register_amendment_api
 from proposal.review_api import register_review_api
 register_review_api(app, lambda: store, lambda: CLOUD_MODE, lambda: _platform_bundle_ready(require_ledger=False))
+
+register_amendment_api(
+    app, lambda: store, lambda project_id: _safe_project(project_id), LLMConfigInput,
+    lambda *args: _metered_invoke(*args),
+)
 
 @app.exception_handler(RequestValidationError)
 async def validation_error(request: Request, exc: RequestValidationError):
@@ -542,6 +548,7 @@ def _public_document(document: dict[str, Any]) -> dict[str, Any]:
             "extraction_warning",
             "low_confidence_count",
             "confirmed",
+            "confirmation_origin",
             "review_revision",
             "created_at",
             "storage_path",
@@ -1089,7 +1096,7 @@ def _metered_invoke(
         if config is not None and config.provider == "preset"
         else _agent_for_config(config)
     )
-    if action == "student_intake" and candidate.meter is not None:
+    if action in {"student_intake", "amendment"} and candidate.meter is not None:
         # This preset agent and meter are request-scoped. Keep the ledger, but
         # keep unconfirmed student quotes and predictions out of interaction logs.
         candidate.meter.record_interaction_text = False

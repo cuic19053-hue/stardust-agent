@@ -126,8 +126,11 @@ class ProposalTools:
         if not project:
             return {"error": "找不到这个项目。"}
         docs = getattr(self.store, "document_headers", self.store.list_documents)(project_id)
+        # Amendment receipts include historical source text, even after a notice
+        # is withdrawn. Only the dedicated owner view should surface that audit trail.
+        state = {k: v for k, v in project.get("state", {}).items() if k != "notice_amendments"}
         return {
-            "project": project,
+            "project": {**project, "state": state},
             "documents": [
                 {
                     "id": d["id"],

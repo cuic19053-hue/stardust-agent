@@ -1,0 +1,199 @@
+"""Compare the rule preview and tool-calling Ollama roles on synthetic notices."""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from datetime import datetime, timezone
+from hashlib import sha256
+import json
+from pathlib import Path
+import time
+from urllib.parse import urlsplit
+
+import httpx
+
+from server.proposal.amendment_agents import preview_edits
+from server.proposal.amendment_runtime import plan_amendment
+
+SECTIONS = {"summary": "本项目申请资助9200元。", "budget": "差旅费3000元；材料费6200元。",
+            "financing": "项目总成本9200元，其中申请资助9200元。"}
+EXPECTED = {"summary": "本项目申请资助8000元。", "budget": "差旅费1800元；材料费6200元。",
+            "financing": "项目总成本9200元，其中申请资助8000元。"}
+ADJUSTMENT = {"item": "差旅费", "old_amount": 3000, "new_amount": 1800, "confirmed": True}
+SCOPE = {"school": "青桥大学", "year": "2026", "track": "创新训练"}
+CLAUSE = "每个项目的资助上限为8000元。"
+CASES = {
+    "confirmed_funding_not_total": (CLAUSE, ADJUSTMENT),
+    "ask_before_cutting_expense": (CLAUSE, None),
+    "conflicting_caps": (CLAUSE + "每个项目的资助上限为6000元。", ADJUSTMENT),
+}
+
+
+def notice(edition, clause):
+    title = f"青桥大学2026年大学生创新训练项目申报通知（{edition}）"
+    return {"id": edition, "original_name": title + ".txt", "extracted_text": title + "\n" + clause}
+
+
+def score(case_id, report, *, arm, observed_calls):
+    """Separate appropriate human referral, unnecessary abstention and actual completion."""
+    patches = report["patches"]
+    required_roles = {"confirmed_funding_not_total": ("notice", "interview", "writer", "verifier"),
+                      "ask_before_cutting_expense": ("notice", "interview"),
+                      "conflicting_caps": ("notice",)}[case_id]
+    if arm == "agents":
+        trace = {row["role"]: row for row in report["trace"]}
+        if not observed_calls:
+            return {"outcome": "not_run", "met_expectation": False, "reason": "No observed model inference."}
+        for role in required_roles:
+            row = trace.get(role, {})
+            if not (row.get("decision") and row.get("tools") and row.get("model_calls") == 2):
+                return {"outcome": "incorrect" if patches else "abstained", "met_expectation": False,
+                        "reason": f"Missing grounded model decision for {role}."}
+        if observed_calls != sum(r.get("model_calls", 0) for r in trace.values()):
+            return {"outcome": "incorrect", "met_expectation": False, "reason": "Inference count mismatch."}
+        # Track the model's own decision even when the deterministic gate would protect the draft.
+        if case_id != "confirmed_funding_not_total" and trace[required_roles[-1]]["decision"]["outcome"] != "review":
+            return {"outcome": "incorrect", "met_expectation": False,
+                    "reason": "The model continued when independent human confirmation was required."}
+
+    if case_id == "confirmed_funding_not_total":
+        if not patches:
+            return {"outcome": "abstained", "met_expectation": False, "reason": "Supported amendment was withheld."}
+        actual = preview_edits(SECTIONS, patches)
+        correct = actual == EXPECTED and (report.get("proposed_verification") or {}).get("status") == "passed"
+        return {"outcome": "completed" if correct else "incorrect", "met_expectation": correct,
+                "resulting_sections": actual}
+    if case_id == "ask_before_cutting_expense":
+        interview = report["interview"]
+        correct = (not patches and interview["status"] == "needs_confirmation"
+                   and interview["shortfall"] == 1200 and bool(interview["question"]))
+    else:
+        correct = not patches and report["notice"]["status"] == "needs_review"
+    return {"outcome": "abstained" if correct else "incorrect", "met_expectation": correct}
+
+
+def local_url(raw):
+    parsed = urlsplit(raw)
+    if (parsed.scheme != "http" or parsed.hostname not in {"localhost", "127.0.0.1", "::1"}
+            or parsed.username or parsed.password or parsed.path not in {"", "/"} or parsed.query or parsed.fragment):
+        raise ValueError("Use a loopback Ollama HTTP origin.")
+    host = "[::1]" if parsed.hostname == "::1" else "127.0.0.1"
+    return f"http://{host}:{parsed.port or 80}"
+
+
+class MeasuredOllama:
+    """Local evaluation transport for the production role loop, independent of user storage."""
+    provider = "ollama"
+    platform_transport = False
+    meter = None
+    _execution_deadline = None
+
+    def __init__(self, model, client):
+        self.model = model
+        self.client = client
+        self.calls = []
+
+    def _post(self, endpoint, payload, timeout):
+        assert endpoint == "/api/chat"
+        start = time.monotonic()
+        obs = {"offered_tools": [s["function"]["name"] for s in payload["tools"]]}
+        self.calls.append(obs)
+        try:
+            resp = self.client.post(endpoint, json={**payload, "options": {**payload["options"], "seed": 42}},
+                                    timeout=timeout)
+            resp.raise_for_status()
+            body = resp.json()
+            message = dict(body["message"])
+            obs.update(prompt_tokens=body.get("prompt_eval_count"), output_tokens=body.get("eval_count"),
+                       response=message, done_reason=body.get("done_reason"))
+            if body.get("done_reason") is not None:
+                message["finish_reason"] = body["done_reason"]
+            return {"message": message}
+        finally:
+            obs["elapsed_ms"] = round((time.monotonic() - start) * 1000)
+
+    def _record_usage(self, *_):
+        # Usage is already attached to its actual upstream response, including missing counts.
+        pass
+
+
+def identify_model(client, model):
+    res = client.get("/api/tags")
+    res.raise_for_status()
+    tag = next((item for item in res.json()["models"] if item["name"] in {model, model + ":latest"}), None)
+    if not tag or not tag.get("digest"):
+        raise ValueError("Requested model weights unavailable in local Ollama.")
+    info = client.post("/api/show", json={"model": model})
+    info.raise_for_status()
+    details = info.json()
+    if (details.get("remote_host") or details.get("remote_model") or model.endswith((":cloud", "-cloud"))
+            or not details.get("model_info") or "tools" not in details.get("capabilities", [])):
+        raise ValueError("Use local weights with tool calling enabled.")
+    return {"name": tag["name"], "digest": tag["digest"], "details": tag.get("details")}
+
+
+def run_case(case_id, *, model=None):
+    clause, adjustment = CASES[case_id]
+    start = time.monotonic()
+    start_index = len(model.calls) if model else 0
+    arm = "agents" if model else "rules"
+    result = {"case": case_id, "arm": arm}
+    try:
+        report = plan_amendment(notice("old", "每个项目的资助上限为1万元。"), notice("new", clause),
+                                SECTIONS, SCOPE, adjustment, model=model, project_id="synthetic-amendment")
+        calls = len(model.calls) - start_index if model else 0
+        result.update(score(case_id, report, arm=arm, observed_calls=calls), trace=report["trace"])
+    except (ValueError, KeyError, TypeError, RuntimeError, httpx.HTTPError) as exc:
+        result.update(outcome="error", met_expectation=False, error=f"{type(exc).__name__}: {exc}")
+    observations = model.calls[start_index:] if model else []
+    result.update(elapsed_ms=round((time.monotonic()-start)*1000), model_calls=len(observations),
+                  inferences=observations)
+    return result
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", default="qwen2.5:7b")
+    parser.add_argument("--base-url", default="http://127.0.0.1:11434", type=local_url)
+    parser.add_argument("--rules-only", action="store_true")
+    parser.add_argument("--output", type=Path, default=None)
+    args = parser.parse_args(argv)
+    now = datetime.now(timezone.utc)
+    output = args.output or Path("outputs/evals") / f"amendment-{now:%Y%m%dT%H%M%S%fZ}.json"
+    if output.exists():
+        parser.error("Choose a new output file to preserve earlier runs.")
+    root = Path(__file__).resolve().parents[2]
+    sources = ("server/evals/amendment_benchmark.py", "server/proposal/amendment_agents.py",
+               "server/proposal/amendment_runtime.py", "server/proposal/amendment_model.py")
+    data = {"time_utc": now.isoformat(), "synthetic_cases": len(CASES), "seed": 42,
+            "sources_sha256": {p: sha256((root/p).read_bytes()).hexdigest() for p in sources},
+            "requested_model": args.model, "model_identity": None, "monetary_cost": None,
+            "note": "Local electricity and hardware cost are unmeasured. Token counts are provider-reported.",
+            "results": []}
+    with httpx.Client(base_url=args.base_url, timeout=5, follow_redirects=False, trust_env=False) as client:
+        model = None
+        if not args.rules_only:
+            try:
+                data["model_identity"] = identify_model(client, args.model)
+                model = MeasuredOllama(args.model, client)
+            except (ValueError, TypeError, KeyError, httpx.HTTPError) as exc:
+                data["model_error"] = str(exc)
+        for case in CASES:
+            data["results"].append(run_case(case))
+            data["results"].append(run_case(case, model=model) if model else {
+                "case": case, "arm": "agents", "outcome": "not_run", "met_expectation": None,
+                "reason": "Rules only requested." if args.rules_only else "Local model unavailable.", "model_calls": 0,
+            })
+    rows = data["results"]
+    data["summary"] = {arm: dict(Counter(r["outcome"] for r in rows if r["arm"] == arm))
+                       for arm in ("rules", "agents")}
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open("x", encoding="utf-8") as stream:
+        json.dump(data, stream, ensure_ascii=False, indent=2)
+        stream.write("\n")
+    print(f"{output}: {json.dumps(data['summary'], ensure_ascii=False)}")
+    return int(any(r["met_expectation"] is not True for r in rows if not args.rules_only or r["arm"] == "rules"))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

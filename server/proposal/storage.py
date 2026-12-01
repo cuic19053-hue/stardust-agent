@@ -41,6 +41,12 @@ DOCUMENT_HEADER_COLUMNS = (
 )
 
 
+def state_with_amendment(state: dict, receipt: dict) -> dict:
+    history = state.get("notice_amendments", [])
+    previous = history[-15:] if isinstance(history, list) else []
+    return {**state, "notice_amendments": [*previous, {**receipt, "saved_at": utc_now()}]}
+
+
 class Store:
     """Small local SQLite store. Uploaded files are kept outside the repository."""
 
@@ -403,6 +409,16 @@ class Store:
         return attach_material(result)
 
     def update_project(self, project_id: str, **fields: Any) -> dict[str, Any] | None:
+        return self._update_project(project_id, fields)
+
+    def apply_amendment(self, project_id: str, *, expected_revision: int,
+                        document_versions: dict[str, int], sections: dict[str, str],
+                        receipt: dict) -> dict[str, Any] | None:
+        return self._update_project(project_id, {"expected_revision": expected_revision, "sections": sections},
+                                    document_versions=document_versions, receipt=receipt)
+
+    def _update_project(self, project_id: str, fields: dict[str, Any],
+                        document_versions: dict[str, int] | None = None, receipt: dict | None = None) -> dict[str, Any] | None:
         from .materials import MaterialConflict, enabled, prepare_update
         expected = fields.pop("expected_revision", None)
         with self.connect() as db:
@@ -413,6 +429,17 @@ class Store:
             previous = self._project_row(row)
             if expected is not None and previous["material_revision"] != expected:
                 raise MaterialConflict("项目已变化，请刷新后重试")
+            if document_versions is not None:
+                if len(document_versions) != 2:
+                    raise MaterialConflict("需要两份不同且已确认的通知。")
+                rows = db.execute(
+                    """SELECT id, review_revision FROM documents WHERE project_id=? AND id IN (?,?)
+                       AND confirmed=1 AND confirmation_origin='user' AND extraction_status='ready'
+                       AND kind = 'official'""", (project_id, *document_versions),
+                )
+                if {row["id"]: row["review_revision"] for row in rows} != document_versions:
+                    raise MaterialConflict("通知已变化，请重新预览。")
+                fields["state"] = state_with_amendment(previous["state"], receipt)
             if enabled(previous) or enabled({**previous, **fields}):
                 fields = prepare_update(previous, fields)
             allowed = {"title", "level", "discipline", "school", "state", "outline", "sections",

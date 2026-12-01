@@ -1,0 +1,182 @@
+"""Exercise actual role dispatch and provider binding without network credentials."""
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from server.proposal.amendment_model import RoleTool, bind_model, run_role
+from server.proposal.material_network import safe_urlopen
+
+
+def action(name="read_caps", arguments=None, ident="evidence-1"):
+    return {"id": ident, "function": {"name": name, "arguments": arguments}}
+
+
+def decide(ids, outcome="continue"):
+    content = {"outcome": outcome, "selected_ids": ids, "reason": "根据条款核对"}
+    return {"content": json.dumps(content, ensure_ascii=False)}
+
+
+def exercise(first, final=None, *, lookup=None):
+    reads = []
+    def read(args):
+        reads.append(args)
+        return {"id": "cap-current", "quote": "资助金额上限8000元"} if lookup is None else lookup(args)
+
+    schema = {"type": "object", "properties": {"version": {"type": "string", "enum": ["current", "old"]}},
+              "required": ["version"], "additionalProperties": False}
+    tools = {"read_caps": RoleTool("读取指定版本条款", schema, read)}
+    messages_sent = []
+    responses = iter([first, final])
+    def model_call(messages, schemas):
+        messages_sent.append((list(messages), schemas))
+        return next(responses)
+
+    result = run_role("notice", {"candidate_ids": ["cap-current", "cap-old"], "outcomes": ["continue", "review"]},
+                      tools, model_call=model_call)
+    return result, messages_sent, reads
+
+
+def test_tool_call_is_dispatched_and_final_decision_sees_quoted_evidence_and_same_call_id():
+    result, calls, reads = exercise({"tool_calls": [action(arguments='{"version":"current"}')]},
+                                    decide(["cap-current"]))
+    assert result["decision"]["selected_ids"] == ["cap-current"]
+    assert result["tool_calls"] == [{"name": "read_caps", "status": "completed"}]
+    assert reads == [{"version": "current"}]
+    assert [len(schemas) for _, schemas in calls] == [1, 0]
+    message = calls[1][0][-1]
+    assert message["tool_call_id"] == "evidence-1" and "8000" in message["content"]
+
+
+def test_can_return_review_after_inspection():
+    result, _, _ = exercise({"tool_calls": [action(arguments={"version": "old"})]}, decide([], "review"))
+    assert result["status"] == "completed"
+    assert result["decision"]["outcome"] == "review"
+
+
+@pytest.mark.parametrize("first", [
+    decide([]),
+    {"tool_calls": [action("write_draft", {})]},
+    {"tool_calls": [action(arguments={"version": "bad"})]},
+    {"tool_calls": [action(arguments={"version": "old", "project_id": "other"})]},
+    {"tool_calls": [action(arguments="broken-json")]},
+    {"tool_calls": [action(arguments={"version": "old"}), action(arguments={"version": "current"})]},
+    {"tool_calls": [action(arguments={})] * 5},
+])
+def test_invalid_first_turn_cannot_read_or_write_or_trigger_more_provider_calls(first):
+    result, calls, reads = exercise(first)
+    assert result["status"] == "needs_review" and result["decision"] is None
+    assert len(calls) == 1 and not reads
+
+
+@pytest.mark.parametrize("final", [
+    decide(["unknown"]), decide(["cap-old"]), decide(["cap-current", "cap-current"]),
+    decide([], "publish"), {"content": "incomplete"}, {"content": "{}", "finish_reason": "length"},
+    {"tool_calls": [action(arguments={"version": "old"})]},
+])
+def test_ungrounded_or_malformed_decision_stops(final):
+    result, calls, _ = exercise({"tool_calls": [action(arguments={"version": "current"})]}, final)
+    assert result["status"] == "needs_review" and result["decision"] is None
+    assert len(calls) == 2
+
+
+def test_tool_failure_keeps_provider_from_reading_exception_details():
+    def missing(_):
+        raise KeyError("unavailable")
+    result, calls, _ = exercise({"tool_calls": [action(arguments={"version": "old"})]}, lookup=missing)
+    assert result["decision"] is None
+    assert result["tool_calls"] == [{"name": "read_caps", "status": "failed"}]
+    assert len(calls) == 1
+
+
+def test_all_roles_have_different_instructions_and_no_context_from_other_roles():
+    prompts = []
+    for role in ("notice", "interview", "writer", "verifier"):
+        def call(messages, schemas):
+            if schemas:
+                assert len(messages) == 2
+                prompts.append(messages[0]["content"])
+                return {"tool_calls": [action("evidence", {})]}
+            return decide([])
+        result = run_role(role, {"candidate_ids": []}, {"evidence": RoleTool(
+            "Read", {"type": "object", "properties": {}}, lambda _: {"status": "observed"},
+        )}, model_call=call)
+        assert result["status"] == "completed"
+    assert len(set(prompts)) == 4
+
+
+def test_binder_uses_one_pinned_request_per_turn_and_records_usage(monkeypatch):
+    class Candidate:
+        model = "user-selected"
+        provider = "openai_compatible"
+        platform_transport = False
+        meter = None
+        _execution_deadline = None
+        def _post(self, path, payload, timeout):
+            assert self.request_opener is safe_urlopen and self.single_attempt
+            assert path == "/api/chat" and payload["format"] == "json" and not payload["stream"]
+            assert 0 < timeout <= 75
+            return {"message": {"content": "ok"}}
+        def _record_usage(self, project_id, task_type, response):
+            assert project_id == "project-a" and task_type == "amendment_agents"
+    candidate = Candidate()
+    call = bind_model(candidate, "project-a")
+    assert call([{"role": "user", "content": "safe context"}], [])["content"] == "ok"
+    assert candidate._execution_deadline is None and not hasattr(candidate, "single_attempt")
+
+
+def test_binder_refuses_unmetered_platform_model():
+    agent = SimpleNamespace(provider="openai_compatible", platform_transport=True, meter=None)
+    with pytest.raises(ValueError):
+        bind_model(agent, "p")
+
+
+def test_ollama_protocol_two_turns_record_actual_usage_and_grounded_result():
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    from server.proposal.agent import OllamaAgent
+
+    requests = []
+    class LocalOllama(BaseHTTPRequestHandler):
+        def do_POST(self):
+            size = int(self.headers["Content-Length"])
+            data = json.loads(self.rfile.read(size))
+            requests.append((self.path, data))
+            message = ({"role": "assistant", "tool_calls": [action("read", {})]}
+                       if data["tools"] else {"role": "assistant", **decide(["cap"])})
+            result = json.dumps({"message": message, "prompt_eval_count": 5, "eval_count": 2}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(result)))
+            self.end_headers()
+            self.wfile.write(result)
+
+        def log_message(self, *_):
+            pass
+
+    usages = []
+    with ThreadingHTTPServer(("127.0.0.1", 0), LocalOllama) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            agent = OllamaAgent(SimpleNamespace(record_token_usage=lambda **u: usages.append(u)), None,
+                                f"http://127.0.0.1:{server.server_port}", "test-role-model")
+            result = run_role("writer", {"candidate_ids": ["cap"]}, {
+                "read": RoleTool("当前条款", {"type": "object", "properties": {}}, lambda _: {"id": "cap"}),
+            }, model_call=bind_model(agent, "project"))
+        finally:
+            server.shutdown()
+            thread.join(5)
+    assert result["decision"]["selected_ids"] == ["cap"]
+    assert [path for path, _ in requests] == ["/api/chat", "/api/chat"]
+    assert requests[1][1]["messages"][-1]["tool_call_id"] == "evidence-1"
+    assert [u["total_tokens"] for u in usages] == [7, 7]
+
+
+def test_byok_network_validation_error_uses_workbench_error_path():
+    from server.proposal.agent import ModelUnavailable
+    def rejected(*args, **kwargs):
+        raise ValueError("disallowed upstream address")
+    agent = SimpleNamespace(provider="openai_compatible", platform_transport=False, meter=None,
+                            _execution_deadline=None, model="byok", _post=rejected)
+    with pytest.raises(ModelUnavailable, match="自定义模型地址"):
+        bind_model(agent, "p")([], [])

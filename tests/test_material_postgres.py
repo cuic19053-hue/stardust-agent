@@ -95,6 +95,34 @@ def as_user(source, uid=UID):
     return f"set role authenticated; set request.jwt.claim.sub='{uid}'; {source}"
 
 
+def test_notice_amendment_owner_document_versions_and_single_write(sql):
+    sql("""create table public.documents(id text primary key, project_id text references public.projects,
+      confirmed boolean, confirmation_origin text, extraction_status text, kind text, review_revision bigint);
+      grant select, update on public.documents to authenticated;
+      insert into public.documents values
+        ('old','p',true,'user','ready','official',1),('new','p',true,'user','ready','official',2),
+        ('other-notice','other',true,'user','ready','official',1);""")
+    sql((ROOT / "supabase/migrations/20261201090000_apply_notice_amendment.sql").read_text())
+
+    def apply(documents, revision=0, uid=UID):
+        fields = json.dumps({"sections": {"budget": "8000元"}})
+        raw = sql(as_user(f"select public.apply_notice_amendment('p',{revision},"
+                          f"'{json.dumps(documents)}','{fields}');", uid))
+        return json.loads(raw) if raw else None
+
+    versions = {"old": 1, "new": 2}
+    assert apply(versions, uid=OTHER) is None
+    for wrong in ({"old": 1}, {"old": 1, "new": 1}, {"other-notice": 1, "new": 2}):
+        assert apply(wrong) == {"conflict": True}
+    saved = apply(versions)
+    assert saved["material_revision"] == 1
+    assert saved["sections_json"] == {"budget": "8000元"}
+    assert apply(versions) == {"conflict": True}
+    sql("update documents set confirmed=false where id='new';")
+    assert apply(versions, revision=1) == {"conflict": True}
+    sql("set role anon; select public.apply_notice_amendment('p',0,'{}','{}');", ok=False)
+
+
 def submit(sql, **changes):
     args = {"id":JOB,"project_id":"p","kind":"section","target":"abstract","idempotency":"click",
             "payload":{"paid":True,"platform":True,"base_revision":0}}
