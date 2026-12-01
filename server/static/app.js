@@ -286,6 +286,7 @@
   }
 
   function clearProjectResults() {
+    window.AmendmentAgents?.clear();
     projectViewVersion++;
     if ($("#chatRunsDialog")?.open) $("#chatRunsDialog").close();
     $("#chatRunsList")?.replaceChildren();
@@ -454,6 +455,7 @@
 
   function showModelStatus(localStatus) {
     updateIntakeModelNote();
+    window.AmendmentAgents?.updateModel();
     if (typeof localStatus?.ollama_local === "boolean") {
       state.ollamaLocal = localStatus.ollama_local;
     }
@@ -1065,6 +1067,7 @@
   }
 
   function showAuthGate(message = "") {
+    window.AmendmentAgents?.clear();
     $("#intakeCandidates")?.replaceChildren();
     $("#intakeArchive")?.replaceChildren();
     $("#factUpdatePreview")?.replaceChildren();
@@ -1540,6 +1543,23 @@
       if (window.MaterialPilot) await window.MaterialPilot.mount({ api, state, toast, reload: loadProject, flushEdits: flushDraftEdits, previewOutline: showOutlineFromTask, isProjectActive: chatProjectIsActive,
         captureView: currentProjectView });
       if (revision !== projectLoadRevision) return;
+      window.AmendmentAgents?.mount({ api, state, flushEdits: flushDraftEdits, captureView: currentProjectView,
+        openDocument: doc => void previewDocument(doc),
+        focusMaterials: () => {
+          handleTabNavigation("panel-materials");
+          setUploadKind("official");
+          $('.upload-tab[data-kind="official"]')?.focus();
+        },
+        refreshAfterApply: async (id, savedRevision) => {
+          clearExportArtifacts();
+          window.MaterialPilot?.invalidateArtifacts?.();
+          await loadProject(id, { refreshList: false });
+          if (state.project?.id === id && state.project.material_revision < savedRevision) {
+            throw new Error("尚未读取到本次保存的版本。");
+          }
+        },
+        refreshBalance: () => { if (state.llmConfig.provider === "preset") void loadUserBalance(); },
+      });
       if (window.DraftReview) void window.DraftReview.mount({ api, state, toast,
         focusSection: focusDraftSection,
         focusMaterials: () => {

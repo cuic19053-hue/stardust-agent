@@ -59,6 +59,10 @@ The evaluation checks the tool trace as well as the answer. It fails if the mode
 | How does a conversation become a document? | Students preview candidate sections in the chat, select and edit the text, then save it. Word export reads the saved sections so students can check the draft against the current school template. | [Chat drafts](./server/proposal/chat_drafts.py) · [Word exporter](./server/proposal/exporter.py) |
 | How do long jobs handle interruptions? | When enabled, the material worker queues jobs such as section generation and export. Submissions use idempotency keys and writes check the project revision. A paid job with an expired lease is held for review. Ordinary chat remains request-bound; reconnecting and cross-device deduplication are not fully integrated. | [Job queue](./server/proposal/material_jobs.py) · [Worker](./server/material_worker.py) |
 
+## Revise a proposal after a funding notice changes
+
+In an innovation-training project, upload and confirm both versions as school notices, then open **质检与导出 → 通知变更与改稿**. The rules preview is free. The optional model workflow checks the notices, asks about the budget, drafts edits, and verifies the evidence. The first pass uses up to eight model requests. If the verifier identifies a repairable issue with supporting evidence, the writer can revise once and the verifier checks again, up to twelve requests across both rounds. The trace shows actual calls per role and round. Select individual edits before saving. [Workflow source](./server/proposal/amendment_runtime.py)
+
 ## Run locally
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/). The commands below use Python 3.12 and the locked runtime and test dependencies.

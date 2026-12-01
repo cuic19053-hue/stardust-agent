@@ -597,6 +597,33 @@
                 </div>
                 <div id="draftReviewResults" class="review-result"></div>
               </div>
+              <details id="amendmentPanel" class="amendment-panel hidden">
+                <summary>通知变更与改稿</summary>
+                <div class="amendment-body">
+                  <p class="inline-hint">选择两版已确认的学校通知，核对资助上限的变化，逐项决定如何修改申报书。</p>
+                  <div class="amendment-fields">
+                    <label class="field"><span>原通知</span><select id="amendmentPrevious"></select></label>
+                    <label class="field"><span>修订通知</span><select id="amendmentCurrent"></select></label>
+                  </div>
+                  <button type="button" id="amendmentMaterials" class="button button-small button-secondary">上传或确认通知</button>
+                  <label><input type="checkbox" id="amendmentModel"> 使用当前模型运行四角色协作</label>
+                  <small id="amendmentModelHint" class="inline-hint">当前使用免费规则预览，不调用模型。</small>
+                  <button type="button" id="amendmentPreview" class="button button-small button-secondary">预览通知变更</button>
+                  <p id="amendmentStatus" role="status" class="inline-hint"></p>
+                  <div id="amendmentResults"></div>
+                  <div id="amendmentReceipt"></div>
+                  <form id="amendmentInterview" hidden>
+                    <strong>确认经费调整</strong>
+                    <p id="amendmentQuestion"></p>
+                    <div class="amendment-fields">
+                      <label class="field"><span>支出项目</span><input required maxlength="64" id="amendmentItem" placeholder="如：差旅费"></label>
+                      <label class="field"><span>原金额（元）</span><input required type="number" min="0" step="0.01" id="amendmentOldAmount"></label>
+                      <label class="field"><span>新金额（元）</span><input required type="number" min="0" step="0.01" id="amendmentNewAmount"></label>
+                    </div>
+                    <button type="submit" id="amendmentConfirm" class="button button-small button-primary">确认调整并重新预览</button>
+                  </form>
+                </div>
+              </details>
               <div class="export-row">
                 <div>
                   <strong>导出完整申报书</strong>
@@ -1116,6 +1143,7 @@
   <script src="/static/word-export.js"></script>
   <script src="/static/material.js"></script>
   <script src="/static/review.js"></script>
+  <script src="/static/amendment-agents.js"></script>
   <script src="/static/material-upload.js"></script>
   <script src="/static/draft-recovery.js"></script>
   <script src="/static/section-edits.js"></script>
