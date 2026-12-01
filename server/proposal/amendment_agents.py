@@ -11,6 +11,7 @@ from decimal import Decimal, InvalidOperation
 import hashlib
 import re
 
+from .markdown_tables import is_header_separator, pipe_cells
 from .project_claims import _numeric_value
 
 
@@ -27,7 +28,11 @@ _EXCLUDED = re.compile(r"去年|上年|历年|上一年|往年|上年度|上个�
 _CAP_UNCERTAIN = re.compile(r"拟定|待定|暂定|待确认|拟调整|草案|征求意见|不少于|不低于|区间|范围|至多约|约为")
 _CAP_ITEM = re.compile(r"(?:差旅|材料|设备|会议|劳务|印刷|测试|住宿|交通|餐饮|管理|咨询|出版)费")
 _RANGE = re.compile(r"\s*(?:至|到|[-~～—–]|或|左右|起|以上|以下|[／/每]|按人|按月|按年)")
-_OTHER_FUNDING = re.compile(r"自筹|自有资金|自付|垫付|企业(?:承担|赞助|配套)|企业.{0,8}(?:承担|支付)|由.{1,12}(?:承担|支付)|配套资金")
+_OTHER_FUNDING = re.compile(r"自筹|自有资金|自付|垫付|企业(?:承担|出资|预算|经费|赞助|资助|配套)|向企业申请|"
+                            r"企业.{0,8}(?:承担|支付)|由.{1,12}(?:承担|支付)|配套资金")
+_SCHOOL_FUNDING = re.compile(r"(?:学校|校级|校方)(?:资助|拨款|经费|预算)")
+_TABLE_AMOUNT = re.compile(r"(?:申请|预算|资助)?(?:金额|经费|资金|额度)|预算")
+_TABLE_UNIT = re.compile(r"[（(]\s*(万元|千元|元)\s*[）)]$")
 _OTHER_CAP = re.compile(r"每(?:人|位|名|月|年|次|天|份)|人均|单人|每个(?:团队成员|学生|成员)|按(?:人|月|人次)|总资助|合计资助|(?:全校|全院|本批次|所有项目)(?:经费合计|资助总额|的?资助上限)|仅限(?:个人|差旅|会议)")
 _PAGE = re.compile(r"\[\s*(第\s*\d+\s*页)\s*\]")
 _TRAILING = re.compile(r"\s*(?:人民币)?(?:为|是|不(?:得)?超过|不高于|调整为|调整至|规定为)?\s*[:：]?\s*(?:人民币)?\s*$")
@@ -117,8 +122,11 @@ def _scope_issue(doc, scope):
         return "无法确认通知适用于本次申报年度。"
     if track:
         aliases = _TRACKS.get(track, (track,))
-        if (not any(alias in heading for alias in aliases)
-                or _NEGATED_TRACK.search(_text(doc).replace("创新创业训练计划", "大创"))):
+        wording = _text(doc).replace("创新创业训练计划", "大创")
+        heading = heading.replace("创新创业训练计划", "大创")
+        if _OTHER_TRACK.search(wording) or _OTHER_TRACK.search(heading):
+            return "通知涉及其他赛道，请人工核对创新训练适用的条款及上限。"
+        if not any(alias in heading for alias in aliases) or _NEGATED_TRACK.search(wording):
             return "无法从通知确认本次申报赛道。"
     return ""
 
@@ -139,7 +147,7 @@ def _citation(doc):
             if not cap:
                 continue
             if (len(quote) > 500 or _CAP_UNCERTAIN.search(quote) or _EXCLUDED.search(quote) or _OTHER_CAP.search(quote)
-                    or _CAP_ITEM.search(quote) or _OTHER_TRACK.search(quote)):
+                    or _CAP_ITEM.search(quote) or _OTHER_TRACK.search(quote.replace("创新创业训练计划", "大创"))):
                 return None
             tail = quote[cap.end():]
             amounts = list(_CURRENCY.finditer(tail))
@@ -201,22 +209,93 @@ class _Mention:
     end: int
     token: str
     quote: str
-    value: Decimal
+    value: Decimal | None
     unit: str
+
+
+def funding_heading(line):
+    """Only an explicit funding heading changes the source of subsequent lines."""
+    if len(line) > 100 or re.search(r"[。；;！？|]", line) or _CURRENCY.search(line):
+        return None
+    school = _SCHOOL_FUNDING.search(line)
+    other = _OTHER_FUNDING.search(line)
+    if other and not school:
+        return "external"
+    if school and not other:
+        return "school"
+    return None
+
+
+def _table_amount_columns(cells):
+    columns = []
+    for index, cell in enumerate(cells):
+        unit = _TABLE_UNIT.search(cell)
+        name = cell[:unit.start()].strip() if unit else cell
+        if unit and name and not _TABLE_AMOUNT.fullmatch(name):
+            # A unit-price or separately funded column is not a grant amount.
+            return []
+        if _TABLE_AMOUNT.fullmatch(name) or unit:
+            columns.append((index, unit[1] if unit else ""))
+    return columns
+
+
+def _table_mention(line, cells, layout, labels, section, offset):
+    """Use the amount column's own unit and preserve its exact character offset."""
+    row = line.strip()
+    if _EXCLUDED.search(row) or _OTHER_FUNDING.search(row):
+        return None
+    width, columns = layout if layout else (2, [(1, "")])
+    if len(cells) == width and len(labels) == len(columns) == 1:
+        column, heading_unit = columns[0]
+        if column != labels[0] and column < len(cells):
+            token = cells[column]
+            money = _CURRENCY.fullmatch(token)
+            unit = money["unit"] if money else heading_unit
+            number = money["number"] if money else token
+            if unit and (not heading_unit or unit == heading_unit) and re.fullmatch(_NUMBER, number):
+                value = _amount(number, unit)
+                start = line.index("|") + 1 if line.lstrip().startswith("|") else 0
+                for _ in range(column):
+                    start = line.index("|", start) + 1
+                pos = offset + line.index(token, start)
+                return _Mention(section, pos, pos + len(token), token, row, value, unit)
+    # Keep an unresolved budget row visible to the interview and final verification.
+    return _Mention(section, offset, offset + len(line.rstrip()), row, row, None, "")
 
 
 def _mentions(sections, label):
     pattern = re.compile(rf"(?:{label}){_LINK}(?P<money>{_MONEY})")
-    bare_row = re.compile(rf"^\s*\|?\s*(?:{label})\s*\|\s*(?P<money>{_NUMBER})\s*\|?\s*$")
+    cell_label = re.compile(label)
     output = []
     for section, body in sections.items():
         offset = 0
-        table_unit = ""
-        for line in body.splitlines(keepends=True):
+        layout = None
+        source = None
+        lines = body.splitlines(keepends=True)
+        for i, line in enumerate(lines):
+            line_offset = offset
+            offset += len(line)
             if "|" not in line:
-                table_unit = ""
-            elif re.search(r"\|\s*(?:预算|申请|金)?(?:金额|经费|资金)?\s*[（(](万?元)[）)]\s*\|?", line):
-                table_unit = re.search(r"[（(](万?元)[）)]", line)[1]
+                layout = None
+                source = funding_heading(line) or source
+            if source == "external":
+                continue
+            if "|" in line:
+                cells = pipe_cells(line)
+                if i + 1 < len(lines) and is_header_separator(pipe_cells(lines[i + 1]), cells):
+                    layout = len(cells), _table_amount_columns(cells)
+                    continue
+                labels = [j for j, cell in enumerate(cells) if cell_label.fullmatch(cell)]
+                if layout is None and not labels:
+                    headings = _table_amount_columns(cells)
+                    if headings or any(_TABLE_UNIT.search(cell) for cell in cells):
+                        layout = len(cells), headings
+                        continue
+                if labels:
+                    mention = _table_mention(line, cells, layout, labels, section, line_offset)
+                    if mention:
+                        output.append(mention)
+                    continue
             for part in re.finditer(r"[^。；;！？\n]+[。；;！？]?", line):
                 sentence = part.group()
                 if _EXCLUDED.search(sentence):
@@ -224,27 +303,17 @@ def _mentions(sections, label):
                 for m in pattern.finditer(sentence):
                     value = _amount(m["number"], m["unit"])
                     prefix = sentence[:m.start()]
-                    if label != _ASK:
-                        # A project may mention the same expense under a separate funding source.
-                        # Monetary thousands separators are not clause boundaries.
-                        near = re.split(r"(?<!\d)[，,]|[，,](?!\d)", prefix)[-1] + sentence[m.start():]
-                        narrow = re.split(r"(?<!\d)[，,]|[，,](?!\d)", near)[0]
-                        if _OTHER_FUNDING.search(narrow):
-                            continue
+                    # Separate the funding clauses without splitting thousands separators.
+                    near = re.split(r"(?<!\d)[，,]|[，,](?!\d)", prefix)[-1] + sentence[m.start():]
+                    narrow = re.split(r"(?<!\d)[，,]|[，,](?!\d)", near)[0]
+                    if _OTHER_FUNDING.search(narrow):
+                        continue
                     if (value is None or _RANGE.match(sentence[m.end():])
                             or re.search(r"(?:不|未|上限|自筹|历史|原)\s*$", prefix)):
                         continue
-                    pos = offset + part.start()
+                    pos = line_offset + part.start()
                     output.append(_Mention(section, pos + m.start("money"), pos + m.end("money"),
                                            m["money"], sentence.strip(), value, m["unit"]))
-                m = bare_row.fullmatch(sentence) if table_unit else None
-                if m:
-                    value = _amount(m["money"], table_unit)
-                    if value is not None:
-                        pos = offset + part.start()
-                        output.append(_Mention(section, pos + m.start("money"), pos + m.end("money"),
-                                               m["money"], sentence.strip(), value, table_unit))
-            offset += len(line)
     return output
 
 
@@ -296,6 +365,8 @@ def interview_budget(notice, sections, adjustment=None, *, prior=None):
         if not isinstance(prior, dict):
             return {**info, "reason": "已确认方案记录格式无效，请重新核对。"}
         return _continue_interview(info, prior, adjustment, sections, cap, values)
+    if None in values:
+        return {**info, "reason": "无法确定预算表的申请金额列或单位，请核对原表。"}
     if len(values) != 1:
         return {**info, "reason": "草稿中需有唯一且明确的本次申请资助金额。",
                 "question": "请先核对并在原稿中明确本次申请资助的金额，自筹资金和总成本请分别列出。"}
@@ -380,6 +451,8 @@ def verify_draft(previous, current, sections, adjustment=None, *, scope=None, or
                          "start": m.start, "end": m.end, "quote": m.quote, "reason": reason, "source": evidence})
 
     requested = _mentions(sections, _ASK)
+    if any(m.value is None for m in requested):
+        return {"status": "needs_review", "findings": [], "reason": "无法确定预算表的申请金额列或单位，请核对原表。"}
     if not requested:
         return {"status": "needs_review", "findings": [], "reason": "未定位明确的本次申请金额，请人工复核。"}
     expected = None

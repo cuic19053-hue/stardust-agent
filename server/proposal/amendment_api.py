@@ -62,6 +62,9 @@ def load_sources(store, project, selection):
         documents.append({k: document[k] for k in ("id", "original_name", "extracted_text", "review_revision")})
 
     sections = visible_section_text(project)
+    other_funding = {entry["id"] for entry in project.get("outline") or []
+                     if roles.funding_heading(entry.get("title", "")) == "external"}
+    sections = {key: value for key, value in sections.items() if key not in other_funding}
     if sum(len(doc["extracted_text"]) for doc in documents) + sum(map(len, sections.values())) > 1_000_000:
         raise HTTPException(422, "项目资料太长，请缩小本次通知或草稿的范围。")
     facts = (project.get("state") or {}).get("confirmed_facts") or {}

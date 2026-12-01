@@ -145,3 +145,64 @@ def test_unresolved_checks_withhold_all_model_and_rule_edits(student, monkeypatc
         assert result["proposed_verification"]["reason"] == "当前资金范围需进一步核对"
         if result["mode"] == "agents":
             assert result["trace"][-1]["status"] == "needs_review"
+
+
+@pytest.fixture(params=["rules", "agents"])
+def preview_mode(request, monkeypatch):
+    if request.param == "agents":
+        # This transport approves every candidate, so only the shared checks can stop an unsafe edit.
+        model_gate({}, monkeypatch)
+        return body({})
+    return {"mode": "rules", "adjustment": ADJUSTMENT}
+
+
+def test_mixed_track_notice_preserves_innovation_request(student, preview_mode):
+    client, project, notices = student
+    url = project + "/amendments"
+    earlier = ok(client.post(url + "/preview", json={**notices, **preview_mode}))
+    assert earlier["patches"]
+    ok(client.patch("/api/documents/" + notices["current_document_id"] + "/confirm", json={
+        "confirmed": True, "corrected_text": "青桥大学2026年大创项目申报通知\n一、创业训练项目\n"
+        "每个项目的资助上限为8000元。\n二、创新训练项目\n维持原标准。",
+    }))
+    current = ok(client.post(url + "/preview", json={**notices, **preview_mode}))
+    assert current["status"] == "needs_review" and current["patches"] == []
+    assert "赛道" in current["notice"]["reason"]
+    assert client.post(url + "/apply", json=approval(notices, earlier, earlier["patches"])).status_code == 409
+    assert ok(client.get(project))["sections"] == SECTIONS
+
+
+def test_enterprise_funding_stays_separate_on_save(student, preview_mode):
+    client, project, notices = student
+    url = project + "/amendments"
+    budget = "企业配套预算（企业另行承担）\n差旅费3000元。\n学校资助预算\n差旅费3000元；材料费6200元。"
+    outline = ok(client.get(project))["outline"]
+    ok(client.put(project + "/outline", json={"outline": [*outline, {"id": "matching", "title": "企业配套经费明细"}]}))
+    ok(client.put(project + "/sections/matching", json={"content": "差旅费3000元。"}))
+    ok(client.put(project + "/sections/budget", json={"content": budget}))
+    ready = ok(client.post(url + "/preview", json={**notices, **preview_mode}))
+    saved = ok(client.post(url + "/apply", json=approval(notices, ready, ready["patches"])))
+    sections = ok(client.get(project))["sections"]
+    assert sections["matching"] == "差旅费3000元。"
+    assert sections["budget"] == (
+        "企业配套预算（企业另行承担）\n差旅费3000元。\n学校资助预算\n差旅费1800元；材料费6200元。")
+    assert saved["verification"]["status"] == "passed"
+
+
+def test_table_amounts_are_reported_until_accepted(student, preview_mode):
+    client, project, notices = student
+    url = project + "/amendments"
+    table = ("| 科目 | 金额（元） | 说明 |\n| --- | ---: | --- |\n"
+             "| 申请资助 | 9200 | 本次申请 |\n| 差旅费 | 3000 | 实地调研 |")
+    ok(client.put(project + "/sections/budget", json={"content": SECTIONS["budget"] + "\n" + table}))
+    ready = ok(client.post(url + "/preview", json={**notices, **preview_mode}))
+    prose = [patch for patch in ready["patches"] if "|" not in patch["quote"]]
+    partial = ok(client.post(url + "/apply", json=approval(notices, ready, prose)))
+    assert partial["verification"]["status"] == "issues"
+    assert {f["quote"] for f in partial["verification"]["findings"]} == set(table.splitlines()[2:])
+    draft = ok(client.get(project))["sections"]
+    assert "申请资助8000元" in draft["summary"] and draft["budget"].endswith(table)
+    remaining = ok(client.post(url + "/preview", json={**notices, **preview_mode, "adjustment": None}))
+    final = ok(client.post(url + "/apply", json=approval(notices, remaining, remaining["patches"], None)))
+    assert final["verification"]["status"] == "passed"
+    assert ok(client.get(project))["sections"]["budget"].endswith(table.replace("9200", "8000").replace("3000", "1800"))

@@ -268,3 +268,27 @@ def test_common_per_project_ceiling_wordings(notices, clause):
     updated = notice("修订版", clause)
     result = compare_notices(notices[0], updated, scope=SCOPE)
     assert result["status"] == "ready" and result["current"]["amount"] == 8000
+
+
+def test_amount_column_offsets_follow_reordered_headers_and_units(notices):
+    sections = {"budget": (
+        "| 说明 | 金额（万元） | 科目 |\n| --- | --- | --- |\n"
+        "| 0.92 | 0.92 | 申请资助 |\n| 0.30 | 0.30 | 差旅费 |")}
+    comparison = compare_notices(*notices, scope=SCOPE)
+    answer = interview_budget(comparison, sections, ADJUSTMENT)
+    edits = propose_edits(comparison, answer, sections)
+    assert preview_edits(sections, edits)["budget"].splitlines()[-2:] == [
+        "| 0.92 | 0.8 | 申请资助 |", "| 0.30 | 0.18 | 差旅费 |"]
+
+
+@pytest.mark.parametrize("header, row", [
+    ("| 科目 | 金额（元） | 金额（万元） |", "| 申请资助 | 9200 | 0.92 |"),
+    ("| 科目 | 金额（元） | 说明 |", "| 申请资助 | 0.92万元 | 本次申请 |"),
+    ("| 科目 | 企业配套金额（元） | 说明 |", "| 申请资助 | 9200 | 本次申请 |"),
+    ("| 科目 | 说明 | 金额（元） |", "| 申请资助 | 9200 |"),
+])
+def test_unclear_table_cannot_get_a_clean_verdict(notices, sections, header, row):
+    sections["budget"] += "\n" + header + "\n| --- | --- | --- |\n" + row
+    comparison = compare_notices(*notices, scope=SCOPE)
+    assert interview_budget(comparison, sections, ADJUSTMENT)["status"] == "needs_review"
+    assert verify_draft(*notices, sections, ADJUSTMENT, scope=SCOPE)["status"] == "needs_review"
