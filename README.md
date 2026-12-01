@@ -11,6 +11,8 @@
 [![GitHub stars](https://img.shields.io/github/stars/cuic19053-hue/stardust-agent?style=social)](https://github.com/cuic19053-hue/stardust-agent/stargazers) [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE) [![Python 3.12+](https://img.shields.io/badge/Python-3.12+-3776AB.svg?logo=python&logoColor=white)](https://www.python.org/) [![FastAPI](https://img.shields.io/badge/FastAPI-0.110+-009688.svg?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/) [![MCP Protocol](https://img.shields.io/badge/MCP-Protocol-blue.svg)](https://modelcontextprotocol.io/) [![Online Platform](https://img.shields.io/badge/Online-agent.stardust.website-7952CC.svg)](https://agent.stardust.website)
 [![cuic19053-hue/stardust-agent MCP server](https://glama.ai/mcp/servers/cuic19053-hue/stardust-agent/badges/score.svg)](https://glama.ai/mcp/servers/cuic19053-hue/stardust-agent)
 
+> 下次写申报书或准备答辩可能用得上？欢迎点个 **⭐ Star**，回头找起来更方便。
+
 [打开在线工作台](https://agent.stardust.website) · [用微调模型提取自己的口述](https://agent.stardust.website/student-intake/local) · [看 7B 微调回放](https://agent.stardust.website/student-intake) · [查看大创 Word 样例](./examples/demos/demo_innovation_research.docx) · [Agent 设计说明](./docs/design/AGENT_REFACTOR.md) · [English](./README_EN.md)
 
 [下载桌面客户端](https://github.com/cuic19053-hue/stardust-agent/releases/latest) · [桌面版使用说明](./desktop/README.md)
@@ -238,8 +240,6 @@ uv run --no-sync python server/evals/run.py
 ## 项目与社区
 
 项目源自团队参加挑战杯、反复修改申报书的实践。同时感谢 [@richyhu](https://github.com/richyhu) 的帮助。欢迎通过 Issue 提供学校模板的差异、更新的申报要求和能够复现的问题。[项目演示视频](https://www.douyin.com/video/7692700167341985051) · [贡献指南](./CONTRIBUTING.md)
-
-下次写申报书或准备答辩可能用得上？欢迎点个 ⭐ Star，回头找起来更方便。
 
 ### 联系方式
 
