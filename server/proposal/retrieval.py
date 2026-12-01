@@ -7,9 +7,11 @@ import re
 import urllib.error
 import urllib.request
 import urllib.parse
+from collections import Counter
+from collections.abc import Iterator
 from typing import Any
 
-from .documents import split_into_chunks
+from .documents import located_chunks
 from .storage import Store
 
 
@@ -87,16 +89,50 @@ class Embedder:
         return None
 
 
-def _tokens(text: str) -> set[str]:
-    # Chinese bigrams plus Latin/numeric words give a useful offline fallback.
+def _iter_tokens(text: str) -> Iterator[str]:
+    """Chinese bigrams and Latin/numeric words, retaining repeats for term frequency."""
     normalized = text.lower()
-    words = set(re.findall(r"[a-z0-9][a-z0-9_.+-]*", normalized))
-    chinese = re.findall(r"[\u4e00-\u9fff]+", normalized)
-    for run in chinese:
-        words.update(run[i : i + 2] for i in range(max(len(run) - 1, 1)))
-        if len(run) == 1:
-            words.add(run)
-    return words
+    yield from re.findall(r"[a-z0-9][a-z0-9_.+-]*", normalized)
+    for run in re.findall(r"[\u4e00-\u9fff]+", normalized):
+        for i in range(max(len(run) - 1, 1)):
+            yield run[i:i + 2]
+
+
+def _tokens(text: str) -> set[str]:
+    return set(_iter_tokens(text))
+
+
+def _bm25_scores(chunks: list[dict[str, Any]], terms: set[str]) -> dict[int, float]:
+    """Rank the accessible corpus (or the database shortlist) with BM25."""
+    if not terms:
+        return {}
+    document_frequency = Counter()
+    matches = []
+    total_length = 0
+    for index, chunk in enumerate(chunks):
+        frequency = Counter()
+        length = 0
+        for token in _iter_tokens(chunk["content"]):
+            length += 1
+            if token in terms:
+                frequency[token] += 1
+        total_length += length
+        if frequency:
+            document_frequency.update(frequency.keys())
+            matches.append((index, length, frequency))
+    if not matches:
+        return {}
+
+    avg_length = total_length / len(chunks)
+    idf = {term: math.log1p((len(chunks) - count + 0.5) / (count + 0.5))
+           for term, count in document_frequency.items()}
+    k1, b = 1.2, 0.75
+    scores = {}
+    for index, length, frequency in matches:
+        length_penalty = k1 * (1 - b + b * length / avg_length)
+        scores[index] = sum(idf[term] * count * (k1 + 1) / (count + length_penalty)
+                            for term, count in frequency.items())
+    return scores
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
@@ -152,15 +188,10 @@ class ProjectRetriever:
 
     def prepare_document_index(self, project_id: str, extracted_text: str) -> tuple[list[dict[str, Any]], str]:
         """Prepare index rows for a specific version, before publishing them."""
-        chunks = split_into_chunks(extracted_text)
-        vectors, embedding_revision = self._embed_verified([chunk for chunk in chunks], project_id)
+        chunks = located_chunks(extracted_text)
+        vectors, embedding_revision = self._embed_verified([passage for _, passage in chunks], project_id)
         items = []
-        # Preserve page/paragraph references when they are present in extracted text.
-        for index, chunk in enumerate(chunks):
-            source_ref = f"片段 {index + 1}"
-            match = re.search(r"\[(第\s*\d+\s*页|段落\s*\d+|表格\s*\d+\s*第\s*\d+\s*行|行\s*\d+|图片 OCR)\]", chunk)
-            if match:
-                source_ref = match.group(1)
+        for index, (source_ref, chunk) in enumerate(chunks):
             items.append(
                 {
                     "content": chunk,
@@ -173,7 +204,8 @@ class ProjectRetriever:
         return items, "vector" if vectors else "keyword_fallback"
 
     def search(self, project_id: str, query: str, top_k: int = 5) -> dict[str, Any]:
-        terms = sorted(_tokens(query), key=lambda term: (-len(term), term))[:80]
+        query_tokens = _tokens(query)
+        terms = sorted(query_tokens, key=lambda term: (-len(term), term))[:80]
         db_search = (
             os.environ.get("RAG_DB_SEARCH_ENABLED", "").lower() == "true"
             and callable(getattr(self.store, "search_project_chunks", None))
@@ -225,29 +257,28 @@ class ProjectRetriever:
         mode = "hybrid" if have_vectors else "keyword_fallback"
         if not have_vectors and not failure:
             failure = getattr(self.embedder, "fallback_notice", "")
-        query_tokens = _tokens(query)
-        lexical, semantic = [], []
+        lexical_scores = _bm25_scores(chunks, query_tokens)
+        lexical = sorted(lexical_scores, key=lambda index: -lexical_scores[index])
+        if db_search:
+            # The database also matches substrings (including single characters).
+            # Keep those hits after the token matches, in their original lexical order.
+            extra = [(float(chunk.get("lexical_score", 0) or 0), i)
+                     for i, chunk in enumerate(chunks) if i not in lexical_scores]
+            lexical.extend(i for score, i in sorted(extra, key=lambda row: -row[0]) if score > 0)
+        semantic = []
         for index, chunk in enumerate(chunks):
-            tokens = _tokens(chunk["content"])
-            lexical_score = (
-                float(chunk.get("lexical_score", 0)) if db_search
-                else len(query_tokens & tokens) / math.sqrt(max(len(tokens), 1))
-            )
             vector_score = (
                 float(chunk.get("vector_score", 0)) if db_search
                 else _cosine(query_vector or [], chunk.get("embedding", []))
                 if (model and chunk.get("embedding_model") == model and query_revision
                     and chunk.get("embedding_revision") == query_revision) else 0.0
             )
-            if lexical_score > 0:
-                lexical.append((lexical_score, index))
             if have_vectors and vector_score > 0:
                 semantic.append((vector_score, index))
-        lexical.sort(key=lambda row: (-row[0], row[1]))
         semantic.sort(key=lambda row: (-row[0], row[1]))
         fused: dict[int, float] = {}
-        for ranking in (lexical[:30], semantic[:30]):
-            for rank, (_, index) in enumerate(ranking, 1):
+        for ranking in (lexical[:30], [index for _, index in semantic[:30]]):
+            for rank, index in enumerate(ranking, 1):
                 fused[index] = fused.get(index, 0) + 1 / (60 + rank)
         scored = sorted(((score, chunks[index]) for index, score in fused.items()),
                         key=lambda item: -item[0])[:30]

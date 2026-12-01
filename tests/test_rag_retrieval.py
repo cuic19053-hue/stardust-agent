@@ -5,6 +5,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "server"))
 
@@ -191,3 +193,55 @@ def test_indexing_requires_exact_explicitly_confirmed_text(tmp_path):
         retriever.index_document(doc["id"], "被替换的文字")
     assert retriever.index_document(doc["id"], "用户核对的文字") == 1
     assert store.chunks_for_project(project["id"])[0]["content"] == "用户核对的文字"
+
+
+def test_reindex_pdf_keeps_every_passage_on_its_source_page(tmp_path):
+    from proposal.storage import Store
+    store = Store(tmp_path)
+    project_id = store.create_project()["id"]
+    doc = store.add_document(project_id, "指南.pdf", str(tmp_path / "指南.pdf"), "official", "application/pdf")
+    team = "创新训练项目允许五人组队。"
+    deadline = "学院推荐截止日期是五月九日。"
+    # A skipped blank page and a long physical page both occur in PDF extraction.
+    long_page = "预算说明和材料明细。" * 145 + deadline
+    text = f"[第 1 页]\n{team}\n\n[第 3 页]\n{long_page}"
+    store.update_document_extraction(doc["id"], text, "ready", confirmed=True, confirmed_by_user=True)
+    store.replace_chunks(doc["id"], [{"source_ref": "第 1 页", "content": text}], expected_text=text)
+    retriever = ProjectRetriever(store, object())
+    retriever.index_document(doc["id"], text)
+    chunks = store.chunks_for_project(project_id)
+    assert [(c["source_ref"], c["content"]) for c in chunks if team in c["content"]] == [
+        ("第 1 页", f"[第 1 页]\n{team}")
+    ]
+    third_page = [c["content"] for c in chunks if c["source_ref"] == "第 3 页"]
+    assert len(third_page) > 1 and all(part in f"[第 3 页]\n{long_page}" for part in third_page)
+    assert retriever.search(project_id, "第 1 页", top_k=1)["results"][0]["source_ref"] == "第 1 页"
+    hit = retriever.search(project_id, "学院推荐截止日期", top_k=1)["results"][0]
+    assert hit["source_ref"] == "第 3 页" and deadline in hit["text"]
+
+
+@pytest.mark.parametrize("db_search", [False, True])
+def test_rare_qualification_terms_outrank_short_generic_headings(monkeypatch, db_search):
+    monkeypatch.setenv("RAG_DB_SEARCH_ENABLED", str(db_search).lower())
+    headings = ["指导教师审核", "指导教师审核进度", "指导教师审核流程", "指导教师审核入口"]
+    rows = [dict(chunk(str(i), heading, []), lexical_score=2) for i, heading in enumerate(headings)]
+    rows.append(dict(chunk("rule", "指导教师应具有副高及以上职称或博士学位，评审还会核对近两年的项目结题记录。", []),
+                     lexical_score=1))
+
+    class CandidateStore(MemoryStore):
+        def search_project_chunks(self, project_id, *_):
+            return self.chunks_for_project(project_id)
+
+    hits = ProjectRetriever(CandidateStore(rows), object()).search("one", "指导教师审核的职称或学位有哪些要求？")
+    assert hits["results"][0]["chunk_id"] == "rule"
+
+
+def test_database_substring_hit_survives_token_reranking(monkeypatch):
+    monkeypatch.setenv("RAG_DB_SEARCH_ENABLED", "true")
+
+    class CandidateStore(MemoryStore):
+        def search_project_chunks(self, *_):
+            return [dict(chunk("substring", "浙江大学", []), lexical_score=1)]
+
+    hits = ProjectRetriever(CandidateStore([]), object()).search("one", "浙")
+    assert [hit["chunk_id"] for hit in hits["results"]] == ["substring"]
