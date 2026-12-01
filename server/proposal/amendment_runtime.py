@@ -14,11 +14,10 @@ def read_tool(description, read):
     return RoleTool(description, NO_ARGUMENTS, lambda _: read())
 
 
-def read_choice(description, key, options, read):
-    # Omitted choices use the first candidate so single-tool clients can inspect one item.
+def read_choice(description, key, options, read, *, default=None):
     choices = {key: {"type": "string", "enum": list(options)}} if options else {}
     schema = {"type": "object", "properties": choices, "additionalProperties": False}
-    return RoleTool(description, schema, lambda args: read(args.get(key, next(iter(options), None))))
+    return RoleTool(description, schema, lambda args: read(args.get(key, default)))
 
 
 def clause_context(doc, clause):
@@ -35,6 +34,29 @@ def cited_clause(clause):
     if not clause:
         return None
     return {key: clause[key] for key in ("source_name", "source_ref", "quote", "amount")}
+
+
+def confirmation_evidence(adjustment, prior):
+    """Keep what the student actually confirmed separate from arithmetic validation."""
+    saved = prior.get("adjustment") if isinstance(prior, dict) else None
+    submitted = adjustment if adjustment is not None else saved
+    source = "先前保存的学生确认回执" if saved is not None and submitted == saved else "本次预算调整表"
+    confirmed = isinstance(submitted, dict) and submitted.get("confirmed") is True
+    if submitted is None:
+        statement = "未收到学生确认的调整科目、原金额和新金额。"
+    else:
+        fields = submitted if isinstance(submitted, dict) else {}
+        def amount(key):
+            value = fields.get(key)
+            if value is None or value == "":
+                return "未填写"
+            raw = str(value).strip()
+            return raw if raw.endswith("元") else raw + "元"
+
+        action = "学生已确认" if confirmed else "学生尚未确认"
+        statement = (f"{action}这项调整。科目：{fields.get('item') or '未填写'}，"
+                     f"原金额：{amount('old_amount')}，新金额：{amount('new_amount')}。")
+    return {"source": source, "confirmed": confirmed, "statement": statement, "input": submitted}
 
 
 def plan_amendment(previous, current, sections, scope, adjustment, *, model=None, project_id="", prior=None):
@@ -99,23 +121,34 @@ def plan_amendment(previous, current, sections, scope, adjustment, *, model=None
                 result["trace"].append({"role": role, "status": "skipped", "tools": [], "model_calls": 0})
         return result
 
+    versions = (("previous", "旧版通知", previous), ("current", "修订版通知", current))
+    source_versions = {key: {"version": label, "source_id": doc["id"]} for key, label, doc in versions}
+    amounts = []
+    for key, label, _doc in versions:
+        clause = notice[key]
+        amount = f"{clause['amount']}元" if clause else "未定位到唯一明确的资助上限"
+        amounts.append(f"{label}所载上限：{amount}")
+    comparison = "；".join(amounts) + "。"
+
     def notice_scope():
-        # Include source headings so the notice agent can check applicability independently.
-        headings = [{"name": doc["original_name"], "excerpt": "\n".join(doc["extracted_text"].splitlines()[:4])[:500]}
-                    for doc in (previous, current)]
+        headings = [{**source_versions[key], "name": doc["original_name"],
+                     "excerpt": "\n".join(doc["extracted_text"].splitlines()[:4])[:500]}
+                    for key, _, doc in versions]
         return {"scope": scope, "headings": headings}
 
     def notices_in_context():
-        return {"previous": clause_context(previous, notice["previous"]), "current": clause_context(current, notice["current"])}
+        passages = {key: {**source_versions[key], **clause_context(doc, notice[key])} for key, _, doc in versions}
+        return {"version_comparison": comparison, **passages}
 
     def notice_evidence():
-        return {**notice_scope(), "previous": cited_clause(notice["previous"]), "current": cited_clause(notice["current"]),
+        clauses = {key: {**source_versions[key], **(cited_clause(notice[key]) or {})} for key, _, _ in versions}
+        return {**notice_scope(), "version_comparison": comparison, **clauses,
                 "status": notice["status"], "reason": notice["reason"]}
 
     notice_tool = read_tool("比对所选旧版及新版通知的适用范围、资助条款、出处和金额。", notice_evidence)
     accepted = decide(
-        "notice", {"task": "核对两版资助上限。先用 compare_notice_clauses。",
-                   "decision_rule": "两份原文都适用且金额明确可 continue。状态 needs_review、范围或金额不明选 review。selected_ids 填空数组。"},
+        "notice", {"task": "查阅项目范围及修订前后的两份原文。",
+                   "decision_rule": "分别核对每个版本的适用范围和条款。旧版供追溯，修订版是本次待核对的依据。说明依据或疑问。"},
         {"compare_notice_clauses": notice_tool,
          "read_notice_scope": read_tool("查看项目学校、年度、赛道及两版通知原始标题。", notice_scope),
          "read_cap_passages": read_tool("查看原始资助条款原句与前后行，用于分辨限定词或例外。", notices_in_context)},
@@ -127,35 +160,60 @@ def plan_amendment(previous, current, sections, scope, adjustment, *, model=None
         result["status"] = "needs_review"
         return finish()
 
+    confirmation = confirmation_evidence(adjustment, prior)
+    submitted_item = (confirmation["input"] or {}).get("item") if isinstance(confirmation["input"], dict) else None
+
     def budget_lines(section=None):
         labels = ["申请", "资助", "总成本", "差旅费", "材料费", "设备费", "劳务费", "印刷费", "预算科目"]
-        if adjustment and adjustment.get("item"):
-            labels.append(adjustment["item"])
+        if isinstance(submitted_item, str) and submitted_item:
+            labels.append(submitted_item)
         excerpts = []
+        item_excerpt = None
+        limited = False
         for section_id, text in sections.items():
             if section is not None and section_id != section:
                 continue
             for line in re.split(r"(?<=[。；;！？])|\n", text):
                 found = [line.find(label) for label in labels if label in line]
-                if found:
-                    start = max(0, min(found) - 70)
-                    excerpts.append({"section": section_id, "quote": line[start:start+400].strip()})
-                if len(excerpts) == 16:
-                    return {"excerpts": excerpts, "limited": True}
-        return {"excerpts": excerpts}
+                if not found:
+                    continue
+                item_at = line.find(submitted_item) if isinstance(submitted_item, str) and submitted_item else -1
+                # Keep the confirmed item's original wording even if many generic
+                # amounts appear earlier in the scope or in the same long line.
+                pos = item_at if item_at >= 0 else min(found)
+                start = max(0, pos - 70)
+                entry = {"section": section_id, "quote": line[start:start+400].strip()}
+                if item_at >= 0 and item_excerpt is None:
+                    item_excerpt = entry
+                if len(excerpts) < 16:
+                    excerpts.append(entry)
+                else:
+                    limited = True
+        if item_excerpt and item_excerpt not in excerpts:
+            excerpts[-1] = item_excerpt
+        evidence = {"excerpts": excerpts}
+        if limited:
+            evidence["limited"] = True
+        if not excerpts:
+            evidence["excerpt_note"] = "在本次查阅的章节中，没有定位到申请金额或经费科目的原句。"
+        elif submitted_item and item_excerpt is None:
+            evidence["excerpt_note"] = f"在本次查阅的章节中，没有找到含有「{submitted_item}」的原句。"
+        return evidence
+
+    def funding_gap():
+        return {**{k: interview[k] for k in ("requested_amount", "cap", "shortfall", "revised_amount", "status")},
+                "confirmed_adjustment": interview["adjustment"], "student_confirmation": confirmation}
 
     def budget_evidence():
-        return {"budget": interview, **budget_lines()}
+        return {"budget": interview, "student_confirmation": confirmation, **budget_lines()}
 
-    interview_tool = read_tool("核对申请原句、差额、学生确认的科目及预算调整。", budget_evidence)
+    interview_tool = read_tool("核对申请原句、差额、学生填写的调整及其确认记录。", budget_evidence)
     accepted = decide(
-        "interview", {"task": "核对学生调整。先用 inspect_budget_gap。",
-                      "decision_rule": "有超额但缺少学生确认，选 review 并写出要问的问题。确认科目、金额和原稿均一致并且调整足够，选 continue。无需调整可 continue。selected_ids 填空数组。"},
+        "interview", {"task": "查阅学生确认记录、预算金额和草稿原句。",
+                      "decision_rule": "核对学生是否确认、科目原金额是否与原文相符、调整后申请额是否满足上限。需要补充时具体说明缺少的事实。"},
         {"inspect_budget_gap": interview_tool,
-         "calculate_funding_gap": read_tool("从申请金额、有效上限和确认调整计算差额，返回数值及确认状态。", lambda: {
-             **{k: interview[k] for k in ("requested_amount", "cap", "shortfall", "revised_amount", "status")},
-             "confirmed_adjustment": interview["adjustment"]}),
-         "find_budget_lines": read_choice("按章节查看原文中的申请额、总成本和指定科目，可省略章节。",
+         "calculate_funding_gap": read_tool("读取申请金额与上限之差、调整表和学生的确认记录。", funding_gap),
+         "find_budget_lines": read_choice("按章节查看申请额和科目原句；省略章节则查阅各章。",
                                           "section", sections, budget_lines)},
         read_options=(("inspect_budget_gap",), ("calculate_funding_gap", "find_budget_lines")))
     if not accepted:
@@ -199,7 +257,7 @@ def plan_amendment(previous, current, sections, scope, adjustment, *, model=None
                    "chapter_index": [p["section"] for p in candidates]},
         {"read_local_edits": read_tool("读取全部候选原句、改前改后金额和确认依据。", candidate_rows),
          "inspect_edit_context": read_choice("按 P 编号读取该处改动的原始上下文及确认依据。",
-                                             "patch_id", handles, read_patch_window)},
+                                             "patch_id", handles, read_patch_window, default=next(iter(handles), None))},
         handles, read_options=(("read_local_edits",), ("inspect_edit_context",)))
     if not writer:
         return finish()

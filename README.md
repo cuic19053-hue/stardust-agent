@@ -104,7 +104,7 @@
 
 当前范围为两版通知中明确的单项目资助上限、已写入草稿的申请金额，以及学生确认的一项科目调整。学校范围、条款或金额有歧义时会提示人工核对。自部署的 Supabase 需先应用对应的数据库迁移才能保存改稿。[协作实现](./server/proposal/amendment_runtime.py) · [端到端用例](./tests/test_amendment_acceptance.py) · [数据库迁移](./supabase/migrations/20261201090000_apply_notice_amendment.sql)
 
-可以用本机支持工具调用的 Ollama 模型对照规则版和四角色版。下面的评测使用三组合成输入，分别检验正常改稿、缺少学生确认、通知含糊三种情况。报告记录模型实际调用的工具、Token 和耗时，并区分主动要求核对与规则拦截。只测规则时可加 `--rules-only`。
+下面的评测用三组合成输入对照规则版和四角色版，分别检验正常改稿、缺少学生确认、通知含糊三种情况。CI 在 CPU 上用固定的 `qwen2.5:7b`（Q4_K_M，模型摘要前缀 `845dbda0ea48`）执行通知协作，原有工作台质量回归继续使用独立的 1.5B 模型。通知评测的 `notice-amendment-results` 产物保留各阶段原始响应、实际查询的证据、Token 和耗时，可区分模型主动要求核对与规则拦截。首次在本机复现时先运行 `ollama pull qwen2.5:7b`。只测规则可加 `--rules-only`。
 
 ```bash
 uv run --no-sync python -m server.evals.amendment_benchmark --model qwen2.5:7b

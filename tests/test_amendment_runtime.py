@@ -57,3 +57,117 @@ def test_model_selects_bound_handles_only_from_evidence_read_during_its_own_turn
     report = result["proposed_verification"]
     assert report["model_flagged_ids"] == [report["findings"][0]["id"]]
     assert report["model_flagged_ids"] != ["F1"]
+
+
+def read_role_packets(monkeypatch, documents_and_draft, *, prior=None):
+    """Read both official evidence plans through the model adapter in a single turn."""
+    packets = {}
+
+    def model_call(messages, schemas):
+        context = json.loads(messages[1]["content"])
+        if schemas:
+            default = context["default_tool"]
+            if default == "compare_notice_clauses":
+                requests = [(default, {}), ("read_notice_scope", {}), ("read_cap_passages", {})]
+            elif default == "inspect_budget_gap":
+                requests = [(default, {}), ("calculate_funding_gap", {}), ("find_budget_lines", {"section": "budget"})]
+            else:
+                requests = [(default, {})]
+            return {"tool_calls": [
+                {"id": f"read-{index}", "function": {"name": name, "arguments": arguments}}
+                for index, (name, arguments) in enumerate(requests)
+            ]}
+        reads = {m["tool_name"]: json.loads(m["content"]) for m in messages if m["role"] == "tool"}
+        packets.update(reads)
+        return {"content": json.dumps({
+            "outcome": "continue", "selected_ids": context["candidate_ids"], "reason": "已检查收到的材料",
+        })}
+
+    monkeypatch.setattr(runtime, "bind_model", lambda *_: model_call)
+    result = runtime.plan_amendment(*documents_and_draft, prior=prior, model=SimpleNamespace(model="review-test"))
+    return packets, result
+
+
+def test_notice_role_receives_the_same_identified_original_and_revision_on_both_read_paths(monkeypatch):
+    previous, current, sections, scope, adjustment = mode_inputs()
+    # Duplicate filenames are common for multiple revisions of a school notice.
+    assert previous["original_name"] == current["original_name"]
+    packets, _ = read_role_packets(monkeypatch, (previous, current, sections, scope, adjustment))
+    for key, doc, version, amount in [
+        ("previous", previous, "旧版通知", 10000), ("current", current, "修订版通知", 8000),
+    ]:
+        combined = packets["compare_notice_clauses"][key]
+        contextual = packets["read_cap_passages"][key]
+        assert contextual["version"] == combined["version"] == version
+        assert combined["source_id"] == contextual["source_id"] == doc["id"]
+        assert contextual["clause"]["amount"] == combined["amount"] == amount
+        assert contextual["clause"]["quote"] == combined["quote"] == f"每个项目资助上限为{amount}元。"
+
+
+@pytest.mark.parametrize("kind", ["submitted", "missing", "unchecked", "string_flag", "invalid_fact", "receipt"])
+def test_interview_evidence_includes_student_input_from_its_actual_source(monkeypatch, kind):
+    previous, current, sections, scope, adjustment = mode_inputs()
+    receipt = None
+    if kind == "missing":
+        adjustment = None
+    elif kind == "unchecked":
+        adjustment = {**adjustment, "confirmed": False}
+    elif kind == "string_flag":
+        adjustment = {**adjustment, "confirmed": "true"}
+    elif kind == "invalid_fact":
+        # The student explicitly confirmed this input, but the draft does not support it.
+        adjustment = {**adjustment, "old_amount": 3300}
+    elif kind == "receipt":
+        receipt = {"adjustment": adjustment, "requested_amount": 9200, "revised_amount": 8000}
+        sections = {**sections, "summary": "申请资助8000元。"}
+        adjustment = None
+    packets, result = read_role_packets(monkeypatch, (previous, current, sections, scope, adjustment), prior=receipt)
+    combined = packets["inspect_budget_gap"]
+    calculated = packets["calculate_funding_gap"]
+    confirmation = combined["student_confirmation"]
+    assert confirmation == calculated["student_confirmation"]
+    actual_input = receipt["adjustment"] if receipt else adjustment
+    assert confirmation["input"] == actual_input
+    assert confirmation["confirmed"] is (actual_input is not None and actual_input["confirmed"] is True)
+    assert isinstance(confirmation["source"], str) and confirmation["source"]
+    assert isinstance(confirmation["statement"], str) and confirmation["statement"]
+    assert set(confirmation) == {"confirmed", "input", "source", "statement"}
+    if confirmation["confirmed"]:
+        assert actual_input["item"] in confirmation["statement"]
+        assert str(actual_input["old_amount"]) in confirmation["statement"]
+        assert str(actual_input["new_amount"]) in confirmation["statement"]
+    if kind == "missing":
+        assert "确认" in confirmation["statement"] and all(n not in confirmation["statement"] for n in ("3000", "1800"))
+    if kind == "invalid_fact":
+        assert result["interview"]["status"] != "ready"
+    if kind == "receipt":
+        assert "回执" in confirmation["source"]
+    elif actual_input is not None:
+        assert "本次" in confirmation["source"]
+    assert calculated["cap"] == combined["budget"]["cap"] == 8000
+    assert calculated["shortfall"] == combined["budget"]["shortfall"] == 1200
+    assert {"section": "budget", "quote": sections["budget"]} in combined["excerpts"]
+    assert {"section": "budget", "quote": sections["budget"]} in packets["find_budget_lines"]["excerpts"]
+
+
+def test_budget_reads_report_absent_item_and_keep_the_submitted_row_after_a_long_preface(monkeypatch):
+    previous, current, sections, scope, adjustment = mode_inputs()
+    long_preface = "\n".join(f"成本说明第{i}行：材料费仅作登记。" for i in range(20))
+    for suffix in ("", "\n原始记录：差旅费3000元。"):
+        draft = {**sections, "budget": long_preface + suffix}
+        packets, _ = read_role_packets(monkeypatch, (previous, current, draft, scope, adjustment))
+        for name in ("inspect_budget_gap", "find_budget_lines"):
+            evidence = packets[name]
+            assert evidence["limited"]
+            assert len(evidence["excerpts"]) <= 16
+            if suffix:
+                assert {"section": "budget", "quote": "原始记录：差旅费3000元。"} in evidence["excerpts"]
+            else:
+                assert "没有找到" in evidence["excerpt_note"] and "差旅费" in evidence["excerpt_note"]
+
+
+def test_replayed_confirmation_keeps_receipt_provenance_if_api_hydrates_the_form(monkeypatch):
+    previous, current, sections, scope, adjustment = mode_inputs()
+    receipt = {"adjustment": adjustment, "requested_amount": 9200, "revised_amount": 8000}
+    packets, _ = read_role_packets(monkeypatch, (previous, current, sections, scope, dict(adjustment)), prior=receipt)
+    assert "回执" in packets["calculate_funding_gap"]["student_confirmation"]["source"]
