@@ -239,7 +239,7 @@ uv run --no-sync python server/evals/run.py
 
 项目源自团队参加挑战杯、反复修改申报书的实践。同时感谢 [@richyhu](https://github.com/richyhu) 的帮助。欢迎通过 Issue 提供学校模板的差异、更新的申报要求和能够复现的问题。[项目演示视频](https://www.douyin.com/video/7692700167341985051) · [贡献指南](./CONTRIBUTING.md)
 
-下次写申报书或准备答辩可能用得上？欢迎点个 ⭐ Star，回头找起来更方便。
+> 下次写申报书或准备答辩可能用得上？**欢迎点个 ⭐ Star**，回头找起来更方便。
 
 ### 联系方式
 
