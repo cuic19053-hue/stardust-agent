@@ -5,6 +5,7 @@ import hashlib
 import re
 from decimal import Decimal
 
+from .claim_audit import LOCATOR
 from .fact_wording import parse as parse_wording
 from .retrieval import _tokens
 from .review_evidence import PLAN, POLICY, claim_type
@@ -49,6 +50,13 @@ def policy_applicable(project, hit, quote):
     return any(isinstance(s, dict) and s.get("url") in urls for s in sources)
 
 
+def source_statements(text):
+    """Ignore extraction location labels while preserving the text of each statement."""
+    for line in text.splitlines():
+        unlabelled = LOCATOR.sub("", line.strip(), count=1)
+        yield from (sentence.strip() for sentence in re.split(r"[。；;！？]", unlabelled) if sentence.strip())
+
+
 def policy_clause(project, hit, claim, cited=None):
     """Require the operative clause, including its conditions and modality, in the source."""
     if not policy_applicable(project, hit, claim):
@@ -61,8 +69,7 @@ def policy_clause(project, hit, claim, cited=None):
     # Compare whole statements. A substring could omit an exception, denial or hypothesis.
     if re.search(r"(?:学校|学院)(?:已经|已)?(?:同意立项|批准本项目|同意本项目)", target):
         return None
-    for sentence in re.split(r"[。；;！？\n]", hit["content"]):
-        passage = sentence.strip()
+    for passage in source_statements(hit["content"]):
         if target and operative(passage) == target and (cited is None or target in cited):
             return passage
     return None
@@ -99,7 +106,7 @@ def evidence_checks(snapshot, claims, evidence):
             # Shared numbers or keywords can describe a different experiment.
             # Keep conditions, negation and ownership attached to the whole sentence.
             support = [h for h in relevant if not denials and quote.strip().rstrip("。；;") in
-                       {s.strip() for s in re.split(r"[。；;！？\n]", h["content"])}]
+                       source_statements(h["content"])]
             if not support:
                 issues.append(_issue(sid, quote, "result_evidence", "已完成的实验或实测结果尚缺可核对依据。" + ("已确认进展仍记载尚未开展相关工作。" if denials else ""),
                     "补充同一实验的原始记录、样本与指标计算；尚属计划的内容请改为计划或预期。", [citation(h) for h in denials[:2]], "insufficient"))
