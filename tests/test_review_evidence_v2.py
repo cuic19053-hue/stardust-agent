@@ -160,3 +160,26 @@ def test_cited_requirement_does_not_verify_a_models_extra_condition_as_writing_a
     issue, _ = verify_model_issue(project, opinion(claim, kind="writing_suggestion",
         problem="学校要求校长亲自签字", citations=[{"id": "c", "quote": clause}]), {"c": hit})
     assert issue["kind"] == "school_requirement" and issue["verification"] == "needs_human_review"
+
+
+@pytest.mark.parametrize(("statement", "supported"), [
+    ("本项目必须在申报前取得预算审批。", True),
+    ("[竞赛组] 本项目必须在申报前取得预算审批。", False),
+    ("本项目无须在申报前取得预算审批。", False),
+    ("项目预算为3000元。", False),
+])
+def test_uploaded_txt_policy_uses_operating_clause_after_line_locator(statement, supported):
+    from server.proposal.documents import extract_file
+    from server.proposal.review_verification import policy_clause
+
+    uri = "https://example.edu.cn/notice"
+    text = f"青桥大学2026年申报通知\n{statement}\n[来源链接] {uri}"
+    extraction = extract_file("合成通知.txt", text.encode())
+    assert "[行 2]" in extraction.text
+    claim = "根据青桥大学2026年通知，本项目必须在申报前取得预算审批。"
+    project = {"school": "青桥大学", "state": {"official_sources": [{"url": uri}]}}
+    hit = {"source_kind": "official", "content": extraction.text}
+    assert bool(policy_clause(project, hit, claim)) is supported
+    if supported:
+        assert policy_clause(project, hit, claim, "取得预算审批") is None
+        assert policy_clause(project, hit, claim, statement) in extraction.text
