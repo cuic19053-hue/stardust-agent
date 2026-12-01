@@ -377,7 +377,7 @@ def verify_draft(previous, current, sections, adjustment=None, *, scope=None, or
 
     def flag(m, kind, reason, evidence):
         findings.append({"id": _id(m.section, m.start, kind), "kind": kind, "section": m.section,
-                         "quote": m.quote, "reason": reason, "source": evidence})
+                         "start": m.start, "end": m.end, "quote": m.quote, "reason": reason, "source": evidence})
 
     requested = _mentions(sections, _ASK)
     if not requested:

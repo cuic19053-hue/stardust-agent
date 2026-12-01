@@ -285,7 +285,7 @@ def test_verifier_returns_a_grounded_finding_to_writer_before_partial_human_appr
 
     client, project, notices = student
     requests = []
-    feedback = []
+    writer_reads = []
     checks = []
 
     class LocalOllama(BaseHTTPRequestHandler):
@@ -300,12 +300,21 @@ def test_verifier_returns_a_grounded_finding_to_writer_before_partial_human_appr
                 packet = observation["result"]
                 reply = {"outcome": "continue", "reason": "已核对依据。"}
                 if observation["tool"] == "read_local_edits":
-                    prior_review = packet.get("verifier_feedback")
-                    feedback.append(prior_review)
-                    reply["votes"] = {
-                        row["id"]: bool(prior_review) or row["section"] != "summary"
-                        for row in packet["candidates"]
-                    }
+                    ballot = list(payload["format"]["properties"]["votes"]["properties"])
+                    writer_reads.append((packet, ballot, data["context"]["candidate_ids"]))
+                    reply["votes"] = {}
+                    for row in packet["candidates"]:
+                        finding = row.get("referred_finding")
+                        if finding:
+                            # Reconsider only a supported change at the exact flagged amount.
+                            text = SECTIONS[finding["section"]]
+                            reply["votes"][row["id"]] = (
+                                text[finding["start"]:finding["end"]] == row["before"]
+                                and finding["quote"] in row["before_excerpt"]
+                                and row["after"] in row["after_excerpt"]
+                            )
+                        else:
+                            reply["votes"][row["id"]] = row["section"] != "summary"
                 elif observation["tool"] == "read_verification_packet":
                     findings = packet["draft"]["independent_checks"]["findings"]
                     checks.append(findings)
@@ -341,8 +350,22 @@ def test_verifier_returns_a_grounded_finding_to_writer_before_partial_human_appr
             first_finding, = checks[0]
             assert first_finding["id"].startswith("F") and first_finding["section"] == "summary"
             assert "9200元" in first_finding["quote"] and checks[1] == []
-            assert feedback[0] is None
-            assert any(row["quote"] == first_finding["quote"] for row in feedback[1]["findings"])
+            (initial, initial_ballot, _), (updated, revision_ballot, revision_context) = writer_reads
+            assert not initial.get("verifier_feedback")
+            names = {row["section"]: row["id"] for row in initial["candidates"]}
+            assert set(names) == set(SECTIONS) and set(initial_ballot) == set(names.values())
+            referred, = updated["candidates"]
+            assert revision_context == revision_ballot == [names["summary"]] == [referred["id"]]
+            dispute = referred["referred_finding"]
+            assert dispute["section"] == referred["section"] == "summary"
+            assert (dispute["start"], dispute["end"]) == (referred["section_start"], referred["section_end"])
+            assert dispute["quote"] == first_finding["quote"] and "8000元" in dispute["source"]["quote"]
+            assert "申请资助8000元" in referred["after_excerpt"] and "申请资助9200元" in referred["before_excerpt"]
+            assert any(row["quote"] == dispute["quote"] for row in updated["verifier_feedback"]["findings"])
+            stable = {p["section"]: p["id"] for p in preview["patches"]}
+            second_writer = preview["trace"][-2]
+            assert second_writer["additions"] == [stable["summary"]]
+            assert set(second_writer["previously_approved_ids"]) == {stable["budget"], stable["financing"]}
             assert preview["proposed_verification"]["status"] == "passed"
             assert {p["section"] for p in preview["patches"]} == set(SECTIONS)
             assert ok(client.get(project))["sections"] == SECTIONS

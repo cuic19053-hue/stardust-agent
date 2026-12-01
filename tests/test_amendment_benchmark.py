@@ -121,12 +121,28 @@ def test_measurement_tracks_provider_plan_raw_votes_and_distinct_actual_reads(mo
         assert run["resulting_sections"] == bench.EXPECTED
     if model_behavior == "revise":
         assert calls[7]["returned_votes"] and all(calls[7]["returned_votes"].values())
-        assert all(calls[9]["returned_votes"].values())
+        assert calls[9]["returned_votes"] == {"P2": True, "P3": True}
+        revision = run["trace"][4]
+        original = set(run["trace"][2]["decision"]["selected_ids"])
+        additions = set(revision["decision"]["selected_ids"])
+        assert original == set(revision["previously_approved_ids"])
+        assert additions == set(revision["additions"]) and original.isdisjoint(additions)
+        assert original | additions == {p["id"] for p in supported["patches"]}
+        second_user = json.loads(calls[9]["request_messages"][-1]["content"])
+        assert second_user["context"]["revision_task"]
+        packet = second_user["observations"][0]["result"]
+        assert packet["verifier_feedback"] == revision["feedback"]
+        assert {p["id"] for p in packet["candidates"]} == {"P2", "P3"}
+        assert all(p["before_excerpt"] != p["after_excerpt"] and p["referred_finding"]["quote"]
+                   for p in packet["candidates"])
         # Correct final text cannot conceal missing first-round evidence, unexplained
         # repetition, or an actual provider call beyond the documented budget.
-        for defect in ("missing_feedback", "truncated_first_pass", "duplicate", "extra_call", "truncated_provider", "ignored_reads"):
+        for defect in ("missing_feedback", "truncated_first_pass", "duplicate", "extra_call", "truncated_provider",
+                       "ignored_reads", "reapprove_original", "forget_original", "wrong_referral",
+                       "missing_revision_task", "fabricated_excerpt", "false_provider_vote"):
             trace = deepcopy(run["trace"])
-            measurements = list(calls)
+            measurements = deepcopy(calls)
+            revision = trace[4]
             if defect == "missing_feedback":
                 trace[4].pop("feedback")
             elif defect == "truncated_first_pass":
@@ -137,6 +153,27 @@ def test_measurement_tracks_provider_plan_raw_votes_and_distinct_actual_reads(mo
                 measurements[7] = {**measurements[7], "done_reason": "length"}
             elif defect == "ignored_reads":
                 measurements[7] = {**measurements[7], "observations_seen": []}
+            elif defect == "reapprove_original":
+                revision["decision"]["selected_ids"] += list(original)
+                revision["additions"] = revision["decision"]["selected_ids"]
+            elif defect == "forget_original":
+                revision["previously_approved_ids"] = []
+            elif defect == "wrong_referral":
+                first, second = revision["feedback"]["candidate_referrals"]
+                first["finding_id"], second["finding_id"] = second["finding_id"], first["finding_id"]
+            elif defect in {"missing_revision_task", "fabricated_excerpt"}:
+                raw_user = measurements[9]["request_messages"][-1]
+                parsed = json.loads(raw_user["content"])
+                if defect == "missing_revision_task":
+                    parsed["context"].pop("revision_task")
+                else:
+                    parsed["observations"][0]["result"]["candidates"][0]["after_excerpt"] = "造出的摘录"
+                raw_user["content"] = json.dumps(parsed, ensure_ascii=False)
+            elif defect == "false_provider_vote":
+                response = measurements[9]["response"]
+                parsed = json.loads(response["content"])
+                parsed["votes"]["P2"] = False
+                response["content"] = json.dumps(parsed)
             else:
                 measurements.append(calls[-1])
             verdict = bench.score("confirmed_funding_not_total", {**supported, "trace": trace}, arm="agents",

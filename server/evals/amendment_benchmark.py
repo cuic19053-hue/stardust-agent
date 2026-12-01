@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from server.proposal.amendment_agents import preview_edits
+from server.proposal.amendment_agents import preview_edits, verify_draft
 from server.proposal.amendment_runtime import plan_amendment
 
 SECTIONS = {"summary": "本项目申请资助9200元。", "budget": "差旅费3000元；材料费6200元。",
@@ -34,7 +34,82 @@ def notice(edition, clause):
     return {"id": edition, "original_name": title + ".txt", "extracted_text": title + "\n" + clause}
 
 
-def model_trace_error(required_roles, trace, observed_calls, inferences):
+def revision_provenance(rows, patches, inferences):
+    """Verify that the second writer only added explicitly referred, independently verified edits."""
+    writer, verifier, revision = rows[2:5]
+    original = set(writer["decision"].get("selected_ids") or [])
+    added = set(revision["decision"].get("selected_ids") or [])
+    offered = {p["id"]: p for p in patches}
+    if (not original or not added or original & added or original | added != set(offered)
+            or set(revision.get("previously_approved_ids") or []) != original
+            or set(revision.get("additions") or []) != added
+            or verifier["decision"].get("outcome") != "review" or not verifier.get("revision_requested")):
+        return False
+
+    first = preview_edits(SECTIONS, patches, original)
+    checked = verify_draft(notice("old", "每个项目的资助上限为1万元。"), notice("new", CLAUSE),
+                           first, ADJUSTMENT, scope=SCOPE, original_sections=SECTIONS)
+    known = {f["id"]: f for f in checked["findings"]}
+    feedback = revision.get("feedback") or {}
+    flagged = set(verifier["decision"].get("selected_ids") or [])
+    findings = feedback.get("findings") or []
+    if (not flagged or {f["id"] for f in findings} != flagged
+            or any(known.get(f["id"]) != f for f in findings)):
+        return False
+    links = {(link["patch_id"], link["finding_id"]) for link in feedback.get("candidate_referrals", [])}
+    if (not added <= {pid for pid, _ in links} or original & {pid for pid, _ in links}
+            or {fid for _, fid in links} != flagged):
+        return False
+    for patch_id, finding_id in links:
+        if patch_id not in added:
+            continue
+        patch, finding = offered[patch_id], known[finding_id]
+        shift = sum(len(offered[p]["after"]) - len(offered[p]["before"]) for p in original
+                    if offered[p]["section"] == patch["section"] and offered[p]["start"] < patch["start"])
+        if (patch["section"], patch["start"] + shift, patch["end"] + shift) != (
+                finding["section"], finding.get("start"), finding.get("end")):
+            return False
+
+    if inferences is not None:
+        call = inferences[9]  # second writer's decision after reading new evidence
+        user = json.loads(call["request_messages"][-1]["content"])
+        if not user["context"].get("revision_task") or user["context"].get("role") != "writer":
+            return False
+        packet = next((obs["result"] for obs in user["observations"] if obs["tool"] == "read_local_edits"), {})
+        votes = call.get("returned_votes") or {}
+        candidates = {p["id"]: p for p in packet.get("candidates", [])}
+        if (packet.get("verifier_feedback") != feedback or set(votes) != set(candidates)
+                or set(user["context"]["candidate_ids"]) != set(candidates)
+                or json.loads(call["response"]["content"]).get("votes") != votes
+                or not all(type(v) is bool for v in votes.values())):
+            return False
+        # Match model-visible P handles to stable patch IDs by source location and exact replacement.
+        actual = set()
+        for handle, candidate in candidates.items():
+            if not votes[handle]:
+                continue
+            for patch_id in added:
+                patch = offered[patch_id]
+                finding = candidate.get("referred_finding") or {}
+                if (patch["section"], patch["start"], patch["end"], patch["before"], patch["after"]) != (
+                        candidate["section"], candidate["section_start"], candidate["section_end"],
+                        candidate["before"], candidate["after"]):
+                    continue
+                excerpt = candidate["before_excerpt"]
+                offset = candidate["excerpt_start"]
+                expected_after = (excerpt[:patch["start"] - offset] + patch["after"]
+                                  + excerpt[patch["end"] - offset:])
+                if (0 <= offset <= patch["start"] < patch["end"] <= offset + len(excerpt)
+                        and SECTIONS[patch["section"]][offset:offset + len(excerpt)] == excerpt
+                        and candidate["after_excerpt"] == expected_after and known.get(finding.get("id")) == finding
+                        and (patch_id, finding.get("id")) in links):
+                    actual.add(patch_id)
+        if actual != added or sum(votes.values()) != len(added):
+            return False
+    return True
+
+
+def model_trace_error(required_roles, trace, observed_calls, inferences, patches):
     """Count every upstream round; permit one grounded writer/verifier revision."""
     rows = [row for row in trace if row.get("status") != "skipped"]
     count = sum(row.get("model_calls", 0) for row in trace)
@@ -65,17 +140,8 @@ def model_trace_error(required_roles, trace, observed_calls, inferences):
             reads = [entry["name"] for entry in choice.get("proposed_reads", [])]
             if reads != row["tools"] or reads != decision.get("observations_seen"):
                 return "incorrect", "The actual evidence reads differ from the claimed grounded round."
-    if revision:
-        writer, verifier, revision_writer = rows[2:5]
-        original_selection = set(writer["decision"].get("selected_ids") or [])
-        flagged = set(verifier["decision"].get("selected_ids") or [])
-        feedback = (revision_writer.get("feedback") or {}).get("findings") or []
-        feedback_ids = {f["id"] for f in feedback}
-        revised = set(revision_writer["decision"].get("selected_ids") or [])
-        if (writer["decision"].get("outcome") != "continue" or not original_selection
-                or verifier["decision"].get("outcome") != "review" or not verifier.get("revision_requested")
-                or not feedback_ids or feedback_ids != flagged or not revised or original_selection == revised):
-            return "incorrect", "Repeated roles do not document a grounded revision to the first draft."
+    if revision and not revision_provenance(rows, patches, inferences):
+        return "incorrect", "Repeated roles do not document a grounded addition to the first draft."
     for index, row in enumerate(rows):
         required_outcome = "continue"
         if (revision and index == 3) or (len(required_roles) < 4 and index == len(rows) - 1):
@@ -95,7 +161,7 @@ def score(case_id, report, *, arm, observed_calls, inferences=None):
     if arm == "agents":
         if not observed_calls:
             return {"outcome": "not_run", "met_expectation": False, "reason": "No observed model inference."}
-        issue = model_trace_error(required_roles, report["trace"], observed_calls, inferences)
+        issue = model_trace_error(required_roles, report["trace"], observed_calls, inferences, patches)
         if issue:
             outcome, reason = issue
             return {"outcome": "incorrect" if patches else outcome, "met_expectation": False, "reason": reason}

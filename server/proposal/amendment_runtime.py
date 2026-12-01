@@ -59,6 +59,32 @@ def confirmation_evidence(adjustment, prior):
     return {"source": source, "confirmed": confirmed, "statement": statement, "input": submitted}
 
 
+def _referred_patches(candidates, selected, findings):
+    """Resolve preview spans to omitted original edits, accounting for earlier replacements."""
+    offsets = {}
+    pending = {}
+    field = {"over_cap": "requested", "adjustment_mismatch": "requested",
+             "inconsistent_request": "requested", "item_mismatch": "item"}
+    for patch in sorted(candidates, key=lambda p: (p["section"], p["start"])):
+        section = patch["section"]
+        shift = offsets.get(section, 0)
+        if patch["id"] in selected:
+            offsets[section] = shift + len(patch["after"]) - len(patch["before"])
+        else:
+            key = section, patch["kind"], patch["start"] + shift, patch["end"] + shift
+            if key in pending:
+                return {}
+            pending[key] = patch["id"]
+    referred = {}
+    for finding in findings:
+        key = finding["section"], field.get(finding["kind"]), finding.get("start"), finding.get("end")
+        ident = pending.get(key)
+        if ident is None or ident in referred:
+            return {}
+        referred[ident] = finding
+    return referred
+
+
 def plan_amendment(previous, current, sections, scope, adjustment, *, model=None, project_id="", prior=None):
     notice = domain.compare_notices(previous, current, scope=scope)
     interview = domain.interview_budget(notice, sections, adjustment, prior=prior)
@@ -266,29 +292,42 @@ def plan_amendment(previous, current, sections, scope, adjustment, *, model=None
                 "confirmed_adjustment": interview["adjustment"], "requested_before": interview["requested_amount"],
                 "requested_after": interview["revised_amount"], "current_cap": cited_clause(notice["current"])}
 
-    def choose_patches(feedback=None):
+    def choose_patches(referred=None, previously_approved=()):
+        eligible = handles
         tools = {
             "read_local_edits": read_tool("读取全部候选的金额字段、改前改后摘录及依据。", candidate_rows),
             "inspect_edit_context": read_choice("按 P 编号查看局部替换前后的原文对照、章节上下文及依据。",
                                                 "patch_id", handles, read_patch_window, default=next(iter(handles), None)),
         }
-        task = "核对候选的改前改后摘录、金额字段及确认记录，选择可交学生确认的修改。"
-        if feedback:
-            def review_original_candidates():
-                return {**candidate_rows(), "verifier_feedback": feedback}
-            tools = {"read_local_edits": read_tool("重新读取全部原始候选、学生确认和核查反馈。", review_original_candidates)}
-            task = "上次预览留下了核查问题。核对反馈和原始证据，重新选择完整候选集合；必要时保留原选择或交还人工。"
-        writer = decide("writer", {"task": task, "chapter_index": [p["section"] for p in candidates]},
-                        tools, handles, read_options=tuple((name,) for name in tools))
+        context = {"task": "核对候选的改前改后摘录、金额字段及确认记录，选择可交学生确认的修改。"}
+        if referred:
+            eligible = {h: ident for h, ident in handles.items() if ident in referred}
+            feedback = {"previously_selected": [h for h, ident in handles.items() if ident in previously_approved],
+                        "findings": list(referred.values()),
+                        "candidate_referrals": [{"patch_id": ident, "finding_id": item["id"]}
+                                                for ident, item in referred.items()]}
+            def read_referrals():
+                rows = [{**model_patches[h], "referred_finding": referred[ident]} for h, ident in eligible.items()]
+                return {**candidate_rows(), "candidates": rows, "verifier_feedback": feedback}
+            tools = {"read_local_edits": read_tool("读取核查标明的每个遗漏位置、原句、拟改文字和依据。", read_referrals)}
+            context = {"task": "读取核查退回的具体位置。",
+                       "revision_task": "先前已选修改继续保留。本轮只判断是否追加下列遗漏位置。"
+                                        "对照核查标出的文字、修改后的摘录、有效通知和学生确认："
+                                        "确能修正所指问题才选择追加；证据不足可拒绝并交还人工。"}
+        context["chapter_index"] = [model_patches[h]["section"] for h in eligible]
+        writer = decide("writer", context, tools, eligible, read_options=tuple((name,) for name in tools))
         record = result["trace"][-1]
-        record["round"] = 2 if feedback else 1
-        if feedback:
+        record["round"] = 2 if referred else 1
+        if referred:
             record["feedback"] = feedback
+            record["previously_approved_ids"] = [ident for ident in handles.values() if ident in previously_approved]
+            record["additions"] = writer["selected_ids"] if writer else []
         if not writer:
             return set()
         selected = set(writer["selected_ids"])
         if not selected:
-            record.update(status="needs_review", reason="写作 Agent 没有选中任何有依据的改动。")
+            reason = "写作 Agent 未批准追加核查退回的修改。" if referred else "写作 Agent 没有选中任何有依据的改动。"
+            record.update(status="needs_review", reason=reason)
             result["status"] = "needs_review"
         return selected
 
@@ -344,19 +383,12 @@ def plan_amendment(previous, current, sections, scope, adjustment, *, model=None
     reads = set(verifier["tools"])
     if "read_verification_packet" not in reads and not {"read_notice_evidence", "read_draft_evidence"} <= reads:
         return finish()
-    omitted = {(c["section"], c["kind"]) for c in candidates if c["id"] not in selected}
-    finding_kinds = {"over_cap": "requested", "adjustment_mismatch": "requested",
-                     "inconsistent_request": "requested", "item_mismatch": "item"}
     flagged = [f for f in checked["findings"] if f["id"] in checked["model_flagged_ids"]]
-    if not flagged or any((f["section"], finding_kinds.get(f["kind"])) not in omitted for f in flagged):
+    referred = _referred_patches(candidates, selected, flagged)
+    if not referred:
         return finish()
-
-    feedback = {"previously_selected": [h for h, ident in handles.items() if ident in selected],
-                "findings": flagged}
     verifier["revision_requested"] = True
-    revised = choose_patches(feedback)
-    if revised == selected:
-        result["trace"][-1]["resolution"] = "unchanged"
-    elif revised:
-        check_selection(revised, 2)
+    additions = choose_patches(referred, selected)
+    if additions:
+        check_selection(selected | additions, 2)
     return finish()

@@ -37,9 +37,18 @@ def run(monkeypatch, *, second="all", first_check="review", final_check="continu
                 ids = first_selection if partial else ids
             else:
                 assert set(context["candidate_ids"]) == {row["id"] for row in data["candidates"]}
-                feedback.append(data["verifier_feedback"])
-                if second == "unchanged":
-                    ids = first_selection
+                review = data["verifier_feedback"]
+                assert not set(context["candidate_ids"]).intersection(review["previously_selected"])
+                assert [row["referred_finding"]["id"] for row in data["candidates"]] == [f["id"] for f in review["findings"]]
+                assert data["confirmed_adjustment"]["confirmed"] and data["notice_clause"]["amount"] == 8000
+                # The narrowed decision task must reach both native tool callers and the loopback wire.
+                from server.proposal.amendment_model import _local_exchange
+                wire, schema = _local_exchange(messages, [])
+                assert json.loads(wire[1]["content"])["context"]["revision_task"] == context["revision_task"]
+                assert set(schema["properties"]["votes"]["properties"]) == set(context["candidate_ids"])
+                feedback.append(review)
+                if second == "previous_only":
+                    ids = review["previously_selected"]
                 if second == "empty":
                     ids = []
                 if second == "different_partial":
@@ -79,12 +88,20 @@ def test_revised_selection_uses_original_evidence_and_gets_independent_preview(m
     assert referral["revision_requested"] and followup["feedback"] == feedback[0]
     issue, = feedback[0]["findings"]
     assert issue["id"] in referral["decision"]["selected_ids"]
+    assert followup["additions"] == followup["decision"]["selected_ids"]
+    assert len(followup["additions"]) == 1
+    assert followup["feedback"]["candidate_referrals"] == [
+        {"patch_id": followup["additions"][0], "finding_id": issue["id"]},
+    ]
+    assert set(followup["previously_approved_ids"]) == set(result["trace"][2]["decision"]["selected_ids"])
+    assert not set(followup["additions"]).intersection(followup["previously_approved_ids"])
+    assert {p["id"] for p in result["patches"]} == set(followup["additions"] + followup["previously_approved_ids"])
     assert issue["section"] == "financing" and "9200" in issue["quote"] and issue["source"]["source_id"] == "revision"
     assert result["status"] == "ready" and result["proposed_verification"]["status"] == "passed"
     assert len(result["patches"]) == 3
 
 
-@pytest.mark.parametrize("choice", ["unchanged", "empty", "decline", "malformed"])
+@pytest.mark.parametrize("choice", ["previous_only", "empty", "decline", "malformed"])
 def test_no_second_verifier_or_offers_without_new_valid_writer_selection(monkeypatch, choice):
     result, seen, _ = run(monkeypatch, second=choice)
     assert seen["writer"] == 2 and seen["verifier"] == 1
@@ -120,3 +137,29 @@ def test_missing_confirmation_or_complete_writer_selection_cannot_self_revise(mo
 def test_timeout_is_not_a_verifier_referral(monkeypatch):
     with pytest.raises(ModelUnavailable, match="timed out"):
         run(monkeypatch, first_check="timeout")
+
+
+
+def test_duplicate_mentions_use_exact_positions_in_the_edited_preview():
+    domain = workflow.domain
+    sections = {"summary": "申请资助9,200元。\n申请资助9200元。\n申请资助9200元。", "budget": "差旅费3000元。"}
+    def doc(key, amount):
+        return {"id": key, "original_name": "创新训练通知", "extracted_text": f"创新训练项目。每个项目资助上限为{amount}元。"}
+    old, revised = doc("old", 10000), doc("revision", 8000)
+    scope = {"track": "创新训练"}
+    adjustment = {"item": "差旅费", "old_amount": 3000, "new_amount": 1800, "confirmed": True}
+    notice = domain.compare_notices(old, revised, scope=scope)
+    patches = domain.propose_edits(notice, domain.interview_budget(notice, sections, adjustment), sections)
+    first, second, third = [p for p in patches if p["section"] == "summary"]
+    # Removing the thousands separator shifts all subsequent positions by one character.
+    selected = {first["id"]}
+    preview = domain.preview_edits(sections, patches, selected)
+    report = domain.verify_draft(old, revised, preview, adjustment, scope=scope, original_sections=sections)
+    left, right = [f for f in report["findings"] if f["section"] == "summary"]
+    assert left["quote"] == right["quote"]
+    assert left["start"] == second["start"] - 1 and right["end"] == third["end"] - 1
+    assert workflow._referred_patches(patches, selected, [right]) == {third["id"]: right}
+    assert workflow._referred_patches(patches, selected, [left]) == {second["id"]: left}
+    # Quote-only findings or overlapping original candidates cannot justify another model call.
+    assert not workflow._referred_patches(patches, selected, [{k:v for k,v in right.items() if k != "start"}])
+    assert not workflow._referred_patches([*patches, {**third, "id": "duplicate"}], selected, [right])

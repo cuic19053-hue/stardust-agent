@@ -138,6 +138,10 @@ def _local_exchange(messages, schemas):
         props["reason"] = {"type": "string", "maxLength": 180}
         fmt = _object(props)
         decision_context = {"role": role, "candidate_ids": allowed}
+        if role == "writer" and "revision_task" in context:
+            decision_context["revision_task"] = context["revision_task"]
+            reason = fmt["properties"]["reason"]
+            fmt = _object({"reason": reason, "outcome": props["outcome"], "votes": props["votes"]})
         user = {"context": decision_context, "observations": observations}
     return [{"role": "system", "content": system}, {"role": "user", "content": _json(user)}], fmt
 
