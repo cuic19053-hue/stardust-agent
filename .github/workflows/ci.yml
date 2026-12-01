@@ -155,6 +155,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     env:
+      OLLAMA_ARCHIVE_SHA: f361dc3992ec07e4ad429f4bb2d10d4663ba2c295f9a9a688c7d52f4ba650034
       NOTICE_MODEL: qwen2.5:7b
       NOTICE_MODEL_DIGEST: 845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e
     steps:
@@ -180,11 +181,11 @@ jobs:
           runtime="$RUNNER_TEMP/stardust-ollama/runtime"
           if [[ ! -x "$runtime/bin/ollama" ]]; then
             archive="$RUNNER_TEMP/ollama-linux-amd64.tar.zst"
-            trap 'rm -f "$archive"' EXIT
+            # Reuse this download for the independent notice CPU backends on a cold cache.
             curl -fsSL --retry 3 --max-time 400 \
               https://github.com/ollama/ollama/releases/download/v0.34.1/ollama-linux-amd64.tar.zst \
               -o "$archive"
-            echo "f361dc3992ec07e4ad429f4bb2d10d4663ba2c295f9a9a688c7d52f4ba650034  $archive" | sha256sum -c -
+            echo "$OLLAMA_ARCHIVE_SHA  $archive" | sha256sum -c -
             mkdir -p "$runtime"
             tar --zstd --ignore-zeros -xf "$archive" -C "$runtime" --wildcards \
               bin/ollama lib/ollama/llama-server lib/ollama/libggml-cpu-sse42.so \
@@ -206,7 +207,40 @@ jobs:
           if ! "$ollama" show qwen2.5:1.5b >/dev/null 2>&1; then
             "$ollama" pull qwen2.5:1.5b
           fi
-      # Keep the existing runner and 1.5B cache independent of the 7B notice model.
+      # The frozen 1.5B suite keeps its SSE4.2 runner. Allow 7B to select its best CPU backend.
+      - uses: actions/cache/restore@v4
+        id: notice-cpu-cache
+        with:
+          path: ${{ runner.temp }}/stardust-notice-cpu
+          key: stardust-notice-cpu-linux-amd64-${{ env.OLLAMA_ARCHIVE_SHA }}-v1
+      - name: 组装独立的 7B CPU 运行时
+        id: notice-cpu
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/ollama-linux-amd64.tar.zst"
+          backends="$RUNNER_TEMP/stardust-notice-cpu"
+          notice_runtime="$RUNNER_TEMP/stardust-notice-runtime"
+          trap 'rm -f "$archive"' EXIT
+          if [[ "${{ steps.notice-cpu-cache.outputs.cache-hit }}" != true ]]; then
+            if [[ ! -s "$archive" ]]; then
+              curl -fsSL --retry 3 --max-time 400 \
+                https://github.com/ollama/ollama/releases/download/v0.34.1/ollama-linux-amd64.tar.zst -o "$archive"
+            fi
+            echo "$OLLAMA_ARCHIVE_SHA  $archive" | sha256sum -c -
+            mkdir -p "$backends"
+            tar --zstd --ignore-zeros -xf "$archive" -C "$backends" --strip-components=2 \
+              --wildcards 'lib/ollama/libggml-cpu-*.so'
+          fi
+          find "$backends" -name 'libggml-cpu-*.so' ! -name 'libggml-cpu-sse42.so' -print -quit | grep -q .
+          mkdir -p "$notice_runtime"
+          cp -a --reflink=auto "$RUNNER_TEMP/stardust-ollama/runtime/." "$notice_runtime/"
+          cp -a --reflink=auto "$backends/." "$notice_runtime/lib/ollama/"
+      - uses: actions/cache/save@v4
+        if: ${{ steps.notice-cpu.outcome == 'success' && steps.notice-cpu-cache.outputs.cache-hit != 'true' }}
+        with:
+          path: ${{ runner.temp }}/stardust-notice-cpu
+          key: ${{ steps.notice-cpu-cache.outputs.cache-primary-key }}
+
       - uses: actions/cache/restore@v4
         id: notice-cache
         with:
@@ -218,11 +252,12 @@ jobs:
         timeout-minutes: 10
         env:
           OLLAMA_HOST: 127.0.0.1:11435
+          OLLAMA_DEBUG: '1'
           OLLAMA_NUM_PARALLEL: '1'
           OLLAMA_MAX_LOADED_MODELS: '1'
           OLLAMA_MODELS: ${{ runner.temp }}/stardust-notice-models
         run: |
-          ollama="$RUNNER_TEMP/stardust-ollama/runtime/bin/ollama"
+          ollama="$RUNNER_TEMP/stardust-notice-runtime/bin/ollama"
           nohup "$ollama" serve < /dev/null > "$RUNNER_TEMP/ollama-notice.log" 2>&1 &
           echo "$!" > "$RUNNER_TEMP/ollama-notice.pid"
           url="http://$OLLAMA_HOST"
@@ -251,7 +286,7 @@ jobs:
           OLLAMA_HOST: 127.0.0.1:11435
         run: |
           if test -s "$RUNNER_TEMP/ollama-notice.pid"; then
-            timeout 30 "$RUNNER_TEMP/stardust-ollama/runtime/bin/ollama" stop "$NOTICE_MODEL" || true
+            timeout 30 "$RUNNER_TEMP/stardust-notice-runtime/bin/ollama" stop "$NOTICE_MODEL" || true
             kill "$(cat "$RUNNER_TEMP/ollama-notice.pid")" 2>/dev/null || true
           fi
       - uses: actions/upload-artifact@v4

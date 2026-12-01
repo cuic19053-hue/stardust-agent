@@ -47,7 +47,7 @@ def test_model_selects_bound_handles_only_from_evidence_read_during_its_own_turn
     monkeypatch.setattr(runtime, "bind_model", lambda *_: read)
     result = runtime.plan_amendment(*args, model=SimpleNamespace(model="test"))
     actual = [r for r in result["trace"] if r["role"] == "writer"][0]
-    assert all(ctx["decision_rule"] for ctx in contexts.values())
+    assert all("decision_rule" not in ctx for ctx in contexts.values())
     if selection != "inspected":
         assert actual["status"] == "needs_review"
         assert not result["patches"] and "read_verification_packet" not in contexts
@@ -171,3 +171,32 @@ def test_replayed_confirmation_keeps_receipt_provenance_if_api_hydrates_the_form
     receipt = {"adjustment": adjustment, "requested_amount": 9200, "revised_amount": 8000}
     packets, _ = read_role_packets(monkeypatch, (previous, current, sections, scope, dict(adjustment)), prior=receipt)
     assert "回执" in packets["calculate_funding_gap"]["student_confirmation"]["source"]
+
+
+@pytest.mark.parametrize("new_clause,expected", [
+    ("每个项目资助上限为7600元。", "ready"),
+    ("每个项目资助上限为7600元。每个项目资助上限为5400元。", "needs_review"),
+])
+def test_native_and_local_notice_judgment_compares_editions_separately(monkeypatch, new_clause, expected):
+    from server.proposal.amendment_model import ROLE_JUDGMENT, _local_exchange
+
+    old, revised, sections, scope, adjustment = mode_inputs()
+    revised = {**revised, "extracted_text": "创新训练项目。" + new_clause}
+    inspected = []
+    def capture(messages, tools):
+        if tools:
+            return {"tool_calls": [{"function": {"name": "compare_notice_clauses", "arguments": {}}}]}
+        local, _ = _local_exchange(messages, [])
+        assert local[0]["content"] == messages[0]["content"]
+        assert messages[0]["content"].count(ROLE_JUDGMENT["notice"]) == 1
+        assert "同一版、同一适用范围" in messages[0]["content"]
+        assert "旧版与修订版额度不同是一次修订" in messages[0]["content"]
+        assert "decision_rule" not in json.loads(messages[1]["content"])
+        observed = json.loads(local[1]["content"])["observations"][0]["result"]
+        assert observed["previous"]["source_id"] == old["id"] and observed["current"]["source_id"] == revised["id"]
+        inspected.append(observed["status"])
+        return {"content": '{"outcome":"review","reason":"测试停止本轮","selected_ids":[]}'}
+
+    monkeypatch.setattr(runtime, "bind_model", lambda *_: capture)
+    runtime.plan_amendment(old, revised, sections, scope, adjustment, model=SimpleNamespace(model="fixture"))
+    assert inspected == [expected]

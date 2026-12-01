@@ -147,8 +147,7 @@ def plan_amendment(previous, current, sections, scope, adjustment, *, model=None
 
     notice_tool = read_tool("比对所选旧版及新版通知的适用范围、资助条款、出处和金额。", notice_evidence)
     accepted = decide(
-        "notice", {"task": "查阅项目范围及修订前后的两份原文。",
-                   "decision_rule": "分别核对每个版本的适用范围和条款。旧版供追溯，修订版是本次待核对的依据。说明依据或疑问。"},
+        "notice", {"task": "查阅项目范围及修订前后的两份原文。"},
         {"compare_notice_clauses": notice_tool,
          "read_notice_scope": read_tool("查看项目学校、年度、赛道及两版通知原始标题。", notice_scope),
          "read_cap_passages": read_tool("查看原始资助条款原句与前后行，用于分辨限定词或例外。", notices_in_context)},
@@ -209,8 +208,7 @@ def plan_amendment(previous, current, sections, scope, adjustment, *, model=None
 
     interview_tool = read_tool("核对申请原句、差额、学生填写的调整及其确认记录。", budget_evidence)
     accepted = decide(
-        "interview", {"task": "查阅学生确认记录、预算金额和草稿原句。",
-                      "decision_rule": "核对学生是否确认、科目原金额是否与原文相符、调整后申请额是否满足上限。需要补充时具体说明缺少的事实。"},
+        "interview", {"task": "查阅学生确认记录、预算金额和草稿原句。"},
         {"inspect_budget_gap": interview_tool,
          "calculate_funding_gap": read_tool("读取申请金额与上限之差、调整表和学生的确认记录。", funding_gap),
          "find_budget_lines": read_choice("按章节查看申请额和科目原句；省略章节则查阅各章。",
@@ -253,7 +251,6 @@ def plan_amendment(previous, current, sections, scope, adjustment, *, model=None
 
     writer = decide(
         "writer", {"task": "选择可交学生确认的改动。先用 read_local_edits。chapter_index 与 candidate_ids 同序。",
-                   "decision_rule": "逐项核对原句、资助条款和学生确认。每个依据充分的改动都把其 P 编号放入 selected_ids，选 continue。全部缺少依据则 review。保留句中的项目总成本。",
                    "chapter_index": [p["section"] for p in candidates]},
         {"read_local_edits": read_tool("读取全部候选原句、改前改后金额和确认依据。", candidate_rows),
          "inspect_edit_context": read_choice("按 P 编号读取该处改动的原始上下文及确认依据。",
@@ -290,8 +287,7 @@ def plan_amendment(previous, current, sections, scope, adjustment, *, model=None
     def combined_evidence():
         return {"notice": notice_evidence(), "draft": read_proposed_sections()}
 
-    verifier = decide("verifier", {"task": "先用 read_verification_packet 同时读通知与改后章节。",
-                                    "decision_rule": "先核对原文，再决定。依据不清或 needs_review 选 review。有依据且可交学生核对选 continue。把仍成立的问题 F 编号放入 selected_ids，无问题填空数组。"},
+    verifier = decide("verifier", {"task": "先用 read_verification_packet 同时读通知与改后章节。"},
                       {"read_verification_packet": read_tool("同时读取通知依据、草稿原句、确认的调整及复算结果。", combined_evidence),
                        "read_notice_evidence": notice_tool, "read_draft_evidence": read_tool("看改稿后的章节片段、学生确认和独立核算结果。", read_proposed_sections)},
                       finding_ids,
