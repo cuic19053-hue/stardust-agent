@@ -84,26 +84,24 @@ def revision_provenance(rows, patches, inferences):
                 or not all(type(v) is bool for v in votes.values())):
             return False
         # Match model-visible P handles to stable patch IDs by source location and exact replacement.
+        by_position = {(p["section"], p["start"], p["end"]): p for p in patches}
         actual = set()
         for handle, candidate in candidates.items():
             if not votes[handle]:
                 continue
-            for patch_id in added:
-                patch = offered[patch_id]
-                finding = candidate.get("referred_finding") or {}
-                if (patch["section"], patch["start"], patch["end"], patch["before"], patch["after"]) != (
-                        candidate["section"], candidate["section_start"], candidate["section_end"],
-                        candidate["before"], candidate["after"]):
-                    continue
-                excerpt = candidate["before_excerpt"]
-                offset = candidate["excerpt_start"]
-                expected_after = (excerpt[:patch["start"] - offset] + patch["after"]
-                                  + excerpt[patch["end"] - offset:])
-                if (0 <= offset <= patch["start"] < patch["end"] <= offset + len(excerpt)
-                        and SECTIONS[patch["section"]][offset:offset + len(excerpt)] == excerpt
-                        and candidate["after_excerpt"] == expected_after and known.get(finding.get("id")) == finding
-                        and (patch_id, finding.get("id")) in links):
-                    actual.add(patch_id)
+            patch = by_position.get((candidate["section"], candidate["section_start"], candidate["section_end"]))
+            if not patch or (candidate["before"], candidate["after"]) != (patch["before"], patch["after"]):
+                return False
+            finding = candidate.get("referred_finding") or {}
+            if (patch["id"], finding.get("id")) not in links or known.get(finding.get("id")) != finding:
+                return False
+            excerpt, offset = candidate["before_excerpt"], candidate["excerpt_start"]
+            expected_after = excerpt[:patch["start"] - offset] + patch["after"] + excerpt[patch["end"] - offset:]
+            if (not 0 <= offset <= patch["start"] < patch["end"] <= offset + len(excerpt)
+                    or SECTIONS[patch["section"]][offset:offset + len(excerpt)] != excerpt
+                    or candidate["after_excerpt"] != expected_after):
+                return False
+            actual.add(patch["id"])
         if actual != added or sum(votes.values()) != len(added):
             return False
     return True
@@ -140,8 +138,6 @@ def model_trace_error(required_roles, trace, observed_calls, inferences, patches
             reads = [entry["name"] for entry in choice.get("proposed_reads", [])]
             if reads != row["tools"] or reads != decision.get("observations_seen"):
                 return "incorrect", "The actual evidence reads differ from the claimed grounded round."
-    if revision and not revision_provenance(rows, patches, inferences):
-        return "incorrect", "Repeated roles do not document a grounded addition to the first draft."
     for index, row in enumerate(rows):
         required_outcome = "continue"
         if (revision and index == 3) or (len(required_roles) < 4 and index == len(rows) - 1):
@@ -149,6 +145,8 @@ def model_trace_error(required_roles, trace, observed_calls, inferences, patches
         if row["decision"].get("outcome") != required_outcome:
             failure = "incorrect" if required_outcome == "review" else "abstained"
             return failure, f"The {row['role']} model decision did not match the required disposition."
+    if revision and not revision_provenance(rows, patches, inferences):
+        return "incorrect", "Repeated roles do not document a grounded addition to the first draft."
     return None
 
 

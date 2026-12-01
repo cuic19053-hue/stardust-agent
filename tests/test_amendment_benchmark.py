@@ -135,6 +135,11 @@ def test_measurement_tracks_provider_plan_raw_votes_and_distinct_actual_reads(mo
         assert {p["id"] for p in packet["candidates"]} == {"P2", "P3"}
         assert all(p["before_excerpt"] != p["after_excerpt"] and p["referred_finding"]["quote"]
                    for p in packet["candidates"])
+        refusal = deepcopy(run["trace"])
+        refusal[-1]["decision"]["outcome"] = "review"
+        refused = bench.score("confirmed_funding_not_total", {**supported, "trace": refusal, "patches": []},
+                              arm="agents", observed_calls=len(calls))
+        assert refused["outcome"] == "abstained" and not refused["met_expectation"]
         # Correct final text cannot conceal missing first-round evidence, unexplained
         # repetition, or an actual provider call beyond the documented budget.
         for defect in ("missing_feedback", "truncated_first_pass", "duplicate", "extra_call", "truncated_provider",
