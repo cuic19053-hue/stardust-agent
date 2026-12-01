@@ -46,7 +46,7 @@
     const cost = config.provider === "preset" ? "平台模型按实际用量扣积分"
       : config.provider === "ollama" ? "使用本地 Ollama，不扣平台积分" : "自带 API Key，由你的服务商计费";
     $("amendmentModelHint").textContent = $("amendmentModel").checked
-      ? `本次将把通知、相关章节和确认的调整交给当前模型，最多调用 8 次。${cost}。`
+      ? `本次将把通知、相关章节和确认的调整交给当前模型。首轮最多调用 8 次。核查要求返修时，写作与核查可再运行一轮，单次预览合计最多 12 次。${cost}。`
       : "当前使用免费规则预览，不调用模型。";
     $("amendmentPreview").textContent = $("amendmentModel").checked ? "运行模型协作" : "预览通知变更";
   }
@@ -207,17 +207,30 @@
     const box = $("amendmentResults");
     box.replaceChildren();
     box.className = "amendment-results";
+    const rows = result.trace || [];
+    const modelTrace = result.mode === "agents";
+    const hasRevision = modelTrace && rows.some(row => row.round === 2);
     const trace = el("details");
-    trace.append(el("summary", result.mode === "agents" ? `模型协作记录 · ${result.model || "当前模型"}` : "规则执行记录"));
-    trace.open = result.status === "needs_review" && result.mode === "agents";
-    for (const row of result.trace || []) {
+    const title = modelTrace ? [`模型协作记录 · ${result.model || "当前模型"}`] : ["规则执行记录"];
+    if (modelTrace && rows.length && rows.every(row => Number.isSafeInteger(row.model_calls) && row.model_calls >= 0)) {
+      const total = rows.reduce((sum, row) => sum + row.model_calls, 0);
+      title.push(`实际调用 ${total} 次`);
+    }
+    trace.append(el("summary", title.join(" · ")));
+    trace.open = modelTrace && (result.status === "needs_review" || hasRevision);
+    for (const row of rows) {
       const entry = el("article");
-      entry.append(el("strong", `${roles[row.role] || row.role} · ${statuses[row.status] || row.status}`));
+      const heading = [roles[row.role] || row.role];
+      if (row.round === 2) heading.push("复核反馈后的第2轮");
+      else if (hasRevision && ["writer", "verifier"].includes(row.role)) heading.push("第1轮");
+      heading.push(row.revision_requested ? "要求返修" : statuses[row.status] || row.status);
+      entry.append(el("strong", heading.join(" · ")));
+      if (modelTrace && Number.isSafeInteger(row.model_calls)) entry.append(el("small", `模型调用 ${row.model_calls} 次`));
       if (row.tools?.length) entry.append(el("p", row.tools.join(" → ")));
       if (row.reason) entry.append(el("p", row.reason));
       trace.append(entry);
     }
-    if (result.trace?.length) box.append(trace);
+    if (rows.length) box.append(trace);
     if (result.notice) {
       const sources = el("div", null, "amendment-sources");
       if (result.notice.reason) sources.append(el("p", result.notice.reason));
@@ -225,7 +238,8 @@
       if (result.notice.current) sources.append(sourceBlock(view, "修订条款", result.notice.current));
       box.append(sources);
     }
-    const stops = result.mode === "agents" ? (result.trace || []).filter(r => r.status === "needs_review") : [];
+    const finalRoleRows = new Map(rows.map(row => [row.role, row]));
+    const stops = modelTrace ? [...finalRoleRows.values()].filter(row => row.status === "needs_review") : [];
     const followup = result.interview?.allow_followup === true && result.interview.status === "needs_confirmation"
       && stops.length === 1 && stops[0].role === "interview";
     const needsReply = (!stops.length || followup) && Boolean(result.interview?.question) &&
@@ -234,7 +248,7 @@
     if (needsReply) $("amendmentQuestion").textContent = [result.interview.reason, result.interview.question].filter(Boolean).join(" ");
     else if (result.interview?.reason) box.append(el("p", result.interview.reason));
     showVerification(view, "当前草稿核查", result.verification, box);
-    if (stops.length || !result.patches?.length) {
+    if (stops.length || result.status === "needs_review" || !result.patches?.length) {
       showVerification(view, "候选修改的预检", result.proposed_verification, box);
       return;
     }

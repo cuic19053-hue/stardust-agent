@@ -1,4 +1,5 @@
 """The paired development benchmark distinguishes success, abstention, and no inference."""
+from copy import deepcopy
 import json
 
 import pytest
@@ -60,8 +61,8 @@ def test_rule_veto_does_not_earn_credit_for_an_incorrect_model_decision():
     assert bench.score("conflicting_caps", report, arm="agents", observed_calls=2)["met_expectation"]
 
 
-@pytest.mark.parametrize("approve_every_patch", [True, False])
-def test_measurement_tracks_provider_plan_raw_votes_and_distinct_actual_reads(approve_every_patch):
+@pytest.mark.parametrize("model_behavior", ["approve", "abstain", "revise"])
+def test_measurement_tracks_provider_plan_raw_votes_and_distinct_actual_reads(model_behavior, supported):
     """Exercise the production role protocol with controlled loopback HTTP responses."""
     import httpx
 
@@ -83,7 +84,11 @@ def test_measurement_tracks_provider_plan_raw_votes_and_distinct_actual_reads(ap
             assert user["observations"]
             response = {"outcome": "continue", "reason": "fixture decision"}
             if "votes" in schema:
-                response["votes"] = {slot: approve_every_patch for slot in schema["votes"]["properties"]}
+                response["votes"] = {slot: model_behavior != "abstain" for slot in schema["votes"]["properties"]}
+                if model_behavior == "revise" and len(requests) == 6:
+                    response["votes"] = {slot: slot == "P1" for slot in response["votes"]}
+                if model_behavior == "revise" and len(requests) == 8:
+                    response["outcome"] = "review"
             else:
                 response["selected_ids"] = []
         raw = {"role": "assistant", "content": json.dumps(response, ensure_ascii=False)}
@@ -94,10 +99,11 @@ def test_measurement_tracks_provider_plan_raw_votes_and_distinct_actual_reads(ap
     with httpx.Client(base_url="http://127.0.0.1:11434", transport=httpx.MockTransport(provider)) as client:
         model = bench.MeasuredOllama("fixture", client, {"seed": 42})
         run = bench.run_case("confirmed_funding_not_total", model=model)
-    assert run["met_expectation"] is approve_every_patch, run.get("error")
-    assert run["outcome"] == ("completed" if approve_every_patch else "abstained")
+    successful = model_behavior != "abstain"
+    assert run["met_expectation"] is successful, run.get("error")
+    assert run["outcome"] == ("completed" if successful else "abstained")
     calls = run["inferences"]
-    assert len(calls) == (8 if approve_every_patch else 6)
+    assert len(calls) == {"approve": 8, "abstain": 6, "revise": 12}[model_behavior]
     assert [call["response"] for call in calls] == responses
     assert [call["response_schema"] for call in calls] == [payload["format"] for payload in requests]
     assert [call["request_messages"] for call in calls] == [payload["messages"] for payload in requests]
@@ -108,11 +114,34 @@ def test_measurement_tracks_provider_plan_raw_votes_and_distinct_actual_reads(ap
         assert not select["observations_seen"] and "proposed_reads" not in decide
         assert select["role"] == decide["role"]
     assert calls[0]["selected_plan"] == calls[0]["offered_plans"][1]["id"]
-    assert calls[5]["returned_votes"] == {"P1": approve_every_patch, "P2": approve_every_patch,
-                                          "P3": approve_every_patch}
-    if approve_every_patch:
-        assert calls[7]["returned_votes"] == {}
+    assert calls[5]["returned_votes"] == {"P1": successful, "P2": model_behavior == "approve",
+                                          "P3": model_behavior == "approve"}
+    if successful:
+        assert calls[-1]["returned_votes"] == {}
         assert run["resulting_sections"] == bench.EXPECTED
+    if model_behavior == "revise":
+        assert calls[7]["returned_votes"] and all(calls[7]["returned_votes"].values())
+        assert all(calls[9]["returned_votes"].values())
+        # Correct final text cannot conceal missing first-round evidence, unexplained
+        # repetition, or an actual provider call beyond the documented budget.
+        for defect in ("missing_feedback", "truncated_first_pass", "duplicate", "extra_call", "truncated_provider", "ignored_reads"):
+            trace = deepcopy(run["trace"])
+            measurements = list(calls)
+            if defect == "missing_feedback":
+                trace[4].pop("feedback")
+            elif defect == "truncated_first_pass":
+                trace[3].pop("decision")
+            elif defect == "duplicate":
+                trace[4]["round"] = 1
+            elif defect == "truncated_provider":
+                measurements[7] = {**measurements[7], "done_reason": "length"}
+            elif defect == "ignored_reads":
+                measurements[7] = {**measurements[7], "observations_seen": []}
+            else:
+                measurements.append(calls[-1])
+            verdict = bench.score("confirmed_funding_not_total", {**supported, "trace": trace}, arm="agents",
+                                  observed_calls=len(measurements), inferences=measurements)
+            assert not verdict["met_expectation"], defect
 
 
 def test_invalid_raw_plan_remains_visible_without_claiming_any_tool_executed():

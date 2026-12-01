@@ -110,7 +110,7 @@ test("model requires explicit opt-in, only text model settings are sent and docu
   h.choose();
   h.get("amendmentModel").checked = true;
   h.get("amendmentModel").onchange();
-  assert.match(h.get("amendmentModelHint").textContent, /8 次/);
+  assert.match(h.get("amendmentModelHint").textContent, /首轮最多调用 8 次.*合计最多 12 次/);
   await h.get("amendmentPreview").onclick();
   assert.equal(h.calls[0].body.mode, "agents");
   assert.equal(h.calls[0].body.llm_config.model, "example-model");
@@ -239,5 +239,35 @@ test("a successful save followed by a failed project refresh still reports the s
   box.checked = true; box.onchange();
   await h.get("amendmentApply").onclick();
   assert.match(h.get("amendmentStatus").textContent, /已保存 1 处修改.*刷新草稿失败/);
+  assert.equal(h.get("amendmentApply"), null);
+});
+
+test("trace distinguishes the feedback round and counts actual calls, allowing only an accepted final verification", async () => {
+  let accepted = true;
+  const h = harness({ respond: (_, __, info) => ({
+    ...info, mode: "agents", model: "test", status: accepted ? "ready" : "needs_review",
+    interview: { status: "ready" }, patches: [patch],
+    trace: [
+      { role: "notice", status: "completed", model_calls: 2 },
+      { role: "interview", status: "completed", model_calls: 2 },
+      { role: "writer", round: 1, status: "completed", model_calls: 2 },
+      { role: "verifier", round: 1, status: "needs_review", revision_requested: true, reason: "摘要仍使用旧金额", model_calls: 2 },
+      { role: "writer", round: 2, status: "completed", model_calls: 2 },
+      { role: "verifier", round: 2, status: accepted ? "completed" : "needs_review", model_calls: accepted ? 2 : 1 },
+    ],
+  }) });
+  h.choose();
+  h.get("amendmentModel").checked = true;
+  await h.get("amendmentPreview").onclick();
+  const report = h.get("amendmentResults");
+  assert.match(contents(report), /实际调用 12 次/);
+  assert.match(contents(report), /独立核查 · 第1轮 · 要求返修/);
+  assert.match(contents(report), /章节改写 · 复核反馈后的第2轮 · 已完成/);
+  assert.match(contents(report), /独立核查 · 复核反馈后的第2轮 · 已完成/);
+  assert.ok(h.get("amendmentApply"));
+  accepted = false;
+  await h.get("amendmentPreview").onclick();
+  assert.match(contents(report), /实际调用 11 次/);
+  assert.match(contents(report), /复核反馈后的第2轮 · 待核对/);
   assert.equal(h.get("amendmentApply"), null);
 });

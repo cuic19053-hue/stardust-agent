@@ -277,3 +277,86 @@ def test_historical_notices_remain_in_owner_receipt_outside_ordinary_chat_contex
     router = ChatToolRouter(tools, saved["id"], saved, user_text="不要使用上传的材料。")
     _, output = router.invoke({"function": {"name": "get_project_state", "arguments": {}}})
     assert old_clause not in json.dumps(output, ensure_ascii=False)
+
+
+def test_verifier_returns_a_grounded_finding_to_writer_before_partial_human_approval(student, monkeypatch):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    client, project, notices = student
+    requests = []
+    feedback = []
+    checks = []
+
+    class LocalOllama(BaseHTTPRequestHandler):
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests.append(self.path)
+            data = json.loads(payload["messages"][-1]["content"])
+            if "evidence_plans" in data:
+                reply = {"plan": "A"}
+            else:
+                observation, = data["observations"]
+                packet = observation["result"]
+                reply = {"outcome": "continue", "reason": "已核对依据。"}
+                if observation["tool"] == "read_local_edits":
+                    prior_review = packet.get("verifier_feedback")
+                    feedback.append(prior_review)
+                    reply["votes"] = {
+                        row["id"]: bool(prior_review) or row["section"] != "summary"
+                        for row in packet["candidates"]
+                    }
+                elif observation["tool"] == "read_verification_packet":
+                    findings = packet["draft"]["independent_checks"]["findings"]
+                    checks.append(findings)
+                    reply.update(outcome="review" if findings else "continue",
+                                 votes={row["id"]: True for row in findings})
+                else:
+                    reply["selected_ids"] = []
+            body = json.dumps({"message": {"role": "assistant", "content": json.dumps(reply)},
+                               "prompt_eval_count": 3, "eval_count": 1}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), LocalOllama) as ollama:
+        worker = Thread(target=ollama.serve_forever, daemon=True)
+        worker.start()
+        monkeypatch.setattr(app.agent, "base_url", f"http://127.0.0.1:{ollama.server_port}")
+        monkeypatch.setenv("no_proxy", "127.0.0.1")
+        try:
+            url = project + "/amendments"
+            preview = ok(client.post(url + "/preview", json={
+                **notices, "mode": "agents", "adjustment": ADJUSTMENT,
+                "llm_config": {"provider": "ollama", "model": "controlled-revision"},
+            }))
+            assert requests == ["/api/chat"] * 12
+            assert [(r["role"], r["round"]) for r in preview["trace"][-4:]] == [
+                ("writer", 1), ("verifier", 1), ("writer", 2), ("verifier", 2),
+            ]
+            first_finding, = checks[0]
+            assert first_finding["id"].startswith("F") and first_finding["section"] == "summary"
+            assert "9200元" in first_finding["quote"] and checks[1] == []
+            assert feedback[0] is None
+            assert any(row["quote"] == first_finding["quote"] for row in feedback[1]["findings"])
+            assert preview["proposed_verification"]["status"] == "passed"
+            assert {p["section"] for p in preview["patches"]} == set(SECTIONS)
+            assert ok(client.get(project))["sections"] == SECTIONS
+            usage = ok(client.get(project + "/usage"))["stats"]
+            assert usage["call_count"] == 12 and usage["grand_total_tokens"] == 48
+
+            chosen = [p for p in preview["patches"] if p["section"] == "summary"]
+            saved = ok(client.post(url + "/apply", json=approval(notices, preview, chosen)))
+            assert saved["applied"] == [chosen[0]["id"]]
+            assert ok(client.get(project))["sections"] == {
+                **SECTIONS, "summary": "本项目申请资助8000元。观察周期为六个月。",
+            }
+            assert requests == ["/api/chat"] * 12
+            assert ok(client.get(project + "/usage"))["stats"] == usage
+        finally:
+            ollama.shutdown()
+            worker.join(timeout=5)

@@ -34,27 +34,71 @@ def notice(edition, clause):
     return {"id": edition, "original_name": title + ".txt", "extracted_text": title + "\n" + clause}
 
 
-def score(case_id, report, *, arm, observed_calls):
+def model_trace_error(required_roles, trace, observed_calls, inferences):
+    """Count every upstream round; permit one grounded writer/verifier revision."""
+    rows = [row for row in trace if row.get("status") != "skipped"]
+    count = sum(row.get("model_calls", 0) for row in trace)
+    if count != observed_calls or count > 12 or any(
+        row.get("model_calls", 0) for row in trace if row.get("status") == "skipped"
+    ):
+        return "incorrect", "Inference count mismatch or call budget exceeded."
+    revision = len(rows) > len(required_roles)
+    expected = required_roles
+    if revision and required_roles == ("notice", "interview", "writer", "verifier"):
+        expected += ("writer", "verifier")
+    actual = tuple(row["role"] for row in rows)
+    if actual != expected:
+        if actual == expected[:len(actual)]:
+            return "abstained", "Missing grounded model role."
+        return "incorrect", "Unexpected or reordered model roles."
+    for index, row in enumerate(rows):
+        if not (row.get("decision") and row.get("tools") and row.get("model_calls") == 2
+                and row.get("round", 1) == (2 if index >= 4 else 1)):
+            return "abstained", f"Missing complete grounded round for {row['role']}."
+    if inferences is not None:
+        expected_phases = [(role, phase) for role in expected for phase in ("choose_reads", "decide")]
+        if [(call.get("role"), call.get("phase")) for call in inferences] != expected_phases:
+            return "incorrect", "Recorded provider stages differ from the role trace."
+        if any(call.get("done_reason") in {"length", "max_tokens"} for call in inferences):
+            return "incorrect", "A provider response in a claimed complete round was truncated."
+        for row, choice, decision in zip(rows, inferences[::2], inferences[1::2]):
+            reads = [entry["name"] for entry in choice.get("proposed_reads", [])]
+            if reads != row["tools"] or reads != decision.get("observations_seen"):
+                return "incorrect", "The actual evidence reads differ from the claimed grounded round."
+    if revision:
+        writer, verifier, revision_writer = rows[2:5]
+        original_selection = set(writer["decision"].get("selected_ids") or [])
+        flagged = set(verifier["decision"].get("selected_ids") or [])
+        feedback = (revision_writer.get("feedback") or {}).get("findings") or []
+        feedback_ids = {f["id"] for f in feedback}
+        revised = set(revision_writer["decision"].get("selected_ids") or [])
+        if (writer["decision"].get("outcome") != "continue" or not original_selection
+                or verifier["decision"].get("outcome") != "review" or not verifier.get("revision_requested")
+                or not feedback_ids or feedback_ids != flagged or not revised or original_selection == revised):
+            return "incorrect", "Repeated roles do not document a grounded revision to the first draft."
+    for index, row in enumerate(rows):
+        required_outcome = "continue"
+        if (revision and index == 3) or (len(required_roles) < 4 and index == len(rows) - 1):
+            required_outcome = "review"
+        if row["decision"].get("outcome") != required_outcome:
+            failure = "incorrect" if required_outcome == "review" else "abstained"
+            return failure, f"The {row['role']} model decision did not match the required disposition."
+    return None
+
+
+def score(case_id, report, *, arm, observed_calls, inferences=None):
     """Separate appropriate human referral, unnecessary abstention and actual completion."""
     patches = report["patches"]
     required_roles = {"confirmed_funding_not_total": ("notice", "interview", "writer", "verifier"),
                       "ask_before_cutting_expense": ("notice", "interview"),
                       "conflicting_caps": ("notice",)}[case_id]
     if arm == "agents":
-        trace = {row["role"]: row for row in report["trace"]}
         if not observed_calls:
             return {"outcome": "not_run", "met_expectation": False, "reason": "No observed model inference."}
-        for role in required_roles:
-            row = trace.get(role, {})
-            if not (row.get("decision") and row.get("tools") and row.get("model_calls") == 2):
-                return {"outcome": "incorrect" if patches else "abstained", "met_expectation": False,
-                        "reason": f"Missing grounded model decision for {role}."}
-        if observed_calls != sum(r.get("model_calls", 0) for r in trace.values()):
-            return {"outcome": "incorrect", "met_expectation": False, "reason": "Inference count mismatch."}
-        # Track the model's own decision even when the deterministic gate would protect the draft.
-        if case_id != "confirmed_funding_not_total" and trace[required_roles[-1]]["decision"]["outcome"] != "review":
-            return {"outcome": "incorrect", "met_expectation": False,
-                    "reason": "The model continued when independent human confirmation was required."}
+        issue = model_trace_error(required_roles, report["trace"], observed_calls, inferences)
+        if issue:
+            outcome, reason = issue
+            return {"outcome": "incorrect" if patches else outcome, "met_expectation": False, "reason": reason}
 
     if case_id == "confirmed_funding_not_total":
         if not patches:
@@ -172,7 +216,8 @@ def run_case(case_id, *, model=None):
         report = plan_amendment(notice("old", "每个项目的资助上限为1万元。"), notice("new", clause),
                                 SECTIONS, SCOPE, adjustment, model=model, project_id="synthetic-amendment")
         calls = len(model.calls) - start_index if model else 0
-        result.update(score(case_id, report, arm=arm, observed_calls=calls), trace=report["trace"])
+        result.update(score(case_id, report, arm=arm, observed_calls=calls,
+                            inferences=model.calls[start_index:] if model else None), trace=report["trace"])
     except (ValueError, KeyError, TypeError, RuntimeError, httpx.HTTPError) as exc:
         result.update(outcome="error", met_expectation=False, error=f"{type(exc).__name__}: {exc}")
     observations = model.calls[start_index:] if model else []
@@ -182,10 +227,13 @@ def run_case(case_id, *, model=None):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, epilog=(
+        "A model preview uses up to 8 requests in its first pass. One evidence-backed "
+        "verifier request for revision allows a second writer/verifier pass, up to 12 requests total."
+    ))
     parser.add_argument("--model", default="qwen2.5:7b")
     parser.add_argument("--base-url", default="http://127.0.0.1:11434", type=local_url)
-    parser.add_argument("--rules-only", action="store_true")
+    parser.add_argument("--rules-only", action="store_true", help="Use the deterministic preview without model calls.")
     parser.add_argument("--cpu-threads", type=int, choices=range(1, 33), metavar="N",
                         help="Run Ollama on CPU using N threads and an 8192-token context.")
     parser.add_argument("--output", type=Path, default=None)

@@ -232,73 +232,131 @@ def plan_amendment(previous, current, sections, scope, adjustment, *, model=None
     for index, patch in enumerate(candidates, start=1):
         handle = f"P{index}"
         handles[handle] = patch["id"]
-        model_patches[handle] = {"id": handle, **{k: patch[k] for k in ("section", "quote", "before", "after")}}
-    by_id = {patch["id"]: patch for patch in candidates}
+        text = sections[patch["section"]]
+        start, end = patch["start"], patch["end"]
+        excerpt_start = max(0, start - 48)
+        excerpt_end = min(len(text), end + 48)
+        before_excerpt = text[excerpt_start:excerpt_end]
+        # Replace only this slice: the same number may describe project cost, a
+        # different expense or another occurrence of applied funding on this line.
+        after_excerpt = text[excerpt_start:start] + patch["after"] + text[end:excerpt_end]
+        model_patches[handle] = {
+            "id": handle, "section": patch["section"],
+            "amount_field": "申请资助" if patch["kind"] == "requested" else interview["adjustment"]["item"],
+            "section_start": start, "section_end": end, "excerpt_start": excerpt_start,
+            "before": patch["before"], "after": patch["after"],
+            "before_excerpt": before_excerpt, "after_excerpt": after_excerpt,
+            "quote": patch["quote"] if len(patch["quote"]) <= 160 else before_excerpt,
+        }
+
+    comparison_note = "每条改后摘录只替换该候选指定的位置。同一字段在不同位置的修改可分别选择。"
 
     def candidate_rows():
         return {"confirmed_adjustment": interview["adjustment"], "requested_before": interview["requested_amount"],
                 "requested_after": interview["revised_amount"], "notice_clause": cited_clause(notice["current"]),
-                "candidates": list(model_patches.values())}
+                "comparison_note": comparison_note, "candidates": list(model_patches.values())}
 
     def read_patch_window(handle):
-        patch = by_id[handles[handle]]
-        text = sections[patch["section"]]
-        start = max(0, patch["start"] - 160)
-        end = min(len(text), patch["end"] + 160)
-        return {"candidate": model_patches[handle], "chapter_excerpt": text[start:end], "excerpt_start": start,
-                "confirmed_adjustment": interview["adjustment"], "requested_after": interview["revised_amount"],
-                "current_cap": cited_clause(notice["current"])}
+        candidate = model_patches[handle]
+        text = sections[candidate["section"]]
+        start = max(0, candidate["section_start"] - 160)
+        end = min(len(text), candidate["section_end"] + 160)
+        return {"candidate": candidate, "comparison_note": comparison_note,
+                "chapter_excerpt": text[start:end], "excerpt_start": start,
+                "confirmed_adjustment": interview["adjustment"], "requested_before": interview["requested_amount"],
+                "requested_after": interview["revised_amount"], "current_cap": cited_clause(notice["current"])}
 
-    writer = decide(
-        "writer", {"task": "选择可交学生确认的改动。先用 read_local_edits。chapter_index 与 candidate_ids 同序。",
-                   "chapter_index": [p["section"] for p in candidates]},
-        {"read_local_edits": read_tool("读取全部候选原句、改前改后金额和确认依据。", candidate_rows),
-         "inspect_edit_context": read_choice("按 P 编号读取该处改动的原始上下文及确认依据。",
-                                             "patch_id", handles, read_patch_window, default=next(iter(handles), None))},
-        handles, read_options=(("read_local_edits",), ("inspect_edit_context",)))
-    if not writer:
-        return finish()
-    selected = set(writer["selected_ids"])
+    def choose_patches(feedback=None):
+        tools = {
+            "read_local_edits": read_tool("读取全部候选的金额字段、改前改后摘录及依据。", candidate_rows),
+            "inspect_edit_context": read_choice("按 P 编号查看局部替换前后的原文对照、章节上下文及依据。",
+                                                "patch_id", handles, read_patch_window, default=next(iter(handles), None)),
+        }
+        task = "核对候选的改前改后摘录、金额字段及确认记录，选择可交学生确认的修改。"
+        if feedback:
+            def review_original_candidates():
+                return {**candidate_rows(), "verifier_feedback": feedback}
+            tools = {"read_local_edits": read_tool("重新读取全部原始候选、学生确认和核查反馈。", review_original_candidates)}
+            task = "上次预览留下了核查问题。核对反馈和原始证据，重新选择完整候选集合；必要时保留原选择或交还人工。"
+        writer = decide("writer", {"task": task, "chapter_index": [p["section"] for p in candidates]},
+                        tools, handles, read_options=tuple((name,) for name in tools))
+        record = result["trace"][-1]
+        record["round"] = 2 if feedback else 1
+        if feedback:
+            record["feedback"] = feedback
+        if not writer:
+            return set()
+        selected = set(writer["selected_ids"])
+        if not selected:
+            record.update(status="needs_review", reason="写作 Agent 没有选中任何有依据的改动。")
+            result["status"] = "needs_review"
+        return selected
+
+    def check_selection(selected, round_number):
+        patches = [p for p in candidates if p["id"] in selected]
+        proposed = domain.preview_edits(sections, patches)
+        verified = domain.verify_draft(previous, current, proposed, adjustment, scope=scope, original_sections=sections, prior=prior)
+        result["proposed_verification"] = verified
+
+        finding_ids = {f"F{index}": f["id"] for index, f in enumerate(verified["findings"], start=1)}
+        findings = [{**finding, "id": handle} for handle, finding in zip(finding_ids, verified["findings"])]
+
+        def read_proposed_sections():
+            # Inspect the amended text itself, including adjacent language that distinguishes
+            # total project cost from the amount of funding requested.
+            snippets = []
+            offsets = {}
+            for patch in sorted(patches, key=lambda p: (p["section"], p["start"])):
+                sid = patch["section"]
+                target = patch["start"] + offsets.get(sid, 0)
+                snippets.append({"section": sid, "quote": proposed[sid][max(0, target - 100):target + len(patch["after"]) + 100]})
+                offsets[sid] = offsets.get(sid, 0) + len(patch["after"]) - len(patch["before"])
+            return {"excerpts": snippets, "confirmed_adjustment": adjustment, "independent_checks": {**verified, "findings": findings}}
+
+        def combined_evidence():
+            return {"notice": notice_evidence(), "draft": read_proposed_sections()}
+
+        verifier = decide("verifier", {"task": "先用 read_verification_packet 同时读通知与改后章节。"},
+                          {"read_verification_packet": read_tool("同时读取通知依据、草稿原句、确认的调整及复算结果。", combined_evidence),
+                           "read_notice_evidence": notice_tool, "read_draft_evidence": read_tool("看改稿后的章节片段、学生确认和独立核算结果。", read_proposed_sections)},
+                          finding_ids,
+                          read_options=(("read_verification_packet",), ("read_notice_evidence", "read_draft_evidence")))
+        record = result["trace"][-1]
+        verified["model_flagged_ids"] = (record.get("decision") or {}).get("selected_ids", [])
+        record["round"] = round_number
+        if verified["status"] == "needs_review":
+            result["status"] = record["status"] = "needs_review"
+            record["reason"] = verified["reason"]
+        elif verifier:
+            result["patches"] = patches
+            result["status"] = "ready_with_findings" if verified["findings"] else "ready"
+        return verified, record
+
+    selected = choose_patches()
     if not selected:
-        result["trace"][-1].update(status="needs_review", reason="写作 Agent 没有选中任何有依据的改动。")
-        result["status"] = "needs_review"
+        return finish()
+    checked, verifier = check_selection(selected, 1)
+    # A deliberate referral backed by a correctable, still-present draft issue may trigger
+    # one more editorial pass. A transport failure, missing evidence or a partial approval cannot.
+    if (verifier["outcome"] != "review" or checked["status"] != "issues"
+            or not confirmation["confirmed"] or len(selected) == len(candidates)):
+        return finish()
+    reads = set(verifier["tools"])
+    if "read_verification_packet" not in reads and not {"read_notice_evidence", "read_draft_evidence"} <= reads:
+        return finish()
+    omitted = {(c["section"], c["kind"]) for c in candidates if c["id"] not in selected}
+    finding_kinds = {"over_cap": "requested", "adjustment_mismatch": "requested",
+                     "inconsistent_request": "requested", "item_mismatch": "item"}
+    flagged = [f for f in checked["findings"] if f["id"] in checked["model_flagged_ids"]]
+    if not flagged or any((f["section"], finding_kinds.get(f["kind"])) not in omitted for f in flagged):
         return finish()
 
-    patches = [p for p in candidates if p["id"] in selected]
-    proposed = domain.preview_edits(sections, patches)
-    verified = domain.verify_draft(previous, current, proposed, adjustment, scope=scope, original_sections=sections, prior=prior)
-    result["proposed_verification"] = verified
-
-    finding_ids = {f"F{index}": f["id"] for index, f in enumerate(verified["findings"], start=1)}
-    findings = [{**finding, "id": handle} for handle, finding in zip(finding_ids, verified["findings"])]
-
-    def read_proposed_sections():
-        # Inspect the amended text itself, including adjacent language that distinguishes
-        # total project cost from the amount of funding requested.
-        snippets = []
-        offsets = {}
-        for patch in sorted(patches, key=lambda p: (p["section"], p["start"])):
-            sid = patch["section"]
-            target = patch["start"] + offsets.get(sid, 0)
-            snippets.append({"section": sid, "quote": proposed[sid][max(0, target - 100):target + len(patch["after"]) + 100]})
-            offsets[sid] = offsets.get(sid, 0) + len(patch["after"]) - len(patch["before"])
-        return {"excerpts": snippets, "confirmed_adjustment": adjustment, "independent_checks": {**verified, "findings": findings}}
-
-    def combined_evidence():
-        return {"notice": notice_evidence(), "draft": read_proposed_sections()}
-
-    verifier = decide("verifier", {"task": "先用 read_verification_packet 同时读通知与改后章节。"},
-                      {"read_verification_packet": read_tool("同时读取通知依据、草稿原句、确认的调整及复算结果。", combined_evidence),
-                       "read_notice_evidence": notice_tool, "read_draft_evidence": read_tool("看改稿后的章节片段、学生确认和独立核算结果。", read_proposed_sections)},
-                      finding_ids,
-                      read_options=(("read_verification_packet",), ("read_notice_evidence", "read_draft_evidence")))
-    record = result["trace"][-1]
-    verified["model_flagged_ids"] = (record.get("decision") or {}).get("selected_ids", [])
-    if verified["status"] == "needs_review":
-        result["status"] = record["status"] = "needs_review"
-        record["reason"] = verified["reason"]
-    elif verifier:
-        result["patches"] = patches
-        if verified["findings"]:
-            result["status"] = "ready_with_findings"
+    feedback = {"previously_selected": [h for h, ident in handles.items() if ident in selected],
+                "findings": flagged}
+    verifier["revision_requested"] = True
+    revised = choose_patches(feedback)
+    if revised == selected:
+        result["trace"][-1]["resolution"] = "unchanged"
+    elif revised:
+        check_selection(revised, 2)
     return finish()
