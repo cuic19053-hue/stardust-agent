@@ -195,6 +195,8 @@ def verify_model_issue(project, issue, evidence):
                 "problem": "学校要求待核对：现有来源不能确认该条规定适用于本校本次申报。",
                 "suggestion": "请补充本校适用年度的正式通知及对应条款后再判断。", "citations": [],
                 "origin": "model", "verification": "needs_human_review", "support_status": "insufficient"}, [*warnings, "模型提出的学校要求缺少有效来源，已改为资料核对项。"]
+        # A supported draft clause does not establish the model's additional policy interpretation.
+        issue = {**issue, "kind": "school_requirement"}
     sums = budget_sum(body)
     if re.search(r"加总|相加|之和|算术|计算错误|分项合计", opinion) and sums and sums[0] == sums[1]:
         return None, [*warnings, "已过滤与实际预算加总结果不符的模型意见。"]
