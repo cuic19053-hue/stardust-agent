@@ -107,6 +107,10 @@ class MeasuredOllama:
         try:
             resp = self.client.post(endpoint, json={**payload, "options": {**payload["options"], **self.options}},
                                     timeout=timeout)
+            if resp.is_error:
+                # This benchmark sends only its bundled synthetic cases to loopback.
+                # Keep provider diagnostics to distinguish a schema rejection from a model abstention.
+                obs["provider_error"] = resp.text[:1000]
             resp.raise_for_status()
             body = resp.json()
             message = dict(body["message"])

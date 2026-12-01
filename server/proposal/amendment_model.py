@@ -49,21 +49,13 @@ def _local_exchange(messages, schemas):
     context = json.loads(messages[1]["content"])
     if schemas:
         functions = [schema["function"] for schema in schemas]
-        by_name = {f["name"]: f for f in functions}
-        plans = context.get("evidence_plans") or [[name] for name in by_name]
-        alternatives = []
-        for plan in plans:
-            steps = [_object({"name": {"type": "string", "enum": [name]},
-                              "arguments": by_name[name]["parameters"]}) for name in plan]
-            if len(steps) == 1:
-                # A parameterized read may inspect several distinct candidate IDs.
-                maximum = MAX_TOOLS_PER_ROLE if by_name[plan[0]]["parameters"].get("properties") else 1
-                alternatives.append({"type": "array", "items": steps[0], "minItems": 1, "maxItems": maximum})
-            else:
-                # The plan fixes the evidence sources, in order, without hardcoding any arguments.
-                alternatives.append({"type": "array", "prefixItems": steps, "items": False,
-                                     "minItems": len(steps), "maxItems": len(steps)})
-        fmt = _object({"reads": {"anyOf": alternatives} if len(alternatives) > 1 else alternatives[0]})
+        choices = [_object({"name": {"type": "string", "enum": [fn["name"]]}, "arguments": fn["parameters"]})
+                   for fn in functions]
+        plans = context.get("evidence_plans") or []
+        maximum = min(MAX_TOOLS_PER_ROLE, max((len(plan) for plan in plans), default=1))
+        # Ollama accepts item-level alternatives. Keep the enclosing array a simple homogeneous list.
+        fmt = _object({"reads": {"type": "array", "minItems": 1, "maxItems": maximum,
+                                 "items": {"anyOf": choices} if len(choices) > 1 else choices[0]}})
         system = messages[0]["content"] + (
             "从 evidence_plans 中只选一整套方案，不混选。推荐综合工具时只调用它一次。逐项填写 name、arguments。"
             "优先考虑 context.default_tool，它可一次取得本角色所需的完整材料；"

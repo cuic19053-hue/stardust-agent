@@ -233,13 +233,14 @@ def test_cold_ollama_budget_respects_host_and_earlier_deadlines(monkeypatch, bas
     assert timeouts == [expected]
 
 
-def test_ollama_read_grammar_excludes_mixing_full_and_alternative_plan():
+def test_ollama_read_grammar_uses_supported_item_level_union_and_limits_reads():
     from server.proposal.amendment_model import _local_exchange
     plans = [["full"], ["scope", "cap"]]
     messages = [{"role": "system", "content": "choose"}, {"role": "user", "content": json.dumps({"evidence_plans": plans})}]
     tool = RoleTool("read", {"type": "object", "properties": {}}, lambda _: None)
     _, schema = _local_exchange(messages, [tool.schema(k) for k in ("full", "scope", "cap")])
-    full, split = schema["properties"]["reads"]["anyOf"]
-    assert full["maxItems"] == 1 and full["items"]["properties"]["name"]["enum"] == ["full"]
-    assert [item["properties"]["name"]["enum"] for item in split["prefixItems"]] == [["scope"], ["cap"]]
-    assert split["maxItems"] == 2 and split["items"] is False
+    reads = schema["properties"]["reads"]
+    assert set(reads) == {"type", "minItems", "maxItems", "items"}
+    assert reads["type"] == "array" and reads["minItems"] == 1 and reads["maxItems"] == 2
+    assert set(reads["items"]) == {"anyOf"}
+    assert [item["properties"]["name"]["enum"] for item in reads["items"]["anyOf"]] == [["full"], ["scope"], ["cap"]]
