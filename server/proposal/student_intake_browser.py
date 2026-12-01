@@ -23,9 +23,15 @@ def prepare(text):
 def review(prepared, answer, finish):
     source = json.loads(prepared)
     result = {"decision": "needs_manual_review", "facts": [], "questions": []}
-    if finish == "stop" and source["visible"]:
+    if finish in {"stop", "length"} and source["visible"]:
+        if finish == "length":
+            # Discard the incomplete generation. Only independent declarations in the
+            # original visible speech can yield candidates through the normal verifier.
+            answer = json.dumps({"schema_version": "student-intake-v1", "facts": [], "follow_up_fields": []})
         candidate, decision = verified_review(answer, source["visible"], source["original"])
-        if candidate is not None:
+        if candidate is not None and (finish == "stop" or candidate.facts):
+            if finish == "length":
+                decision = "source_only"
             result = {"decision": decision, "facts": [present(f) for f in candidate.facts],
                       "questions": follow_up_questions(candidate)}
     return json.dumps(result, ensure_ascii=False)

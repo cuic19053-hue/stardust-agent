@@ -23,7 +23,7 @@ from .storage import InsufficientCreditsError
 from .supabase_http import supabase_urlopen
 from .workbench_metering import WorkbenchMeter
 
-CLOUD_GRAPH_VERSION = "proposal-review-cloud-v2"
+CLOUD_GRAPH_VERSION = "proposal-review-cloud-v3"
 NODES = ["load_snapshot", "retrieve", "rules", "semantic", "verify", "save_report"]
 logger = logging.getLogger(__name__)
 
@@ -51,9 +51,9 @@ class CloudReviewRuns:
     def get(self, project_id, run_id):
         return self.call("get", project_id, id=run_id)
 
-    def submit(self, project_id, key, fingerprint, mode, _model="", *, parent_id=None, origin="manual"):
+    def submit(self, project_id, key, fingerprint, mode, _model="", *, parent_id=None, origin="manual", chapter_review=False):
         result = self.call("submit", project_id, key=key, fingerprint=fingerprint, mode=mode,
-                           parent_id=parent_id, origin=origin, graph_version=CLOUD_GRAPH_VERSION)
+                           parent_id=parent_id, origin=origin, graph_version=CLOUD_GRAPH_VERSION if chapter_review else "proposal-review-cloud-v2")
         if result.get("conflict"):
             raise ReviewConflict("正文、材料或本次提交的输入已变化，请刷新后重新检查")
         if result.get("insufficient_credits"):
@@ -125,10 +125,10 @@ class LeasedReviewRuns:
             raise PermissionError("检查任务范围不匹配")
         self.rpc.call("event", node=node, duration_ms=min(duration_ms, 120000))
 
-    def model_result(self, run_id, call):
+    def model_result(self, run_id, call, *, part=None):
         if run_id != self.job["id"]:
             raise PermissionError("检查任务范围不匹配")
-        result = self.rpc.call("model_begin")
+        result = self.rpc.call("model_begin", **({"part": part} if part is not None else {}))
         if "cached" in result:
             return result["cached"]
         if result.get("unknown"):
@@ -256,7 +256,7 @@ def run_delivery(store, delivery_id, *, rpc_factory=ReviewRPC, model_factory=Clo
     if not job:
         return {"status": "idle"}
     rpc.job = job
-    if job["graph_version"] not in {CLOUD_GRAPH_VERSION, "proposal-review-cloud-v1"}:
+    if job["graph_version"] not in {CLOUD_GRAPH_VERSION, "proposal-review-cloud-v2", "proposal-review-cloud-v1"}:
         rpc.call("fail")
         return {"status": "failed"}
     try:

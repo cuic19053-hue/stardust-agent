@@ -114,3 +114,49 @@ def test_exact_but_unrelated_quote_is_explicitly_not_semantic_support():
     assert result["support_status"] == "insufficient"
     assert result["citations"][0]["support_status"] == "quote_only"
     assert "和预算内容矛盾" not in result["problem"]
+
+
+@pytest.mark.parametrize(("passage", "kind", "supported"), [
+    ("项目预算为3000元。", "official", False),
+    ("本项目必须在申报前取得预算审批。", "official", True),
+    ("仅超限项目必须在申报前取得预算审批。", "official", False),
+    ("本要求仅适用于竞赛组。\n本项目必须在申报前取得预算审批。", "official", False),
+    ("本项目无须在申报前取得预算审批。", "official", False),
+    ("我计划在申报前取得预算审批。", "source", False),
+    ("本项目必须在申报前取得预算审批。", "source", False),
+])
+def test_applicable_notice_needs_the_operating_clause(passage, kind, supported):
+    from server.proposal.review_verification import evidence_checks
+
+    url = "https://example.edu.cn/notice"
+    claim = "根据合成大学2026年通知，本项目必须在申报前取得预算审批。"
+    project = {"school": "合成大学", "state": {"official_sources": [{"url": url}]},
+               "sections": {"budget": claim}, "outline": [{"id": "budget", "title": "预算"}]}
+    hit = {"id": "c", "source_kind": kind, "source_name": "通知", "source_ref": "第1页",
+           "content": f"合成大学2026年通知\n{passage}\n[来源链接] {url}"}
+    issues = evidence_checks({"project": project}, [{"type": "policy", "section_id": "budget",
+                            "quote": claim, "evidence_ids": ["c"]}], [hit])
+    assert ("policy_source" not in [row["check_code"] for row in issues]) == supported
+
+def test_cross_chapter_totals_and_dates_preserve_event_and_scope():
+    from server.proposal.review_verification import cross_chapter_checks
+
+    project = {"sections": {"a": "本项目总预算为1万元。项目启动日期为2026年1月2日。",
+                            "b": "本项目总预算为10000元。设备预算为3000元。项目结题日期为2026年1月3日。",
+                            "c": "项目预算总额为9000元。项目启动日期为2026-01-03。"}}
+    issues = cross_chapter_checks(project)
+    assert [(i["section_id"], i["draft_quote"]) for i in issues] == [
+        ("c", "项目预算总额为9000元"), ("c", "项目启动日期为2026-01-03")]
+
+
+def test_cited_requirement_does_not_verify_a_models_extra_condition_as_writing_advice():
+    clause = "本项目必须在申报前取得预算审批"
+    claim = f"根据青桥大学2026年通知，{clause}。"
+    url = "https://example.edu.cn/qa"
+    project = {"school": "青桥大学", "outline": [{"id": "s"}], "sections": {"s": claim},
+               "state": {"official_sources": [{"url": url}]}}
+    hit = {"id": "c", "source_kind": "official", "source_name": "通知", "source_ref": "第1页",
+           "content": f"青桥大学2026年通知\n{clause}。\n[来源链接] {url}"}
+    issue, _ = verify_model_issue(project, opinion(claim, kind="writing_suggestion",
+        problem="学校要求校长亲自签字", citations=[{"id": "c", "quote": clause}]), {"c": hit})
+    assert issue["kind"] == "school_requirement" and issue["verification"] == "needs_human_review"

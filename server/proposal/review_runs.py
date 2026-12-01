@@ -10,7 +10,7 @@ from typing import Any
 
 from .storage import Store
 
-GRAPH_VERSION = "proposal-review-v2"
+GRAPH_VERSION = "proposal-review-v3"
 PROMPT_VERSION = "proposal-review-v2"
 MAX_SNAPSHOT_BYTES = 1_000_000
 
@@ -84,6 +84,11 @@ class ReviewRuns:
                     run_id TEXT PRIMARY KEY REFERENCES review_runs(id) ON DELETE CASCADE,
                     status TEXT NOT NULL, result TEXT
                 );
+                CREATE TABLE IF NOT EXISTS review_model_parts (
+                    run_id TEXT NOT NULL REFERENCES review_runs(id) ON DELETE CASCADE,
+                    part INTEGER NOT NULL, status TEXT NOT NULL, result TEXT,
+                    PRIMARY KEY(run_id,part)
+                );
                 CREATE TABLE IF NOT EXISTS review_events (
                     id INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES review_runs(id) ON DELETE CASCADE,
                     node TEXT NOT NULL, duration_ms INTEGER NOT NULL, created_at REAL NOT NULL
@@ -119,13 +124,13 @@ class ReviewRuns:
                *, parent_id: str | None = None, origin: str = "manual") -> dict:
         if mode not in {"rules", "model"} or not key or len(key) > 160:
             raise ValueError("预审参数不正确")
-        request_hash = digest({"fingerprint": fingerprint, "mode": mode,
-                               "graph_version": GRAPH_VERSION, "model": model,
-                               "parent_id": parent_id, "origin": origin})
+        request = {"fingerprint": fingerprint, "mode": mode, "model": model,
+                   "parent_id": parent_id, "origin": origin}
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             existing = db.execute("SELECT * FROM review_runs WHERE project_id=? AND key_hash=?",
                                   (project_id, digest(key))).fetchone()
+            request_hash = digest({**request, "graph_version": existing["graph_version"] if existing else GRAPH_VERSION})
             if existing:
                 if existing["request_hash"] != request_hash:
                     raise ReviewConflict("同一次提交的输入已变化，请重新检查")
@@ -203,18 +208,23 @@ class ReviewRuns:
             db.execute("INSERT INTO review_events(run_id,node,duration_ms,created_at) VALUES (?,?,?,?)",
                        (run_id, node, duration_ms, time.time()))
 
-    def model_result(self, run_id: str, call) -> dict:
+    def model_result(self, run_id: str, call, *, part: int | None = None) -> dict:
         """Never replay an inference whose result was not durably recorded."""
+        if part is None:
+            table, columns, where, params = "review_model_calls", "run_id", "run_id=?", (run_id,)
+        else:
+            table, columns, where, params = "review_model_parts", "run_id,part", "run_id=? AND part=?", (run_id, part)
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT * FROM review_model_calls WHERE run_id=?", (run_id,)).fetchone()
+            row = db.execute(f"SELECT status,result FROM {table} WHERE {where}", params).fetchone()
             if row:
                 if row["status"] == "completed":
                     return json.loads(row["result"])
                 raise ReviewNeedsReview("模型调用结果未确认，需核对后新建检查")
-            db.execute("INSERT INTO review_model_calls(run_id,status) VALUES (?,'started')", (run_id,))
+            placeholders = ",".join("?" for _ in params)
+            db.execute(f"INSERT INTO {table}({columns},status) VALUES ({placeholders},'started')", params)
         result = call()
         with self.store.connect() as db:
-            db.execute("UPDATE review_model_calls SET status='completed',result=? WHERE run_id=?",
-                       (json.dumps(result, ensure_ascii=False), run_id))
+            db.execute(f"UPDATE {table} SET status='completed',result=? WHERE {where}",
+                       (json.dumps(result, ensure_ascii=False), *params))
         return result

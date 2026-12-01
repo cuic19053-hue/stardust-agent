@@ -225,18 +225,39 @@ def test_invalid_model_json_preserves_rules_and_marks_semantic_incomplete(projec
     assert result["report"]["issues"]
 
 
-def test_context_overflow_skips_inference_without_silently_truncating_material(project_store):
+@pytest.mark.parametrize("failure", [None, "invalid_response", "insufficient_credits"])
+def test_long_review_covers_each_excerpt_and_keeps_partial_progress(project_store, failure):
     store, project = project_store
-    store.update_project(project["id"], sections={"method": "合成研究材料" * 1100})
-    submit(store, project, "model")
-    # A call would fail at this unavailable loopback port; preflight must stop it.
-    with ReviewWorker(store, model_call=LocalReviewModel("http://127.0.0.1:1")) as worker:
+    sections = {key: key + "合成研究材料。" * 760 for key in ("first", "middle", "last")}
+    store.update_project(project["id"], outline=[{"id": k, "title": k} for k in sections], sections=sections)
+    run = submit(store, project, "model")
+    seen = {sid: [] for sid in sections}
+    class Model(LocalReviewModel):
+        def __call__(self, run, content, schema):
+            assert self.accepts_input(content, schema)
+            (sid, part), = content["sections"].items()
+            seen[sid].append(part)
+            if sid == "middle" and len(seen[sid]) == 1:
+                if failure == "invalid_response":
+                    return {"content": "无效输出"}
+                if failure == "insufficient_credits":
+                    return {"skip": failure}
+            return {"content": '{"issues":[]}', "metrics": {"eval_count": 3}}
+    with ReviewWorker(store, model_call=Model()) as worker:
         result = worker.run_once()
     assert result["status"] == "completed"
-    assert result["report"]["model_status"] == "input_limit"
-    assert result["report"]["complete"] is False
-    with store.connect() as db:
-        assert db.execute("SELECT count(*) FROM review_model_calls").fetchone()[0] == 0
+    report = result["report"]
+    assert report["complete"] is (failure is None)
+    if failure != "insufficient_credits":
+        assert {k: "".join(v) for k, v in seen.items()} == sections
+    else:
+        assert not seen["last"]
+    assert all(report["coverage"][k]["total_chars"] == len(v) for k, v in sections.items())
+    assert report["coverage"]["first"]["reviewed_chars"] == len(sections["first"])
+    if failure:
+        assert report["coverage"]["middle"]["reason"] == failure
+    cached = ReviewRuns(store).model_result(run["id"], lambda: pytest.fail("duplicate inference"), part=0)
+    assert json.loads(cached["content"]) == {"issues": []}
 
 
 def test_separate_process_exit_and_new_cli_worker_resume_without_repeating_steps(project_store):

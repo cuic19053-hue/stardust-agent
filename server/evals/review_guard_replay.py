@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT))
 from langgraph.checkpoint.memory import InMemorySaver
 from langsmith import tracing_context
 from server.proposal.review_graph import build_review_graph
-from server.proposal.review_runs import GRAPH_VERSION, digest
+from server.proposal.review_runs import digest
 from server.proposal.review_worker import LocalReviewModel
 
 DEFAULT_ARCHIVE = Path(__file__).with_name("baselines") / "review_evidence_v2_20261118.json"
@@ -21,12 +21,14 @@ DEFAULT_ARCHIVE = Path(__file__).with_name("baselines") / "review_evidence_v2_20
 def replay_case(record):
     if digest(record["response"]) != record["response_sha256"]:
         raise ValueError("Frozen model response checksum mismatch")
+    version = record["original_report"]["graph_version"]
+
     class Runs:
         report = None
 
         def raw(self, _run_id):
             return {"id": record["id"], "fingerprint": digest(record["snapshot"]), "mode": "model",
-                    "graph_version": GRAPH_VERSION, "model": record["request"]["model"],
+                    "graph_version": version, "model": record["request"]["model"],
                     "snapshot": json.dumps(record["snapshot"], ensure_ascii=False)}
 
         def update(self, _run_id, **fields):
@@ -51,7 +53,7 @@ def replay_case(record):
 
     runs = Runs()
     with tracing_context(enabled=False):
-        build_review_graph(runs, InMemorySaver(), frozen_output).invoke(
+        build_review_graph(runs, InMemorySaver(), frozen_output, graph_version=version).invoke(
             {"run_id": record["id"]}, {"configurable": {"thread_id": record["id"]}, "recursion_limit": 15})
     if calls != [1] or runs.report is None:
         raise ValueError("The replay did not consume exactly one frozen output")

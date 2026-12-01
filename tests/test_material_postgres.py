@@ -551,6 +551,7 @@ def test_byok_image_call_is_limited_to_one_per_confirmed_figure_job(sql):
 # They share this module's disposable, network-isolated database fixture.
 from cloud_review_postgres_cases import (  # noqa: E402,F401
     cloud_db,
+    test_chapter_model_calls_keep_separate_receipts_and_replay,
     test_authority_snapshot_submission_and_signed_notification as test_review_authority_and_dispatch,
     test_cloud_graph_checkpoints_resume_and_project_delete_cascades as test_review_cloud_checkpoints_and_deletion,
     test_real_credit_ledger_is_reserved_and_settled_once as test_review_actual_ledger_once,

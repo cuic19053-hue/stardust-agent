@@ -42,12 +42,14 @@ UNITS = {"十":10,"百":100,"千":1000,"万":10000}
 SCALAR = {
     "academic.gpa": re.compile(r"(?:绩点|GPA)(?:折算后)?[为是约大概\s]*("+MONEY_OR_NUMBER+r")",re.I),
     "project.budget_yuan": re.compile(r"(?:总预算|项目预算|预算)[约为是大概\s]*("+MONEY_OR_NUMBER+r")\s*元"),
+    "financial.annual_income_yuan": re.compile(r"(?:年收入|年度收入)[约为是大概\s]*("+MONEY_OR_NUMBER+r")\s*元"),
     "project.team_size": re.compile(r"(?:团队总人数|团队人数|团队一共)[有是为\s]*("+MONEY_OR_NUMBER+r")\s*(?:个)?人"),
     "service.volunteer_hours": re.compile(r"(?:志愿(?:服务)?时长|服务时长)[是为有\s]*("+MONEY_OR_NUMBER+r")\s*小时"),
 }
 SCALAR_SUBJECT = {
     "academic.gpa": r"我(?:本人|自己)?(?:的)?",
     "project.budget_yuan": r"(?:我(?:们)?(?:的)?|本(?:次|项目的)?)",
+    "financial.annual_income_yuan": r"(?:我家(?:庭)?(?:的)?|我们家(?:的)?)",
     "project.team_size": r"(?:我们?(?:的)?|本(?:项目的)?)?",
 }
 GPA_SCALE = re.compile(r"(?P<label>(?:(?:绩点|GPA)满分|满分))(?:为|是|[：:])?\s*(?P<value>" + MONEY_OR_NUMBER + r")\s*分?", re.I)
@@ -103,7 +105,7 @@ WITHDRAWN_APPLICATION = re.compile(r"改报|换报|(?:取消|撤回|放弃)(?:�
 PLANNED_ARTIFACT = re.compile(
     r"(?:我(?:们)?(?:这次)?)?(?:(?:准备|打算|计划|预计|想|拟)(?:要)?"
     r"(?:制作|做出|做|绘制|编写|开发|交付|设计|编制|撰写|完成|整理出)|(?:的)?预期成果(?:是|为))"
-    r"([\u3400-\u9fffA-Za-z0-9·-]{0,40}(?:教具|卡片?|地图|导览图|手册|小册子|图册|"
+    r"([\u3400-\u9fffA-Za-z0-9·-]{0,40}(?:教具|卡片?|图|手册|小册子|图册|"
     r"原型|样机|模型|工具包?|装置|软件|程序|标本|报告|记录表|清单|数据[库集]|作品集|短片|问卷))")
 COMPLETED_PLAN = re.compile(r"(?:后来|现在|现已|已经|其实已)(?:全部|提前)?(?:完成|做完|制成|做好|交付)")
 WITHDRAWAL = re.compile(r"取消|作废|撤回|放弃|不再|不做了|决定不做|改做|没决定要不要|不打算|与(?:本|这次)?项目无关")
@@ -243,6 +245,8 @@ def review_field(f, turns, parts, allowed, refused, identities, plans, record_an
     contexts = [source_parts(e,turns,parts) for e in f.evidence]
     if not all(contexts) or any(p.external for ps in contexts for p in ps):
         return None, "unverified_source_or_owner"
+    if f.field == "academic.gpa_scale" and not re.search(r"满分|分制|量表", quotes):
+        return None, "missing_gpa_scale_context"
     families = {record_anchors.get((p.turn, p.start)) for ps in contexts for p in ps}
     if f.field.startswith(("award.", "academic.rank")):
         family = "award" if f.field.startswith("award.") else "rank"
@@ -739,6 +743,18 @@ def declared_fact(fact, source, parts, identities):
 
 
 def parse_fact(item, source, parts, plans):
+    field = item["field"]
+    if (field in SCALAR_SUBJECT and "value" in item and item["value"] is None
+            and item.get("status") in {"stated", "approximate"} and item.get("record_id") == "self"
+            and isinstance(item.get("evidence"), list) and len(item["evidence"]) == 1):
+        evidence = Evidence.model_validate(item["evidence"][0])
+        contexts = source_parts(evidence, source, parts)
+        if len(contexts) == 1 and not contexts[0].external and assertion_context(contexts[0], source):
+            clause = contexts[0].text.strip()
+            value = current_scalar(clause, field)
+            if value is not None and clause in evidence.quote:
+                item = {**item, "value": decimal_text(value),
+                        "status": "approximate" if APPROX.search(clause) else "stated"}
     # Relabel only an explicitly proposed deliverable supported by a literal
     # creation clause. A plan to conduct an activity need not name any artifact.
     if (item["field"] in {"project.name", "project.stage", "project.expected_output"}
