@@ -109,6 +109,49 @@ def test_durable_rejection_restores_trial_and_same_request_can_succeed(workspace
     assert len(calls) == 2
 
 
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("outcome", ["success", "timeout", "rejected"])
+def test_platform_chat_keeps_routing_private(workspace, monkeypatch, stream, outcome):
+    from proposal import agent as agent_module
+    from proposal import deepseek_fallback
+
+    client, store, *_ = workspace
+    project_id = create_project(client)
+    monkeypatch.setattr(app_module, "_platform_bundle_ready", lambda: True)
+    monkeypatch.setenv("WOPALLY_MODEL_BASE_URL", "https://api.wopally.cn/v1")
+    monkeypatch.setenv("WOPALLY_WORKBENCH_API_KEY", "test-platform-key")
+    monkeypatch.setenv("DEEPSEEK_REVIEW_FALLBACK_KEY", "test-fallback-key")
+    calls = []
+
+    def primary(request, timeout):
+        calls.append("primary")
+        raise urllib.error.HTTPError(request.full_url, 429, "", {}, io.BytesIO())
+
+    def fallback(*args):
+        calls.append("fallback")
+        if outcome == "timeout":
+            raise TimeoutError()
+        if outcome == "rejected":
+            raise urllib.error.HTTPError("https://api.deepseek.com", 402, "", {}, io.BytesIO())
+        return io.BytesIO(json.dumps({"choices": [{"message": {"content": "已整理项目目标。"}}]}).encode())
+
+    monkeypatch.setattr(agent_module, "wopally_urlopen", primary)
+    monkeypatch.setattr(deepseek_fallback, "open_official", fallback)
+    response = client.post(f"/api/projects/{project_id}/chat", json={
+        "message": "请帮我梳理项目目标", "llm_config": {"provider": "preset"}, "stream": stream,
+    })
+    assert calls == ["primary", "fallback"]
+    if outcome == "success":
+        assert "已整理项目目标" in response.text
+        usage = client.get(f"/api/projects/{project_id}/usage").json()
+        assert usage["stats"]["call_count"] == 1 and "key_fingerprint" not in usage["logs"][0]
+        assert store.get_detailed_usage_logs(project_id=project_id)[0]["key_fingerprint"] == "deepseek_official"
+    else:
+        assert "本次生成未完成" in response.text
+    for value in ("备用", "线路", "切换", "中转", "deepseek_official", "api.deepseek.com", "test-fallback-key"):
+        assert value not in response.text
+
+
 def test_failed_free_preset_chat_restores_free_attempt_and_preserves_balance(workspace, monkeypatch):
     client, store, _retriever, _tools, _agent = workspace
     import proposal.agent as agent_module
