@@ -286,3 +286,24 @@ def test_background_enabled_bounds_inline_lookup_and_keeps_unverified_hold(monke
     assert len(calls) == 1
     assert store.pending_workbench_usage("alice")[0]["request_id"] == request_id
     assert store.get_workbench_credit_balance("alice")["balance_micro_cny"] == 800_000
+
+
+def test_worker_settles_actual_standby_receipt_after_primary_refund(tmp_path):
+    store = Store(tmp_path)
+    store.grant_workbench_payment_credits("alice", "standby-test", 500_000)
+    primary = WorkbenchMeter(store, "alice", 17)
+    backup = WorkbenchMeter(store, "alice", 23)
+    model = "deepseek-v4-flash"
+    assert primary.refund(primary.reserve(model))["status"] == "refunded"
+    request_id = backup.reserve(model)
+    looked_up = []
+
+    def find(marker, key_id, expected_model):
+        assert (marker, expected_model) == (request_id, model)
+        looked_up.append(key_id)
+        return (28_000, "provider-standby-23") if key_id == 23 else None
+
+    primary.usage.find = find
+    assert primary.settle(request_id, model, alternate_key_id=23)["status"] == "settled"
+    assert looked_up == [17, 23]
+    assert store.get_workbench_credit_balance("alice")["balance_micro_cny"] == 472_000
