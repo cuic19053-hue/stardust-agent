@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import os
 import time
+import urllib.error
+import urllib.request
 from urllib.parse import urlencode
 
 from .workflow import CRITIC_SYSTEM_PROMPT, CriticResponse
@@ -21,13 +23,24 @@ def configured_key_id() -> int | None:
 
 def is_section_review(context: dict, body: dict) -> bool:
     messages = body.get("messages")
+    response_format = body.get("response_format")
+    if not isinstance(response_format, dict) or response_format.get("type") != "json_schema":
+        return False
+    contract = response_format.get("json_schema")
+    if not isinstance(contract, dict) or contract.get("strict") is not True:
+        return False
+    schema = contract.get("schema")
+    if not isinstance(schema, dict) or not isinstance(schema.get("properties"), dict):
+        return False
+    # The worker image and the Vercel API may use different Pydantic versions.
+    # Match the trusted critic and its protocol fields, independent of descriptions.
     return (
         context.get("kind") == "section" and isinstance(messages, list) and len(messages) == 2
         and messages[0] == {"role": "system", "content": CRITIC_SYSTEM_PROMPT}
         and isinstance(messages[1], dict) and messages[1].get("role") == "user"
-        and body.get("response_format") == {"type": "json_schema", "json_schema": {
-            "name": "structured_response", "strict": True, "schema": CriticResponse.model_json_schema(),
-        }}
+        and contract.get("name") == "structured_response"
+        and schema.get("title") == CriticResponse.__name__
+        and schema["properties"].keys() == CriticResponse.model_fields.keys()
     )
 
 
@@ -63,3 +76,40 @@ def confirmed_routing_rejection(request_id: str, primary_id: int, model: str) ->
         )
     except (WopallyUnavailable, OSError, ValueError, TypeError):
         return False
+
+
+def direct_rejection(error: urllib.error.HTTPError) -> bool:
+    """Accept a 429 or the gateway's specific overloaded/no-route envelope."""
+    if error.code == 429:
+        return True
+    if error.code != 503:
+        return False
+    try:
+        return json.loads(error.read(4097)) == {
+            "error": {"message": "Service temporarily unavailable", "type": "api_error"}
+        }
+    except (OSError, ValueError):
+        return False
+
+
+def open_direct_review(body: dict, key: str, timeout: float):
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    # DeepSeek officially supports JSON Output. The critic prompt defines the
+    # rubric; the normal worker independently validates it and recomputes scores.
+    payload = {
+        "model": "deepseek-flash", "messages": body["messages"],
+        "response_format": {"type": "json_object"}, "stream": False,
+        "thinking": {"type": "disabled"}, "temperature": 0,
+        "max_tokens": body["max_tokens"],
+    }
+    req = urllib.request.Request(
+        "https://api.deepseek.com/chat/completions",
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+        method="POST",
+    )
+    return urllib.request.build_opener(NoRedirect()).open(req, timeout=timeout)

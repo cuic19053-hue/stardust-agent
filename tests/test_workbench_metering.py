@@ -307,3 +307,21 @@ def test_worker_settles_actual_standby_receipt_after_primary_refund(tmp_path):
     assert primary.settle(request_id, model, alternate_key_id=23)["status"] == "settled"
     assert looked_up == [17, 23]
     assert store.get_workbench_credit_balance("alice")["balance_micro_cny"] == 472_000
+
+
+@pytest.mark.parametrize(("timestamp", "expected"), [
+    ("2026-12-02T09:00:00+08:00", 968), ("2026-12-02T12:00:00+08:00", 484),
+    ("2026-12-02T14:00:00+08:00", 968), ("2026-12-02T18:00:00+08:00", 484),
+    ("2026-10-01T10:00:00+08:00", 484), ("2026-12-05T10:00:00+08:00", 484),
+])
+def test_official_flash_time_of_use_cost(timestamp, expected):
+    from datetime import datetime
+    from proposal.official_pricing import direct_flash_receipt
+    row = {"model": "deepseek-flash", "id": "response123",
+           "created": int(datetime.fromisoformat(timestamp).timestamp()),
+           "usage": {"prompt_cache_hit_tokens": 100, "prompt_cache_miss_tokens": 200,
+                     "prompt_tokens": 300, "completion_tokens": 10, "total_tokens": 310}}
+    assert direct_flash_receipt(row) == (expected, "deepseek_response123")
+    row["usage"]["prompt_tokens"] = 299
+    with pytest.raises(ValueError):
+        direct_flash_receipt(row)

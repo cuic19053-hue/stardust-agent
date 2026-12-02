@@ -9,7 +9,7 @@ import uuid
 from typing import Any
 
 from .wopally_usage import UsageUnavailable, WopallyUsage
-from .official_pricing import PRICE_VERSION
+from .official_pricing import PRICE_VERSION, direct_flash_receipt
 from . import observability as obs
 
 logger = logging.getLogger("proposal_agent.metering")
@@ -35,7 +35,7 @@ class WorkbenchMeter:
     # request still settles at the price in effect when it was reserved.
     TEXT_HOLD_MICRO_CNY = 200_000
 
-    def __init__(self, store: Any, user_id: str, api_key_id: int, project_id: str = ""):
+    def __init__(self, store: Any, user_id: str, api_key_id: int | None, project_id: str = ""):
         self.store = store
         self.user_id = user_id
         self.api_key_id = api_key_id
@@ -141,6 +141,31 @@ class WorkbenchMeter:
                  status="pending" if result.get("status") == "needs_review" else "completed",
                  usage_request_id=request_id, metadata={"billable": True})
         return result
+
+    def settle_direct_review(self, request_id: str, response: dict[str, Any]) -> None:
+        try:
+            amount, receipt = direct_flash_receipt(response)
+        except (KeyError, TypeError, ValueError, OverflowError, OSError, NotImplementedError):
+            obs.emit("billing.reconciliation_pending", stage="direct_receipt", status="pending",
+                     level="warning", usage_request_id=request_id, code="DIRECT_USAGE_UNCONFIRMED")
+            return
+        # Retrying an acknowledged provider receipt is idempotent, including
+        # a database commit whose HTTP response was lost. Never replay inference.
+        for _ in range(2):
+            try:
+                result = self.store.settle_workbench_usage(request_id, amount, receipt)
+                if result.get("status") in {"settled", "needs_review"}:
+                    obs.emit("billing.settled", stage="direct_receipt", status=result["status"],
+                             usage_request_id=request_id)
+                    return
+            except (RuntimeError, ValueError, OSError, AttributeError, sqlite3.Error):
+                pass
+        # The official API has no per-request usage lookup. Keep the verified
+        # receipt in the server log for recovery, without logging any content.
+        logger.error("Direct receipt pending request_id=%s provider_id=%s actual_micro_cny=%d",
+                     request_id, receipt, amount)
+        obs.emit("billing.reconciliation_pending", stage="direct_receipt", status="pending",
+                 level="warning", usage_request_id=request_id, code="BILLING_LEDGER_UNAVAILABLE")
 
     def refund(self, request_id: str) -> dict[str, Any]:
         result = self.store.refund_workbench_usage(request_id, "provider_failed")

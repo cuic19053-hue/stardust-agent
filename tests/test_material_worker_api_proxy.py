@@ -468,3 +468,70 @@ def test_review_requires_exact_gateway_error_record(monkeypatch, change):
         return {**row, **change}
     monkeypatch.setattr(app.review_standby.WopallyClient, "_request", read)
     assert app.review_standby.confirmed_routing_rejection("test", 17, row["model"]) is (not change)
+
+
+@pytest.mark.parametrize("gateway_status", [429, 503])
+def test_real_worker_review_uses_official_receipt(api, monkeypatch, gateway_status):
+    from datetime import datetime, timezone
+    from proposal.openai_adapter import build_request
+    from proposal.workflow import AgenticWorkflowEngine, CriticResponse, ProjectBlackboard
+
+    client, _, _ = api
+    calls = setup_proxy(monkeypatch, {
+        "id": JOB_ID, "project_id": PROJECT_ID, "owner_id": OWNER_ID,
+        "kind": "section", "payload": {"paid": True, "platform": True},
+    })
+    monkeypatch.setattr(app, "_platform_bundle_ready", lambda **kw: True)
+    monkeypatch.setenv("WOPALLY_MODEL_BASE_URL", "https://api.wopally.cn/v1")
+    monkeypatch.setenv("WOPALLY_WORKBENCH_API_KEY", "relay-test")
+    monkeypatch.setenv("WOPALLY_WORKBENCH_API_KEY_ID", "17")
+    monkeypatch.setenv("DEEPSEEK_REVIEW_FALLBACK_KEY", "official-test")
+    monkeypatch.setattr(app.review_standby, "confirmed_routing_rejection",
+                        lambda *_: pytest.fail("Known overload should not depend on asynchronous logs"))
+
+    def gateway(req, **kwargs):
+        assert req.get_header("Authorization") == "Bearer relay-test"
+        error = b'{"error":{"message":"Service temporarily unavailable","type":"api_error"}}'
+        raise urllib.error.HTTPError(req.full_url, gateway_status, "busy", {}, io.BytesIO(error))
+
+    def refund(self, request_id, reason):
+        self.bridge.worker_rpc("refund", request_id=request_id)
+        return {"status": "refunded"}
+
+    def settle(self, request_id, amount, provider_id):
+        self.bridge.worker_rpc("settle", request_id=request_id, amount=amount, provider_id=provider_id)
+        return {"status": "settled"}
+
+    def official(req, timeout):
+        assert req.full_url == "https://api.deepseek.com/chat/completions"
+        assert req.get_header("Authorization") == "Bearer official-test"
+        body = json.loads(req.data)
+        assert body["model"] == "deepseek-flash" and body["response_format"] == {"type": "json_object"}
+        assert 0 < timeout <= 45
+        return io.BytesIO(json.dumps({
+            "id": "test-receipt", "model": "deepseek-flash",
+            "created": int(datetime(2026, 12, 2, 8, tzinfo=timezone.utc).timestamp()),
+            "usage": {"prompt_cache_hit_tokens": 100, "prompt_cache_miss_tokens": 200,
+                      "prompt_tokens": 300, "completion_tokens": 10, "total_tokens": 310},
+            "choices": [{"message": {"content": '{"review":"fixture"}'}}],
+        }).encode())
+
+    monkeypatch.setattr(app, "wopally_urlopen", gateway)
+    monkeypatch.setattr(app.MaterialWorkerMeterStore, "refund_workbench_usage", refund)
+    monkeypatch.setattr(app.MaterialWorkerMeterStore, "settle_workbench_usage", settle)
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *_: SimpleNamespace(open=official))
+    messages = AgenticWorkflowEngine(lambda *_: "")._build_critic_prompt(
+        "研究方法", "核实计划和证据", "计划匿名计数。", {}, ProjectBlackboard(project_name="测试"))
+    body = build_request({"messages": messages, "format": CriticResponse.model_json_schema()},
+                         default_model="deepseek-v4-flash", stream=False, platform_transport=True, metered=False)
+    result = client.post("/api/material/internal/model", headers=auth_headers(),
+                         json={"job_id": JOB_ID, "lease": LEASE, "request_body": body})
+    assert result.status_code == 200
+    assert "x-material-usage-request-id" not in result.headers
+    money = [(action, data) for action, data in calls if action in {"reserve", "refund", "settle"}]
+    assert [action for action, _ in money] == ["reserve", "refund", "reserve", "settle"]
+    assert money[0][1]["request_id"] == money[1][1]["request_id"]
+    assert money[2][1]["request_id"] != money[0][1]["request_id"]
+    assert money[2][1]["api_key_id"] is None
+    assert money[3][1] == {"request_id": money[2][1]["request_id"], "amount": 968,
+                           "provider_id": "deepseek_test-receipt"}

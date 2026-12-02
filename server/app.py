@@ -3423,39 +3423,54 @@ def material_worker_model_proxy(payload: MaterialWorkerProxyInput, request: Requ
         except Exception:
             raise HTTPException(409, "无法预留本次工作台模型额度，请检查余额或稍后重试") from None
     observability.emit("model.worker_relay", stage="invoke", status="started", usage_request_id=request_id)
+    direct_review = False
     try:
         try:
             response = opener(upstream, timeout=45)
         except urllib.error.HTTPError as primary_error:
+            if not meter or primary_error.code not in {429, 503} or not review_standby.is_section_review(context, body):
+                raise
+            direct_key = os.environ.get("DEEPSEEK_REVIEW_FALLBACK_KEY", "").strip()
             standby_id = review_standby.configured_key_id()
             standby_key = os.environ.get("WOPALLY_REVIEW_STANDBY_KEY")
-            if not (meter and standby_id and standby_key and primary_error.code == 503
-                    and review_standby.is_section_review(context, body)
-                    and review_standby.confirmed_routing_rejection(request_id, api_key_id, model)):
-                raise
+            direct_review = bool(direct_key and review_standby.direct_rejection(primary_error))
+            if not direct_review:
+                if not ((direct_key or (standby_id and standby_key)) and primary_error.code == 503
+                        and review_standby.confirmed_routing_rejection(request_id, api_key_id, model)):
+                    raise
+                direct_review = bool(direct_key)
             primary_error.close()
+            # The platform absorbs any ambiguous gateway cost when replacing
+            # its explicit overload response. Only the delivered route bills the user.
             try:
                 refund = meter.refund(request_id)
                 if not isinstance(refund, dict) or refund.get("status") != "refunded":
                     raise RuntimeError("unconfirmed refund")
             except Exception:
-                raise HTTPException(502, "主线路未执行评审，额度退回待核对。") from None
-            meter.fail_interaction(request_id, model, "NO_UPSTREAM_ROUTE")
+                raise HTTPException(502, "主线路额度退回待核对。") from None
+            meter.fail_interaction(request_id, model, "GATEWAY_FALLBACK")
             if deadline - time.monotonic() < 8:
                 raise HTTPException(503, "主线路暂不可用，已退回评审预留额度。")
-            # Reserve again against the actual provider key. This RPC rechecks the job lease
-            # and budget, and makes the standby receipt recoverable after any interruption.
+            # A NULL relay key means this hold cannot be matched against a
+            # gateway receipt. The official response supplies its own usage.
             meter = WorkbenchMeter(MaterialWorkerMeterStore(bridge), context["owner_id"],
-                                   standby_id, context["project_id"])
+                                   None if direct_review else standby_id, context["project_id"])
             try:
                 request_id = meter.reserve(model)
             except Exception:
                 raise HTTPException(409, "备用评审额度未能确认。") from None
-            upstream.add_header("Authorization", f"Bearer {standby_key}")
-            upstream.add_header("User-Agent", f"StardustWorkbench/{request_id}")
-            observability.emit("model.worker_relay", stage="standby_invoke", status="started",
-                               usage_request_id=request_id)
-            response = opener(upstream, timeout=max(1, min(45, deadline - time.monotonic())))
+            observability.emit("model.worker_relay", stage="deepseek_direct" if direct_review else "standby_invoke",
+                               status="started", usage_request_id=request_id)
+            timeout = min(45, deadline - time.monotonic())
+            if timeout < 1:
+                meter.refund(request_id)
+                raise HTTPException(503, "备用评审尚未派送，已退回预留额度。")
+            if direct_review:
+                response = review_standby.open_direct_review(body, direct_key, timeout)
+            else:
+                upstream.add_header("Authorization", f"Bearer {standby_key}")
+                upstream.add_header("User-Agent", f"StardustWorkbench/{request_id}")
+                response = opener(upstream, timeout=timeout)
         with response:
             raw = response.read(4_000_001)
             status = getattr(response, "status", 200)
@@ -3470,15 +3485,16 @@ def material_worker_model_proxy(payload: MaterialWorkerProxyInput, request: Requ
     except urllib.error.HTTPError as exc:
         observability.emit("model.worker_relay", stage="invoke", status="failed", level="error",
                            usage_request_id=request_id, http_status=exc.code, code="UPSTREAM_FAILED")
-        if meter and request_id and exc.code in DEFINITE_HTTP_REJECTIONS:
+        rejected = exc.code in DEFINITE_HTTP_REJECTIONS or (direct_review and exc.code == 402)
+        if meter and request_id and rejected:
             try:
                 meter.refund(request_id)
             except Exception:
                 pass
         if meter and request_id:
-            meter.fail_interaction(request_id, model, "UPSTREAM_REJECTED" if exc.code in DEFINITE_HTTP_REJECTIONS
+            meter.fail_interaction(request_id, model, "UPSTREAM_REJECTED" if rejected
                                    else "UPSTREAM_UNCONFIRMED",
-                                   status="failed" if exc.code in DEFINITE_HTTP_REJECTIONS else "unknown")
+                                   status="failed" if rejected else "unknown")
         raise HTTPException(502, "模型服务暂时拒绝了本次请求") from None
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         observability.emit("model.worker_relay", stage="invoke", status="pending", level="warning",
@@ -3518,13 +3534,15 @@ def material_worker_model_proxy(payload: MaterialWorkerProxyInput, request: Requ
             meter.fail_interaction(request_id, model, "MODEL_EMPTY_RESULT")
         raise HTTPException(502, "模型未返回可用正文，请稍后重试") from None
 
+    if direct_review:
+        meter.settle_direct_review(request_id, decoded)
     observability.record_model_usage(decoded, request_id)
     observability.emit("model.worker_relay", stage="upstream_validated", usage_request_id=request_id)
     if meter and request_id:
         content = message.get("content")
         meter.complete_interaction(request_id, model, content if isinstance(content, str) else "")
     headers = {"Cache-Control": "private, no-store"}
-    if meter and request_id:
+    if meter and request_id and not direct_review:
         # The Worker immediately calls the separate settlement endpoint after
         # receiving the deliverable response; this keeps each Vercel request
         # comfortably inside the Hobby plan's execution window.

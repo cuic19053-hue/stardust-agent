@@ -7,6 +7,8 @@ GPT Image 2 Standard: https://developers.openai.com/api/docs/pricing
 USD/CNY reference: https://open.er-api.com/v6/latest/USD (2026-10-14).
 Changing prices or FX requires a NEW version; retain historical ones for reconciliation.
 """
+import re
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_CEILING
 from typing import Any
 
@@ -73,3 +75,29 @@ def official_2x_charge(row: dict[str, Any], model: str) -> int:
     """Current v2 pricing: 2.0x official price."""
     cny = _calculate_official_cny(row, model) * MULTIPLIER_V2
     return int((cny * 1_000_000).to_integral_value(rounding=ROUND_CEILING))
+
+
+def direct_flash_receipt(response: dict[str, Any]) -> tuple[int, str]:
+    """Price an authenticated DeepSeek Flash completion at the workbench v2 tariff."""
+    from chinese_calendar import is_holiday
+
+    if response.get("model") != "deepseek-flash":
+        raise ValueError("Unexpected direct completion model")
+    receipt = response.get("id")
+    if not isinstance(receipt, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", receipt):
+        raise ValueError("Invalid direct completion ID")
+    usage = response.get("usage")
+    if not isinstance(usage, dict):
+        raise ValueError("Missing direct completion usage")
+    hits = _count(usage, "prompt_cache_hit_tokens")
+    misses = _count(usage, "prompt_cache_miss_tokens")
+    output = _count(usage, "completion_tokens")
+    if hits + misses != _count(usage, "prompt_tokens") or hits + misses + output != _count(usage, "total_tokens"):
+        raise ValueError("Inconsistent direct completion usage")
+    local = datetime.fromtimestamp(_count(response, "created"), tz=timezone(timedelta(hours=8)))
+    peak = (local.weekday() < 5 and (9 <= local.hour < 12 or 14 <= local.hour < 18)
+            and not is_holiday(local.date()))
+    # Prices are CNY per million tokens, hence the sum is already in micro-CNY.
+    base_micro = misses + hits * Decimal("0.02") + output * 4
+    micro = base_micro * (2 if peak else 1) * MULTIPLIER_V2
+    return int(micro.to_integral_value(rounding=ROUND_CEILING)), "deepseek_" + receipt
