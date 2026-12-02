@@ -77,6 +77,8 @@ def test_uncertain_timeout_never_replays_paid_inference(tmp_path, monkeypatch, s
 
 
 def test_partial_stream_disconnect_does_not_replay_or_refund(tmp_path, monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_REVIEW_FALLBACK_KEY", "test-official")
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *_: pytest.fail("partial stream replayed"))
     store, _meter, agent = setup_agent(tmp_path, monkeypatch)
     calls = []
 
@@ -366,3 +368,51 @@ def test_long_sse_reply_does_not_query_wallet_per_delta(tmp_path, monkeypatch):
     assert response.status_code == 200 and "event: done" in response.text
     assert response.text.count("event: delta") == 25
     assert reads == ["alice"]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("fault", ["rate", "bad_gateway", "timeout", "dropped"])
+def test_official_fallback_reuses_and_settles_one_hold(tmp_path, monkeypatch, stream, fault):
+    from types import SimpleNamespace
+    from proposal.official_pricing import direct_flash_receipt
+
+    store, _, agent = setup_agent(tmp_path, monkeypatch)
+    monkeypatch.setenv("DEEPSEEK_REVIEW_FALLBACK_KEY", "test-official")
+    sent = []
+
+    def gateway(req, timeout):
+        sent.append("gateway")
+        assert req.get_header("Authorization") == "Bearer test-only-key"
+        if fault in {"rate", "bad_gateway"}:
+            raise urllib.error.HTTPError(req.full_url, 429 if fault == "rate" else 502, "", {}, io.BytesIO())
+        if fault == "dropped":
+            raise ConnectionResetError()
+        raise TimeoutError()
+
+    receipt = {
+        "model": "deepseek-flash", "id": "test-chat", "created": 1796198400,
+        "choices": [{"message": {"content": "完成", "tool_calls": [{"id": "test-call", "function": {
+            "name": "lookup", "arguments": "{}"}}]}, "finish_reason": "tool_calls"}],
+        "usage": {"prompt_tokens": 30, "completion_tokens": 5, "total_tokens": 35,
+                  "prompt_cache_hit_tokens": 0, "prompt_cache_miss_tokens": 30},
+    }
+
+    def official(req, timeout):
+        sent.append("official")
+        assert req.full_url == "https://api.deepseek.com/chat/completions"
+        assert req.get_header("Authorization") == "Bearer test-official"
+        body = json.loads(req.data)
+        assert body["stream"] is False and body["tools"] and "response_format" not in body
+        return io.BytesIO(json.dumps(receipt).encode())
+
+    monkeypatch.setattr("proposal.agent.wopally_urlopen", gateway)
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *_: SimpleNamespace(open=official))
+    payload = {"messages": [{"role": "user", "content": "查询"}],
+               "tools": [{"type": "function", "function": {"name": "lookup"}}]}
+    result = list(agent._stream_post(payload))[-1] if stream else agent._post("/api/chat", payload)
+    assert result["message"]["content"] == "完成" and result["message"]["tool_calls"][0]["id"] == "test-call"
+    assert sent == ["gateway", "official"]
+    amount, _ = direct_flash_receipt(receipt)
+    assert store.get_workbench_credit_balance("alice")["balance_micro_cny"] == 1_000_000 - amount
+    with store.connect() as db:
+        assert [tuple(row) for row in db.execute("select api_key_id,direct_fallback,status from workbench_usage_events")] == [(None, 1, "settled")]

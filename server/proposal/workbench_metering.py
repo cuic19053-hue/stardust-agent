@@ -142,7 +142,7 @@ class WorkbenchMeter:
                  usage_request_id=request_id, metadata={"billable": True})
         return result
 
-    def settle_direct_review(self, request_id: str, response: dict[str, Any]) -> None:
+    def settle_direct(self, request_id: str, response: dict[str, Any]) -> None:
         try:
             amount, receipt = direct_flash_receipt(response)
         except (KeyError, TypeError, ValueError, OverflowError, OSError, NotImplementedError):

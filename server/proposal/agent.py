@@ -7,7 +7,6 @@ import urllib.error
 import urllib.request
 import urllib.parse
 import hashlib
-import http.client
 import socket
 import threading
 import time
@@ -19,6 +18,7 @@ from .openai_adapter import build_request, tool_call_id
 from .tools import ProposalTools
 from .wopally_transport import wopally_urlopen
 from .materials import requirement_prompt
+from . import deepseek_fallback
 from . import observability as obs
 
 DEFINITE_HTTP_REJECTIONS = {400, 401, 403, 404, 413, 422, 429}
@@ -295,6 +295,29 @@ class OllamaAgent:
         except json.JSONDecodeError as exc:
             raise ModelUnavailable(f"Ollama 请求失败：{exc}") from exc
 
+    def _platform_fallback_key(self, model):
+        return deepseek_fallback.configured_key(
+            model, self.platform_transport and getattr(self, "request_opener", None) is None)
+
+    def _official_completion(self, body, key, request_id, deadline, start_t):
+        try:
+            with deepseek_fallback.open_official(body, key, self.meter, request_id, deadline) as response:
+                with _watch_stream_deadline(response, deadline):
+                    raw = response.read(4_000_001)
+                    if len(raw) > 4_000_000:
+                        raise ModelUnavailable("备用模型响应过大，费用待核对。")
+                    result = json.loads(raw)
+        except urllib.error.HTTPError as exc:
+            rejected = exc.code in DEFINITE_HTTP_REJECTIONS or exc.code == 402
+            if request_id and rejected:
+                self.meter.refund(request_id)
+            raise _http_model_error(exc.code, True, rejected) from exc
+        except deepseek_fallback.DirectRouteUnavailable as exc:
+            raise ModelUnavailable(str(exc)) from None
+        except (*deepseek_fallback.TRANSPORT_ERRORS, ValueError) as exc:
+            raise ModelUnavailable("备用模型未返回完整结果，请稍后查看。") from exc
+        return self._completion_result(result, request_id, body["model"], start_t, direct=True)
+
     def _post_openai_compatible(
         self, payload: dict[str, Any], timeout: int = 120
     ) -> dict[str, Any]:
@@ -309,6 +332,8 @@ class OllamaAgent:
             platform_transport=self.platform_transport, metered=self.meter is not None,
         )
         actual_model = request_body["model"]
+        fallback_key = self._platform_fallback_key(actual_model)
+        deadline = self._execution_deadline or (time.monotonic() + timeout)
 
         usage_request_id = self.meter.reserve(actual_model, input_text=_last_user_text(request_body.get("messages", []))) if self.meter is not None else ""
         request = urllib.request.Request(
@@ -330,14 +355,23 @@ class OllamaAgent:
                     opener = wopally_urlopen if self.platform_transport else urllib.request.urlopen
                 try:
                     upstream_timeout = self._provider_timeout(timeout)
+                    if fallback_key:
+                        upstream_timeout = min(upstream_timeout, deepseek_fallback.PRIMARY_TIMEOUT)
                 except ModelUnavailable:
                     if usage_request_id:
                         self.meter.refund(usage_request_id)  # No upstream POST has been sent.
                     raise
-                with opener(request, timeout=upstream_timeout) as response, _watch_stream_deadline(response, self._execution_deadline):
-                    body = json.loads(response.read().decode("utf-8"))
+                read_deadline = min(deadline, time.monotonic() + upstream_timeout) if fallback_key else self._execution_deadline
+                with opener(request, timeout=upstream_timeout) as response, _watch_stream_deadline(response, read_deadline):
+                    raw = response.read()
+                    if not raw and fallback_key:
+                        raise EOFError("empty relay response")
+                    body = json.loads(raw.decode("utf-8"))
                 break
             except urllib.error.HTTPError as exc:
+                if fallback_key and deepseek_fallback.retryable(exc):
+                    exc.close()
+                    return self._official_completion(request_body, fallback_key, usage_request_id, deadline, start_t)
                 if exc.code == 429 and attempt < attempts - 1:
                     time.sleep(0.5 * (attempt + 1))
                     continue
@@ -345,12 +379,15 @@ class OllamaAgent:
                 if usage_request_id and rejected:
                     self.meter.refund(usage_request_id)
                 raise _http_model_error(exc.code, self.platform_transport, rejected) from exc
-            except (TimeoutError, urllib.error.URLError, OSError, http.client.HTTPException) as exc:
-                # A timed-out POST may already be running upstream. Never
-                # automatically issue the same paid inference again.
+            except deepseek_fallback.TRANSPORT_ERRORS as exc:
+                if fallback_key:
+                    return self._official_completion(request_body, fallback_key, usage_request_id, deadline, start_t)
                 raise ModelUnavailable("无法连接模型服务，请检查网络或稍后重试。") from exc
             except (json.JSONDecodeError, UnicodeDecodeError) as exc:
                 raise ModelUnavailable("模型返回内容不完整，本次请求未完成。") from exc
+        return self._completion_result(body, usage_request_id, actual_model, start_t)
+
+    def _completion_result(self, body, usage_request_id, actual_model, start_t, *, direct=False):
         if not isinstance(body, dict):
             raise ModelUnavailable("模型返回格式无效，本次请求未完成。")
         choices = body.get("choices") or []
@@ -390,10 +427,15 @@ class OllamaAgent:
         c_tok = _token_count(usage_info.get("completion_tokens"))
         tot_tok = _token_count(usage_info.get("total_tokens"), p_tok + c_tok)
         key_fp = ("key_" + hashlib.sha256(self.api_key.encode()).hexdigest()[:8]) if self.api_key else "local"
-        latency_ms = int((time.perf_counter() - start_t) * 1000) if "start_t" in locals() else 0
+        if direct:
+            key_fp = "deepseek_official"
+        latency_ms = int((time.perf_counter() - start_t) * 1000)
         if usage_request_id:
             self.meter.complete_interaction(usage_request_id, actual_model, content)
-            self.meter.settle(usage_request_id, actual_model)
+            if direct:
+                self.meter.settle_direct(usage_request_id, body)
+            else:
+                self.meter.settle(usage_request_id, actual_model)
 
         return {
             "message": {
@@ -498,6 +540,8 @@ class OllamaAgent:
             platform_transport=self.platform_transport, metered=self.meter is not None,
         )
         actual_model = request_body["model"]
+        fallback_key = self._platform_fallback_key(actual_model)
+        deadline = self._execution_deadline or (time.monotonic() + timeout)
 
         usage_request_id = self.meter.reserve(actual_model, input_text=_last_user_text(request_body.get("messages", []))) if self.meter is not None else ""
         request = urllib.request.Request(
@@ -523,6 +567,8 @@ class OllamaAgent:
                     opener = wopally_urlopen if self.platform_transport else urllib.request.urlopen
                 try:
                     upstream_timeout = self._provider_timeout(timeout)
+                    if fallback_key:
+                        upstream_timeout = min(upstream_timeout, deepseek_fallback.PRIMARY_TIMEOUT)
                 except ModelUnavailable:
                     if usage_request_id:
                         self.meter.refund(usage_request_id)  # No upstream POST has been sent.
@@ -544,7 +590,8 @@ class OllamaAgent:
                             raw = getattr(getattr(response, "fp", None), "raw", None)
                             sock = getattr(raw, "_sock", None)
                             if sock is not None:
-                                sock.settimeout(remaining)
+                                sock.settimeout(min(remaining, deepseek_fallback.PRIMARY_TIMEOUT)
+                                                if fallback_key and not full_content and not tool_calls_dict else remaining)
                         try:
                             line = next(lines)
                         except StopIteration:
@@ -602,8 +649,13 @@ class OllamaAgent:
                                 tool_calls_dict[idx]["function"]["name"] += fn["name"]
                             if fn.get("arguments"):
                                 tool_calls_dict[idx]["function"]["arguments"] += fn["arguments"]
+                if not stream_complete and not full_content and not tool_calls_dict:
+                    raise EOFError("empty relay stream")
                 break
             except urllib.error.HTTPError as exc:
+                if fallback_key and not full_content and not tool_calls_dict and deepseek_fallback.retryable(exc):
+                    exc.close()
+                    break
                 if (exc.code == 429 and attempt < attempts - 1
                         and not full_content and not tool_calls_dict):
                     time.sleep(0.5 * (attempt + 1))
@@ -612,8 +664,8 @@ class OllamaAgent:
                 if usage_request_id and rejected:
                     self.meter.refund(usage_request_id)
                 raise _http_model_error(exc.code, self.platform_transport, rejected) from exc
-            except (TimeoutError, urllib.error.URLError, OSError, http.client.HTTPException) as exc:
-                if stream_complete:
+            except deepseek_fallback.TRANSPORT_ERRORS as exc:
+                if stream_complete or (fallback_key and not full_content and not tool_calls_dict):
                     break
                 raise ModelUnavailable("模型连接中断，本次回复未完成，请稍后重试。") from exc
             except UnicodeDecodeError as exc:
@@ -621,6 +673,12 @@ class OllamaAgent:
                     break
                 raise ModelUnavailable("模型输出编码异常，本次回复未完成。") from exc
 
+        if fallback_key and not stream_complete and not full_content and not tool_calls_dict:
+            result = self._official_completion(request_body, fallback_key, usage_request_id, deadline, start_t)
+            if result["message"]["content"]:
+                yield {"type": "delta", "text": result["message"]["content"]}
+            yield {"type": "final", **result}
+            return
         if not stream_complete:
             raise ModelUnavailable("模型连接中断，本次回复未完成，请稍后重试。")
         tool_calls = [tool_calls_dict[i] for i in sorted(tool_calls_dict.keys())]

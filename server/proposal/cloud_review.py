@@ -20,6 +20,7 @@ from .agent import OllamaAgent
 from .review_graph import build_review_graph
 from .review_runs import ReviewConflict, ReviewNeedsReview
 from .storage import InsufficientCreditsError
+from .deepseek_fallback import switch_cloud_hold
 from .supabase_http import supabase_urlopen
 from .workbench_metering import WorkbenchMeter
 
@@ -187,6 +188,10 @@ class CloudReviewCheckpointer(BaseCheckpointSaver):
 class ReviewMeterStore:
     def __init__(self, rpc):
         self.rpc = rpc
+
+    def switch_workbench_to_direct(self, user_id, request_id, key_id):
+        return switch_cloud_hold(user_id, request_id, key_id, job_kind="review",
+                                 job_id=self.rpc.job["id"], lease=self.rpc.job["lease"])
 
     def reserve_workbench_usage(self, user_id, request_id, model, amount, api_key_id=None):
         result = self.rpc.call("reserve", request_id=request_id, model=model, api_key_id=api_key_id)

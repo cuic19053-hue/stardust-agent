@@ -15,6 +15,7 @@ from typing import Any
 
 from .storage import DOCUMENT_HEADER_COLUMNS, CreditRateLimitError, InsufficientCreditsError, PendingUsageError, new_id
 from .billing_policy import normalize_trial_wallet
+from .deepseek_fallback import switch_cloud_hold
 from .supabase_http import supabase_urlopen
 
 
@@ -1139,6 +1140,9 @@ class SupabaseStore:
             "workbench_set_card_redemption_status",
             {"p_intent_id": intent_id, "p_status": status, "p_safe_message": safe_message[:240]},
         )
+
+    def switch_workbench_to_direct(self, user_id, request_id, key_id):
+        return switch_cloud_hold(user_id, request_id, key_id)
 
     def reserve_workbench_usage(
         self, user_id: str, request_id: str, model: str, reserve_micro_cny: int,
