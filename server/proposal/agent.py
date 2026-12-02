@@ -172,6 +172,8 @@ def _http_model_error(code: int, platform: bool, rejected: bool) -> ModelUnavail
                    "请稍后重试或联系管理员检查平台通道；无需修改个人 API Key。")
     elif platform and code == 400:
         message = "平台模型通道暂时无法受理请求（HTTP 400），请稍后重试。"
+    elif platform:
+        message = "本次生成未完成，请稍后查看。"
     else:
         message = f"模型服务返回 HTTP {code}。请检查 API 地址、密钥、模型名和账户额度。"
     return ModelRequestRejected(message) if rejected else ModelUnavailable(message)
@@ -305,7 +307,8 @@ class OllamaAgent:
                 with _watch_stream_deadline(response, deadline):
                     raw = response.read(4_000_001)
                     if len(raw) > 4_000_000:
-                        raise ModelUnavailable("备用模型响应过大，费用待核对。")
+                        detail = "生成内容过长，未能完整返回。"
+                        raise ModelUnavailable(detail + ("预留积分待核对。" if request_id else ""))
                     result = json.loads(raw)
         except urllib.error.HTTPError as exc:
             rejected = exc.code in DEFINITE_HTTP_REJECTIONS or exc.code == 402
@@ -315,7 +318,7 @@ class OllamaAgent:
         except deepseek_fallback.DirectRouteUnavailable as exc:
             raise ModelUnavailable(str(exc)) from None
         except (*deepseek_fallback.TRANSPORT_ERRORS, ValueError) as exc:
-            raise ModelUnavailable("备用模型未返回完整结果，请稍后查看。") from exc
+            raise ModelUnavailable("本次生成未完成，请稍后查看。") from exc
         return self._completion_result(result, request_id, body["model"], start_t, direct=True)
 
     def _post_openai_compatible(

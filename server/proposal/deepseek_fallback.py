@@ -73,18 +73,18 @@ def official_request(body, key):
 def open_official(body, key, meter, request_id, deadline):
     request = official_request(body, key)
     if deadline - time.monotonic() < 5:
-        raise DirectRouteUnavailable("本轮时间不足，主线路用量待核对。")
+        raise DirectRouteUnavailable("本次生成超时，请稍后查看任务状态。")
     if meter is not None:
         try:
             switched = meter.store.switch_workbench_to_direct(meter.user_id, request_id, meter.api_key_id)
         except Exception:
-            raise DirectRouteUnavailable("备用线路的积分预留状态待核对。") from None
+            raise DirectRouteUnavailable("本次积分预留状态待核对，请稍后查看积分记录。") from None
         if not switched:
-            raise DirectRouteUnavailable("本次请求的结算线路已变更，请查看原任务。")
+            raise DirectRouteUnavailable("本次生成未完成，请查看原任务和积分记录。")
     obs.emit("model.direct_fallback", stage="official_invoke", status="started", usage_request_id=request_id)
     remaining = min(45, deadline - time.monotonic())
     if remaining <= 0:
         if meter is not None:
             meter.refund(request_id)
-        raise DirectRouteUnavailable("备用线路派送前已超时。")
+        raise DirectRouteUnavailable("本次生成超时，请稍后重试。")
     return urllib.request.build_opener(_NoRedirect()).open(request, timeout=remaining)

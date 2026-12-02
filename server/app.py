@@ -1645,7 +1645,7 @@ def get_project_usage(project_id: str, limit: int = 50) -> dict[str, Any]:
     return {
         "project_id": project_id,
         "stats": stats,
-        "logs": logs,
+        "logs": [{k: v for k, v in row.items() if k != "key_fingerprint"} for row in logs],
     }
 
 
@@ -3458,19 +3458,19 @@ def material_worker_model_proxy(payload: MaterialWorkerProxyInput, request: Requ
                     if not isinstance(refund, dict) or refund.get("status") != "refunded":
                         raise RuntimeError("unconfirmed refund")
                 except Exception:
-                    raise HTTPException(502, "主线路额度退回待核对。") from None
+                    raise HTTPException(502, "本次积分退回状态待核对，请稍后查看积分记录。") from None
                 meter.fail_interaction(request_id, model, "GATEWAY_FALLBACK")
                 if deadline - time.monotonic() < 8:
-                    raise HTTPException(503, "主线路暂不可用，已退回评审预留额度。")
+                    raise HTTPException(503, "本次评审未完成，已退回预留积分。")
                 meter = WorkbenchMeter(MaterialWorkerMeterStore(bridge), context["owner_id"], standby_id, context["project_id"])
                 try:
                     request_id = meter.reserve(model)
                 except Exception:
-                    raise HTTPException(409, "备用评审额度未能确认。") from None
+                    raise HTTPException(409, "评审积分预留状态待核对，请稍后查看积分记录。") from None
                 timeout = min(45, deadline - time.monotonic())
                 if timeout < 1:
                     meter.refund(request_id)
-                    raise HTTPException(503, "备用评审尚未派送，已退回预留额度。")
+                    raise HTTPException(503, "本次评审超时，已退回预留积分。")
                 upstream.add_header("Authorization", f"Bearer {standby_key}")
                 upstream.add_header("User-Agent", f"StardustWorkbench/{request_id}")
                 raw, status = read_response(opener(upstream, timeout=timeout), deadline)
