@@ -308,6 +308,7 @@ def test_platform_image_proxy_does_not_reserve_when_billing_is_not_ready(api, mo
 
 
 def test_byok_model_proxy_decrypts_only_inside_vercel(api, monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_REVIEW_FALLBACK_KEY", "test-official")
     client, _, _ = api
     context = {
         "id": JOB_ID,
@@ -470,8 +471,11 @@ def test_review_requires_exact_gateway_error_record(monkeypatch, change):
     assert app.review_standby.confirmed_routing_rejection("test", 17, row["model"]) is (not change)
 
 
-@pytest.mark.parametrize("gateway_status", [429, 503])
-def test_real_worker_review_uses_official_receipt(api, monkeypatch, gateway_status):
+@pytest.mark.parametrize(("gateway_status", "kind", "critic"), [
+    (429, "section", True), (503, "section", True), (502, "section", False),
+    ("read_timeout", "outline", False), (504, "plan", False),
+])
+def test_worker_fallback_settles_official_receipt(api, monkeypatch, gateway_status, kind, critic):
     from datetime import datetime, timezone
     from proposal.openai_adapter import build_request
     from proposal.workflow import AgenticWorkflowEngine, CriticResponse, ProjectBlackboard
@@ -479,7 +483,7 @@ def test_real_worker_review_uses_official_receipt(api, monkeypatch, gateway_stat
     client, _, _ = api
     calls = setup_proxy(monkeypatch, {
         "id": JOB_ID, "project_id": PROJECT_ID, "owner_id": OWNER_ID,
-        "kind": "section", "payload": {"paid": True, "platform": True},
+        "kind": kind, "payload": {"paid": True, "platform": True},
     })
     monkeypatch.setattr(app, "_platform_bundle_ready", lambda **kw: True)
     monkeypatch.setenv("WOPALLY_MODEL_BASE_URL", "https://api.wopally.cn/v1")
@@ -491,12 +495,18 @@ def test_real_worker_review_uses_official_receipt(api, monkeypatch, gateway_stat
 
     def gateway(req, **kwargs):
         assert req.get_header("Authorization") == "Bearer relay-test"
+        if gateway_status == "read_timeout":
+            class Stalled(io.BytesIO):
+                def read(self, *args):
+                    raise TimeoutError()
+            return Stalled()
         error = b'{"error":{"message":"Service temporarily unavailable","type":"api_error"}}'
         raise urllib.error.HTTPError(req.full_url, gateway_status, "busy", {}, io.BytesIO(error))
 
-    def refund(self, request_id, reason):
-        self.bridge.worker_rpc("refund", request_id=request_id)
-        return {"status": "refunded"}
+    def switch(self, owner, request_id, key_id):
+        assert owner == OWNER_ID and key_id == 17
+        self.bridge.worker_rpc("switch", request_id=request_id)
+        return True
 
     def settle(self, request_id, amount, provider_id):
         self.bridge.worker_rpc("settle", request_id=request_id, amount=amount, provider_id=provider_id)
@@ -506,7 +516,12 @@ def test_real_worker_review_uses_official_receipt(api, monkeypatch, gateway_stat
         assert req.full_url == "https://api.deepseek.com/chat/completions"
         assert req.get_header("Authorization") == "Bearer official-test"
         body = json.loads(req.data)
-        assert body["model"] == "deepseek-flash" and body["response_format"] == {"type": "json_object"}
+        assert body["model"] == "deepseek-flash"
+        if critic:
+            assert body["response_format"] == {"type": "json_object"}
+            assert "JSON Schema" in body["messages"][0]["content"]
+        else:
+            assert "response_format" not in body and body["messages"][0]["content"] == "起草测试材料"
         assert 0 < timeout <= 45
         return io.BytesIO(json.dumps({
             "id": "test-receipt", "model": "deepseek-flash",
@@ -517,21 +532,21 @@ def test_real_worker_review_uses_official_receipt(api, monkeypatch, gateway_stat
         }).encode())
 
     monkeypatch.setattr(app, "wopally_urlopen", gateway)
-    monkeypatch.setattr(app.MaterialWorkerMeterStore, "refund_workbench_usage", refund)
+    monkeypatch.setattr(app.MaterialWorkerMeterStore, "switch_workbench_to_direct", switch)
     monkeypatch.setattr(app.MaterialWorkerMeterStore, "settle_workbench_usage", settle)
     monkeypatch.setattr(urllib.request, "build_opener", lambda *_: SimpleNamespace(open=official))
     messages = AgenticWorkflowEngine(lambda *_: "")._build_critic_prompt(
         "研究方法", "核实计划和证据", "计划匿名计数。", {}, ProjectBlackboard(project_name="测试"))
     body = build_request({"messages": messages, "format": CriticResponse.model_json_schema()},
                          default_model="deepseek-v4-flash", stream=False, platform_transport=True, metered=False)
+    if not critic:
+        body = {"messages": [{"role": "user", "content": "起草测试材料"}]}
     result = client.post("/api/material/internal/model", headers=auth_headers(),
                          json={"job_id": JOB_ID, "lease": LEASE, "request_body": body})
     assert result.status_code == 200
     assert "x-material-usage-request-id" not in result.headers
-    money = [(action, data) for action, data in calls if action in {"reserve", "refund", "settle"}]
-    assert [action for action, _ in money] == ["reserve", "refund", "reserve", "settle"]
-    assert money[0][1]["request_id"] == money[1][1]["request_id"]
-    assert money[2][1]["request_id"] != money[0][1]["request_id"]
-    assert money[2][1]["api_key_id"] is None
-    assert money[3][1] == {"request_id": money[2][1]["request_id"], "amount": 968,
-                           "provider_id": "deepseek_test-receipt"}
+    money = [(action, data) for action, data in calls if action in {"reserve", "switch", "refund", "settle"}]
+    assert [action for action, _ in money] == ["reserve", "switch", "settle"]
+    assert len({row["request_id"] for _, row in money}) == 1
+    assert money[-1][1] == {"request_id": money[0][1]["request_id"], "amount": 968,
+                            "provider_id": "deepseek_test-receipt"}

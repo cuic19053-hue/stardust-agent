@@ -4,8 +4,6 @@ from __future__ import annotations
 import json
 import os
 import time
-import urllib.error
-import urllib.request
 from urllib.parse import urlencode
 
 from .workflow import CRITIC_SYSTEM_PROMPT, CriticResponse
@@ -76,40 +74,3 @@ def confirmed_routing_rejection(request_id: str, primary_id: int, model: str) ->
         )
     except (WopallyUnavailable, OSError, ValueError, TypeError):
         return False
-
-
-def direct_rejection(error: urllib.error.HTTPError) -> bool:
-    """Accept a 429 or the gateway's specific overloaded/no-route envelope."""
-    if error.code == 429:
-        return True
-    if error.code != 503:
-        return False
-    try:
-        return json.loads(error.read(4097)) == {
-            "error": {"message": "Service temporarily unavailable", "type": "api_error"}
-        }
-    except (OSError, ValueError):
-        return False
-
-
-def open_direct_review(body: dict, key: str, timeout: float):
-
-    class NoRedirect(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self, req, fp, code, msg, headers, newurl):
-            return None
-
-    # DeepSeek officially supports JSON Output. The critic prompt defines the
-    # rubric; the normal worker independently validates it and recomputes scores.
-    payload = {
-        "model": "deepseek-flash", "messages": body["messages"],
-        "response_format": {"type": "json_object"}, "stream": False,
-        "thinking": {"type": "disabled"}, "temperature": 0,
-        "max_tokens": body["max_tokens"],
-    }
-    req = urllib.request.Request(
-        "https://api.deepseek.com/chat/completions",
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
-        method="POST",
-    )
-    return urllib.request.build_opener(NoRedirect()).open(req, timeout=timeout)

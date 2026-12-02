@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -305,6 +306,9 @@ class Store:
                     ON section_versions(project_id, section_id, created_at DESC);
                 """
             )
+            usage_columns = {row[1] for row in db.execute("PRAGMA table_info(workbench_usage_events)")}
+            if "direct_fallback" not in usage_columns:
+                db.execute("ALTER TABLE workbench_usage_events ADD COLUMN direct_fallback INTEGER NOT NULL DEFAULT 0")
             chunk_columns = {row[1] for row in db.execute("PRAGMA table_info(chunks)")}
             if "embedding_model" not in chunk_columns:
                 db.execute("ALTER TABLE chunks ADD COLUMN embedding_model TEXT NOT NULL DEFAULT ''")
@@ -1569,6 +1573,15 @@ class Store:
             )
             return {"status": "reserved", "duplicate": False, "balance_micro_cny": balance}
 
+    def switch_workbench_to_direct(self, user_id, request_id, key_id):
+        with self.connect() as db:
+            return db.execute(
+                """UPDATE workbench_usage_events SET api_key_id=NULL,direct_fallback=1
+                   WHERE user_id=? AND request_id=? AND api_key_id=? AND api_key_id>0
+                   AND model='deepseek-v4-flash' AND status='reserved' AND direct_fallback=0""",
+                (user_id, request_id, key_id),
+            ).rowcount == 1
+
     def settle_workbench_usage(
         self, request_id: str, actual_micro_cny: int, provider_request_id: str = ""
     ) -> dict[str, Any]:
@@ -1590,6 +1603,8 @@ class Store:
                 return {"status": "settled", "duplicate": True, "balance_micro_cny": balance}
             if event["status"] != "reserved":
                 raise ValueError("模型用量状态需人工核对。")
+            if event["direct_fallback"] and not re.fullmatch(r"deepseek_[A-Za-z0-9_-]{1,100}", provider_request_id or ""):
+                raise ValueError("此请求仅接受 DeepSeek 官方用量回执。")
             if actual_micro_cny > event["reserved_micro_cny"]:
                 db.execute(
                     """

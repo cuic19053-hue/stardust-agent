@@ -12,6 +12,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from .deepseek_fallback import switch_cloud_hold
 from .supabase_http import supabase_urlopen
 
 
@@ -121,6 +122,10 @@ class MaterialWorkerMeterStore:
 
     def __init__(self, bridge: MaterialWorkerBridge):
         self.bridge = bridge
+
+    def switch_workbench_to_direct(self, user_id, request_id, key_id):
+        return switch_cloud_hold(user_id, request_id, key_id, job_kind="material",
+                                 job_id=self.bridge.job_id, lease=self.bridge.lease)
 
     def reserve_workbench_usage(self, user_id, request_id, model, amount, api_key_id=None):
         return self.bridge.worker_rpc(

@@ -568,3 +568,34 @@ from agent_journal_postgres_cases import (  # noqa: E402,F401
     test_agent_unknown_call_and_changed_inputs_cannot_be_reexecuted,
     test_cloud_follow_up_uses_new_snapshot_and_preserves_original_report,
 )
+
+
+def test_switch_paid_material_to_official_once(hardened_sql):
+    db = hardened_sql
+    migrations = ROOT / "supabase/migrations"
+    db("create role service_role;")
+    db((migrations / "20261011173308_workbench_credit_ledger.sql").read_text())
+    db((migrations / "20261012120000_workbench_backend_capability.sql").read_text())
+    db((migrations / "20261122065513_restrict_worker_to_trusted_material_jobs.sql").read_text())
+    db(next(migrations.glob("*_workbench_direct_fallback.sql")).read_text())
+    secret = "x" * 64
+    db(f"update public.workbench_backend_capability set secret_hash=sha256(convert_to('{secret}','UTF8'));")
+    db(f"select public.workbench_grant_payment_credits('{UID}','direct-test-wallet',1000000);")
+    hardened_submit(db, kind="outline", target="outline")
+    job = worker(db, "claim")
+    request = "o2x1_" + "1" * 32
+    assert worker(db, "reserve", job, request_id=request, api_key_id=17, model="deepseek-v4-flash")["status"] == "reserved"
+
+    def switch(lease, capability=secret, ok=True):
+        return db(f"set role anon; select public.workbench_switch_to_direct('{capability}','{UID}',"
+                  f"'{request}',17,'material','{job['id']}','{lease}');", ok=ok)
+
+    switch(job["lease"], "bad", ok=False)
+    assert switch("stale") == "f"
+    assert switch(job["lease"]) == "t"
+    assert switch(job["lease"]) == "f"
+    db(f"select public.workbench_settle_usage('{request}',100,'late_gateway_receipt');", ok=False)
+    for _ in range(2):
+        assert worker(db, "settle", job, request_id=request, amount=983, provider_id="deepseek_test")["status"] == "settled"
+    assert db(f"select balance_micro_cny from public.workbench_credit_wallets where user_id='{UID}'") == "999017"
+    assert db("select count(*) from public.workbench_usage_events") == "1"
