@@ -23,6 +23,7 @@
 | `SUPABASE_PUBLISHABLE_KEY` | 客户端访问公共密钥 | 必须以 `sb_...` 开头 |
 | `WOPALLY_MODEL_BASE_URL` | 模型网关服务地址 | 生产转发端点 |
 | `WOPALLY_WORKBENCH_API_KEY` | 模型网关调用凭据 | 必须保密，不可泄露至客户端 |
+| `WOPALLY_REVIEW_STANDBY_KEY`、`WOPALLY_REVIEW_STANDBY_KEY_ID` | 工作台专用账户的章节评审备用密钥与对应编号 | 备用组沿用公开模型名称与计价方式。移除备用密钥并重新部署可关闭切换，保留编号供在途账务核对。 |
 | `WORKBENCH_BACKEND_SECRET` | 积分账本后端操作签名 | 用于防篡改 |
 
 ---

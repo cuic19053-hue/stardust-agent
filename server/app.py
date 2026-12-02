@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -44,6 +45,7 @@ if str(ROOT) not in sys.path:
 if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
+from proposal import review_standby
 from proposal.agent import DEFINITE_HTTP_REJECTIONS, ModelUnavailable, OllamaAgent
 from proposal.documents import ALLOWED_EXTENSIONS, MAX_UPLOAD_BYTES, Extraction, extract_file
 from proposal.export_api import register_export_api
@@ -3337,6 +3339,8 @@ def _worker_openai_endpoint(base_url: str) -> str:
 @app.post("/api/material/internal/model")
 def material_worker_model_proxy(payload: MaterialWorkerProxyInput, request: Request):
     """Relay one active, user-confirmed model call without exporting Vercel secrets."""
+    # The existing worker waits at most 55 seconds for this relay.
+    deadline = time.monotonic() + 50
     bridge, context = _material_worker_bridge(request, payload.job_id, payload.lease)
     if context.get("kind") not in {"section", "outline", "plan"}:
         raise HTTPException(403, "任务类型不能调用文本模型")
@@ -3420,19 +3424,49 @@ def material_worker_model_proxy(payload: MaterialWorkerProxyInput, request: Requ
             raise HTTPException(409, "无法预留本次工作台模型额度，请检查余额或稍后重试") from None
     observability.emit("model.worker_relay", stage="invoke", status="started", usage_request_id=request_id)
     try:
-        with opener(upstream, timeout=45) as response:
+        try:
+            response = opener(upstream, timeout=45)
+        except urllib.error.HTTPError as primary_error:
+            standby_id = review_standby.configured_key_id()
+            standby_key = os.environ.get("WOPALLY_REVIEW_STANDBY_KEY")
+            if not (meter and standby_id and standby_key and primary_error.code == 503
+                    and review_standby.is_section_review(context, body)
+                    and review_standby.confirmed_routing_rejection(request_id, api_key_id, model)):
+                raise
+            primary_error.close()
+            try:
+                refund = meter.refund(request_id)
+                if not isinstance(refund, dict) or refund.get("status") != "refunded":
+                    raise RuntimeError("unconfirmed refund")
+            except Exception:
+                raise HTTPException(502, "主线路未执行评审，额度退回待核对。") from None
+            meter.fail_interaction(request_id, model, "NO_UPSTREAM_ROUTE")
+            if deadline - time.monotonic() < 8:
+                raise HTTPException(503, "主线路暂不可用，已退回评审预留额度。")
+            # Reserve again against the actual provider key. This RPC rechecks the job lease
+            # and budget, and makes the standby receipt recoverable after any interruption.
+            meter = WorkbenchMeter(MaterialWorkerMeterStore(bridge), context["owner_id"],
+                                   standby_id, context["project_id"])
+            try:
+                request_id = meter.reserve(model)
+            except Exception:
+                raise HTTPException(409, "备用评审额度未能确认。") from None
+            upstream.add_header("Authorization", f"Bearer {standby_key}")
+            upstream.add_header("User-Agent", f"StardustWorkbench/{request_id}")
+            observability.emit("model.worker_relay", stage="standby_invoke", status="started",
+                               usage_request_id=request_id)
+            response = opener(upstream, timeout=max(1, min(45, deadline - time.monotonic())))
+        with response:
             raw = response.read(4_000_001)
             status = getattr(response, "status", 200)
         if len(raw) > 4_000_000:
             # A successful provider response may have been billable. Keep the
             # reservation for reconciliation instead of blindly refunding it.
+            observability.emit("model.worker_relay", stage="invoke", status="pending", level="warning",
+                               usage_request_id=request_id, code="MODEL_RESULT_UNCONFIRMED")
+            if meter and request_id:
+                meter.fail_interaction(request_id, model, "UPSTREAM_UNCONFIRMED", status="unknown")
             raise HTTPException(502, "模型响应过大，费用状态需核对")
-    except HTTPException:
-        observability.emit("model.worker_relay", stage="invoke", status="pending", level="warning",
-                           usage_request_id=request_id, code="MODEL_RESULT_UNCONFIRMED")
-        if meter and request_id:
-            meter.fail_interaction(request_id, model, "UPSTREAM_UNCONFIRMED", status="unknown")
-        raise
     except urllib.error.HTTPError as exc:
         observability.emit("model.worker_relay", stage="invoke", status="failed", level="error",
                            usage_request_id=request_id, http_status=exc.code, code="UPSTREAM_FAILED")
@@ -3514,7 +3548,10 @@ def material_worker_settle_proxy(payload: MaterialWorkerSettleInput, request: Re
             int(os.environ["WOPALLY_WORKBENCH_API_KEY_ID"]),
             context["project_id"],
         )
-        result = meter.settle(payload.request_id, payload.model)
+        if context.get("kind") == "section" and (standby_id := review_standby.configured_key_id()):
+            result = meter.settle(payload.request_id, payload.model, alternate_key_id=standby_id)
+        else:
+            result = meter.settle(payload.request_id, payload.model)
     except Exception:
         # Keep the existing reserved amount; provider usage can be reconciled
         # later without issuing a second inference request.

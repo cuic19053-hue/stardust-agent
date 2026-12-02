@@ -403,3 +403,68 @@ def test_platform_image_proxy_uploads_using_job_scoped_signed_url(api, monkeypat
     assert upload_calls and upload_calls[0][2] == "PUT"
     assert image_path in urllib.parse.unquote(urllib.parse.urlsplit(upload_calls[0][0]).path)
     assert calls[0][0] == "reserve"
+
+
+@pytest.mark.parametrize(("fault", "expected_keys", "status"), [
+    ("success", [17], 200), ("confirmed", [17, 23], 200), ("unconfirmed", [17], 502),
+    ("standby_timeout", [17, 23], 502), ("refund_pending", [17], 502),
+    ("backup_rejected", [17, 23], 502), ("draft", [17], 502),
+])
+def test_review_routes_once_after_confirmed_refund(api, monkeypatch, fault, expected_keys, status):
+    from proposal.workflow import CRITIC_SYSTEM_PROMPT, CriticResponse
+    client, _, _ = api
+    calls = setup_proxy(monkeypatch, {"id": JOB_ID, "project_id": PROJECT_ID, "owner_id": OWNER_ID,
+                                     "kind": "section", "payload": {"paid": True, "platform": True}})
+    monkeypatch.setattr(app, "_platform_bundle_ready", lambda **kw: True)
+    for k, v in {"WOPALLY_MODEL_BASE_URL": "https://api.wopally.cn/v1",
+                 "WOPALLY_WORKBENCH_API_KEY": "primary", "WOPALLY_WORKBENCH_API_KEY_ID": "17",
+                 "WOPALLY_REVIEW_STANDBY_KEY": "backup", "WOPALLY_REVIEW_STANDBY_KEY_ID": "23"}.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(app.review_standby, "confirmed_routing_rejection", lambda *_: fault != "unconfirmed")
+    def refund(self, request_id, reason):
+        self.bridge.worker_rpc("refund", request_id=request_id)
+        return {"status": "pending" if fault == "refund_pending" else "refunded"}
+    monkeypatch.setattr(app.MaterialWorkerMeterStore, "refund_workbench_usage", refund)
+    sent = []
+    def send(req, **kw):
+        auth = req.get_header("Authorization")
+        sent.append(auth)
+        if (auth == "Bearer primary" and fault != "success") or fault == "backup_rejected":
+            raise urllib.error.HTTPError(req.full_url, 503, "unavailable", {}, io.BytesIO())
+        if fault == "standby_timeout":
+            raise TimeoutError()
+        return io.BytesIO(b'{"choices":[{"message":{"content":"review"}}]}')
+    monkeypatch.setattr(app, "wopally_urlopen", send)
+    body = {"messages": [{"role": "system", "content": CRITIC_SYSTEM_PROMPT}, {"role": "user", "content": "test"}],
+            "response_format": {"type": "json_schema", "json_schema": {
+                "strict": True, "name": "structured_response", "schema": CriticResponse.model_json_schema()}}}
+    if fault == "draft":
+        body.pop("response_format")
+    result = client.post("/api/material/internal/model", headers=auth_headers(), json={
+        "job_id": JOB_ID, "lease": LEASE, "request_body": body})
+    assert result.status_code == status
+    reserves = [d for action, d in calls if action == "reserve"]
+    assert [r["api_key_id"] for r in reserves] == expected_keys
+    assert sent == ["Bearer primary", "Bearer backup"][:len(expected_keys)]
+    if len(reserves) == 2:
+        assert reserves[0]["request_id"] != reserves[1]["request_id"]
+        assert [d["request_id"] for a, d in calls if a == "refund"] == [reserves[0]["request_id"]]
+    if status == 200:
+        assert result.headers["x-material-usage-request-id"] == reserves[-1]["request_id"]
+
+
+@pytest.mark.parametrize("change", [{}, {"upstream_status_code": 503}, {"category": "upstream"},
+    {"user_agent": "other"}, {"model": "another-model"}, {"error_body": "{}"}, {"id": 999}])
+def test_review_requires_exact_gateway_error_record(monkeypatch, change):
+    marker = "StardustWorkbench/test"
+    row = dict(user_agent=marker, id=1, model="deepseek-v4-flash", stream=False, category="service_unavailable",
+               inbound_endpoint="/v1/chat/completions", status_code=503,
+               error_body=json.dumps({"error": {"type": "api_error", "message": "Service temporarily unavailable"}}))
+    def read(self, path):
+        if "?" in path:
+            assert "api_key_id=17" in path
+            return {"items": [row]}
+        assert path.endswith("/1")
+        return {**row, **change}
+    monkeypatch.setattr(app.review_standby.WopallyClient, "_request", read)
+    assert app.review_standby.confirmed_routing_rejection("test", 17, row["model"]) is (not change)

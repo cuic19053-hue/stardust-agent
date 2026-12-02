@@ -1,0 +1,65 @@
+"""Confirm a gateway routing rejection before sending a chapter review once to standby."""
+from __future__ import annotations
+
+import json
+import os
+import time
+from urllib.parse import urlencode
+
+from .workflow import CRITIC_SYSTEM_PROMPT, CriticResponse
+from .wopally_client import WopallyClient, WopallyUnavailable
+
+
+def configured_key_id() -> int | None:
+    raw = os.environ.get("WOPALLY_REVIEW_STANDBY_KEY_ID", "")
+    if raw.isascii() and raw.isdecimal() and 0 < len(raw) < 19:
+        key_id = int(raw)
+        if key_id > 0 and raw != os.environ.get("WOPALLY_WORKBENCH_API_KEY_ID"):
+            return key_id
+    return None
+
+
+def is_section_review(context: dict, body: dict) -> bool:
+    messages = body.get("messages")
+    return (
+        context.get("kind") == "section" and isinstance(messages, list) and len(messages) == 2
+        and messages[0] == {"role": "system", "content": CRITIC_SYSTEM_PROMPT}
+        and isinstance(messages[1], dict) and messages[1].get("role") == "user"
+        and body.get("response_format") == {"type": "json_schema", "json_schema": {
+            "name": "structured_response", "strict": True, "schema": CriticResponse.model_json_schema(),
+        }}
+    )
+
+
+def confirmed_routing_rejection(request_id: str, primary_id: int, model: str) -> bool:
+    """The same operator-owned request must have a gateway routing error and no upstream status."""
+    client = WopallyClient(timeout=2)
+    query = urlencode({"api_key_id": primary_id, "model": model, "status_code": 503,
+                       "category": "service_unavailable", "page": 1, "page_size": 20})
+    marker = f"StardustWorkbench/{request_id}"
+    try:
+        # The gateway writes its terminal log asynchronously after the HTTP response.
+        for attempt in range(2):
+            page = client._request(f"/api/v1/usage/errors?{query}")
+            if not isinstance(page, dict) or not isinstance(page.get("items"), list):
+                return False
+            rows = [r for r in page["items"] if isinstance(r, dict) and r.get("user_agent") == marker]
+            if rows or attempt:
+                break
+            time.sleep(0.35)
+        if len(rows) != 1 or type(rows[0].get("id")) is not int:
+            return False
+        row = client._request(f"/api/v1/usage/errors/{rows[0]['id']}")
+        if not isinstance(row, dict):
+            return False
+        return (
+            row.get("id") == rows[0]["id"] and row.get("user_agent") == marker
+            and row.get("category") == "service_unavailable" and row.get("status_code") == 503
+            and row.get("inbound_endpoint") == "/v1/chat/completions"
+            and row.get("model") == model and row.get("stream") is False
+            and row.get("upstream_status_code") is None
+            and json.loads(row.get("error_body", "")) == {
+                "error": {"message": "Service temporarily unavailable", "type": "api_error"}}
+        )
+    except (WopallyUnavailable, OSError, ValueError, TypeError):
+        return False

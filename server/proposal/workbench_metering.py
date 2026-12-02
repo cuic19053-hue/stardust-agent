@@ -100,12 +100,14 @@ class WorkbenchMeter:
             except Exception:
                 logger.warning("Model interaction status could not be saved; request_id=%s", request_id)
 
-    def settle(self, request_id: str, model: str) -> dict[str, Any] | None:
+    def settle(self, request_id: str, model: str, *, alternate_key_id: int | None = None) -> dict[str, Any] | None:
         found = None
         attempts = 1 if self.background_reconciliation else 3
         for attempt in range(attempts):
             try:
                 found = self.usage.find(request_id, self.api_key_id, model)
+                if found is None and alternate_key_id is not None:
+                    found = self.usage.find(request_id, alternate_key_id, model)
             except UsageUnavailable:
                 logger.warning("Provider usage delayed or unavailable; request_id=%s", request_id)
                 obs.emit("billing.reconciliation_pending", stage="provider_usage", status="pending",
@@ -140,6 +142,7 @@ class WorkbenchMeter:
                  usage_request_id=request_id, metadata={"billable": True})
         return result
 
-    def refund(self, request_id: str) -> None:
-        self.store.refund_workbench_usage(request_id, "provider_failed")
+    def refund(self, request_id: str) -> dict[str, Any]:
+        result = self.store.refund_workbench_usage(request_id, "provider_failed")
         obs.emit("billing.refunded", stage="ledger_confirmed", usage_request_id=request_id)
+        return result
