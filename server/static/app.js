@@ -3815,7 +3815,7 @@
   }
 
   function pendingJavaChapter(projectId, sectionId) {
-    return state.javaChapters && pendingChapter(chapterPath(projectId, sectionId));
+    return state.javaChapters && chapterTask(chapterPath(projectId, sectionId));
   }
 
   function archivedChapterSections() {
@@ -3841,15 +3841,29 @@
     syncBatchGenerateLabel();
   }
 
-  function discoverActiveChapters() {
+  function archivedJobsForView() {
+    if (chapterDiscovery && chapterDiscovery.project === state.project && chapterDiscovery.outline === state.project.outline)
+      return chapterDiscovery.archivedJobs;
+    return null;
+  }
+
+  function chapterTask(chapter) {
+    const archived = archivedJobsForView();
+    return archived?.has(chapter) ? archived.get(chapter) : pendingChapter(chapter);
+  }
+
+  function discoverActiveChapters(refresh = false) {
     const project = state.project;
     if (!usesJavaChapters() || !chatProjectIsActive(project.id)) return Promise.resolve(null);
     const outline = project.outline;
-    if (chapterDiscovery?.project === project && chapterDiscovery.outline === outline && chapterDiscovery.status === "loading")
-      return chapterDiscovery.promise;
+    const previous = archivedJobsForView();
+    if (previous && !refresh && chapterDiscovery.status === "loading") return chapterDiscovery.promise;
 
     const view = currentProjectView();
-    const lookup = { project, outline, status: "loading", changed: new Set() };
+    // Archived controls operate on current holds. Keep the editor's original receipt available on restore.
+    const archivedJobs = previous || new Map(archivedChapterSections().map(s => [chapterPath(project.id, s.id), null]));
+    const before = new Map(archivedJobs);
+    const lookup = { project, outline, archivedJobs, status: "loading", changed: new Set() };
     chapterDiscovery = lookup;
     const current = () => chapterDiscovery === lookup && state.project === project && project.outline === outline && view.active();
     lookup.promise = (async () => {
@@ -3860,8 +3874,14 @@
         if (!Array.isArray(jobs) || !jobs.every(job => /^j[0-9a-f]{32}$/.test(job?.id)
             && typeof job.section_id === "string" && ["pending", "running", "needs_review"].includes(job.status)))
           throw new Error("章节任务列表不完整");
-        for (const job of jobs) {
-          const chapter = chapterPath(project.id, job.section_id);
+        const listed = new Map(jobs.map(job => [chapterPath(project.id, job.section_id), job]));
+        for (const [chapter, prior] of before) {
+          const job = listed.get(chapter);
+          // A read of the prior job can refine its status, but cannot supersede a different active ID.
+          if (job && prior?.job === job.id && (archivedJobs.get(chapter) !== prior || prior.status === job.status)) continue;
+          archivedJobs.set(chapter, job ? { job: job.id, status: job.status, needsReview: job.status === "needs_review" } : null);
+        }
+        for (const [chapter, job] of listed) {
           const saved = pendingChapter(chapter);
           // A newer local observation wins, including a job consumed while this GET was in flight.
           if (lookup.changed.has(chapter) || (saved?.job && saved.job !== job.id)
@@ -3869,7 +3889,7 @@
           rememberChapter(chapter, { ...saved, key: saved?.key || job.id, job: job.id, status: job.status, needsReview: job.status === "needs_review" });
         }
         lookup.status = "ready";
-        return new Set([...lookup.changed, ...jobs.map(job => chapterPath(project.id, job.section_id))]);
+        return new Set([...lookup.changed, ...listed.keys()]);
       } catch {
         if (current()) {
           lookup.status = "failed";
@@ -3952,22 +3972,40 @@
     return observeMaterialRequest(chapter + "/jobs/" + job, { cache: "no-store" }, 15000, SECTION_STATUS_NOTICE);
   }
 
+  function recordChapterStatus(chapter, jobId, next) {
+    const archived = archivedJobsForView();
+    if (archived?.get(chapter)?.job === jobId) archived.set(chapter, next);
+    const original = pendingChapter(chapter);
+    if (original?.job === jobId) {
+      rememberChapter(chapter, next && { ...original, status: next.status, needsReview: next.needsReview });
+    } else {
+      chapterControls.get(chapter)?.();
+      syncBatchGenerateLabel();
+    }
+  }
+
   async function inspectArchivedChapter(chapter, attempt, current) {
-    const ownsJob = () => current() && attempt?.job && pendingChapter(chapter)?.job === attempt.job;
-    if (!ownsJob()) return;
+    const archived = archivedJobsForView();
+    if (!current() || !attempt?.job || archived?.get(chapter) !== attempt) return;
+    // A later read, a release conflict or a replacement job supersedes this response.
+    const reading = { ...attempt };
+    archived.set(chapter, reading);
+    const ownsRead = () => current() && archivedJobsForView()?.get(chapter) === reading;
     try {
       const job = await readChapterJob(chapter, attempt.job);
-      if (!ownsJob()) return;
+      if (!ownsRead()) return;
       if (job.id !== attempt.job) throw new Error(SECTION_STATUS_NOTICE);
       if (["pending", "running", "needs_review"].includes(job.status)) {
-        rememberChapter(chapter, { ...attempt, status: job.status, needsReview: job.status === "needs_review" });
+        recordChapterStatus(chapter, job.id, { ...attempt, status: job.status, needsReview: job.status === "needs_review" });
       } else if (["completed", "failed", "cancelled"].includes(job.status)) {
-        rememberChapter(chapter, null);
+        recordChapterStatus(chapter, job.id, null);
         return job.status === "completed" ? "任务已完成，可从申报大纲的「已移出的章节」恢复该章，查看历史版本。"
           : job.status === "cancelled" ? "任务已关闭，预留已释放。" : "任务已失败，预留已释放。";
       } else {
         throw new Error(SECTION_STATUS_NOTICE);
       }
+    } catch (error) {
+      if (ownsRead()) throw error;
     } finally {
       if (current()) void refreshChapterQuota();
     }
@@ -3975,27 +4013,39 @@
 
   function bindChapterRelease(release, chapter, getTitle, current, closed, changed) {
     release.addEventListener("click", async () => {
-      const attempt = pendingChapter(chapter);
+      const archived = archivedJobsForView()?.has(chapter);
+      const attempt = chapterTask(chapter);
       if (!current() || release.disabled || !attempt?.needsReview || !attempt.job) return;
       if (!confirm(`关闭《${getTitle()}》的这一次任务并释放预留的 1 次额度吗？任务可能仍在执行。关闭后，即使已经生成结果，后续送达的回执也不会被采纳。\n任务编号：${attempt.job}`)) return;
       release.disabled = true;
-      const ownsJob = () => current() && pendingChapter(chapter)?.job === attempt.job;
+      const epoch = chatRecoveryEpoch;
+      const owner = chatRecoveryOwner();
+      const ownsJob = () => current() && chapterTask(chapter)?.job === attempt.job;
+      const mayRecord = visible => (visible || archived) && epoch === chatRecoveryEpoch && owner === chatRecoveryOwner();
+      const recheckArchive = () => {
+        if (archived && archivedJobsForView()?.has(chapter)) void discoverActiveChapters(true);
+      };
       try {
         const receipt = await observeMaterialRequest(chapter + "/jobs/" + attempt.job + "/cancel?release_uncertain=true",
           { method: "POST" }, 15000, SECTION_STATUS_NOTICE);
         if (!receipt?.cancelled || receipt.job?.id !== attempt.job || receipt.job.status !== "cancelled")
           throw new Error("未收到该任务的关闭回执");
-        if (!ownsJob()) return;
-        rememberChapter(chapter, null);
+        const visible = ownsJob();
+        if (!mayRecord(visible)) return;
+        recordChapterStatus(chapter, attempt.job, null);
+        recheckArchive();
+        if (!visible) return;
         closed?.();
         toast("已关闭本次任务并释放预留。");
       } catch (error) {
-        if (!ownsJob()) return;
+        const visible = ownsJob();
+        if (!mayRecord(visible)) return;
         if (error.status === 409) {
-          rememberChapter(chapter, { ...attempt, needsReview: false, status: undefined });
-          changed?.();
+          recordChapterStatus(chapter, attempt.job, { ...attempt, needsReview: false, status: undefined });
+          recheckArchive();
+          if (visible) changed?.();
         }
-        toast(`请查看上次生成任务，核对最新状态。${error.message}`, true);
+        if (visible) toast(`请查看上次生成任务，核对最新状态。${error.message}`, true);
       } finally {
         release.disabled = false;
         void refreshChapterQuota();
@@ -4347,7 +4397,7 @@
 
     const current = () => view.active() && chapterControls.get(chapter) === sync;
     function sync() {
-      const attempt = pendingChapter(chapter);
+      const attempt = archivedJobsForView()?.get(chapter);
       if (!attempt?.job) {
         row.remove();
         return;
@@ -4355,7 +4405,7 @@
       if (!row.parentNode) root.append(row);
       const label = attempt.needsReview ? "结果待核对" : attempt.status === "running" ? "模型生成中"
         : attempt.status === "pending" ? "已排队" : "状态待查询";
-      status.textContent = label + "，次数已预留";
+      status.textContent = attempt.status ? label + "，次数已预留" : label;
       lookup.title = `查询原任务 ${attempt.job}`;
       release.classList.toggle("hidden", !attempt.needsReview);
     }
@@ -4363,7 +4413,7 @@
       if (!current() || lookup.disabled || release.disabled) return;
       lookup.disabled = true;
       try {
-        const notice = await inspectArchivedChapter(chapter, pendingChapter(chapter), current);
+        const notice = await inspectArchivedChapter(chapter, archivedJobsForView()?.get(chapter), current);
         if (current() && notice) toast(notice);
       } catch (error) {
         if (current()) toast(error.message || SECTION_STATUS_NOTICE, true);
