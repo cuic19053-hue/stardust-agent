@@ -1563,6 +1563,91 @@ test("section polling that remains active ends with a visible status and never r
   assert.match(h.element("#toast").textContent, /仍在后台处理/);
 });
 
+function workerChapter(statusReads) {
+  const h = harness();
+  exportingProject(h);
+  h.ui.state.project.material = { enabled: true };
+  const { project } = h.ui.state;
+  const job = { id: "b".repeat(32), project_id: project.id, kind: "section", target: "purpose", status: "pending" };
+  const jobs = `/api/projects/${project.id}/material/jobs`;
+  const statusUrl = jobs + "/" + job.id;
+  const calls = [];
+  const api = async (url, { method }) => {
+    calls.push([method, url]);
+    if (method === "POST" && url === jobs) return job;
+    if (method === "POST" && url === statusUrl + "/apply") return { content: "原任务的正文", material_revision: 3 };
+    assert.equal(method, "GET");
+    assert.equal(url, statusUrl);
+    assert.ok(statusReads.length, "unexpected extra status read");
+    const read = statusReads.shift();
+    if (read instanceof Error) throw read;
+    return { ...job, ...read };
+  };
+  h.context.confirm = () => true;
+  h.context.setTimeout = (callback, delay) => { if (delay < 15000) callback(); return 1; };
+  h.ui.setApi(() => assert.fail("unexpected legacy chapter request"));
+  const material = readFileSync(resolve(__dirname, "../../server/static/material.js"), "utf8");
+  vm.runInContext(material.replace("window.MaterialPilot =", `
+    globalThis.mountForTest = config => { host = config; projectId = host.state.project.id;
+      data = { context: { revision: 2 }, worker_ready: true, jobs: [] }; refresh = async () => {}; };
+    window.MaterialPilot =`), h.context);
+  h.context.mountForTest({ state: h.ui.state, api, toast() {} });
+  h.context.window.MaterialPilot.invalidateArtifacts = () => {}; // This fixture mounts only the chapter panel.
+  const { section, editor, status } = chapterEditor(h);
+  const generate = section.children[0].children[1].children[1];
+  return { generate, status, editor, calls, jobs, statusUrl, h };
+}
+
+const pollError = status => Object.assign(new Error("材料服务暂不可用，请稍后重试。"), { status });
+
+test("a worker chapter recovers from a 503 by polling the accepted job and applying its result once", async () => {
+  const w = workerChapter([pollError(503), { status: "running" }, { status: "completed" }]);
+  await w.generate.click();
+  assert.deepEqual(w.calls, [["POST", w.jobs], ["GET", w.statusUrl], ["GET", w.statusUrl],
+    ["GET", w.statusUrl], ["POST", w.statusUrl + "/apply"]]);
+  assert.equal(w.editor.value, "原任务的正文");
+  assert.equal(w.status.textContent, "✓ 已保存");
+});
+
+test("exhausted worker status reads show uncertainty; checking again resumes the same ID", async () => {
+  const reads = [new TypeError("Failed to fetch"), pollError(502), pollError(504)];
+  const w = workerChapter(reads);
+  await w.generate.click();
+  assert.deepEqual(w.calls, [["POST", w.jobs], ...Array(3).fill(["GET", w.statusUrl])]);
+  assert.equal(w.status.textContent, "● 结果待确认");
+  assert.equal(w.generate.disabled, false);
+  assert.equal(w.editor.value, "已保存正文");
+  const firstAttempt = w.calls.length;
+  reads.push(pollError(503), { status: "completed", result: { review_incomplete: true, content: "待核对的草稿" } });
+  await w.generate.click();
+  assert.deepEqual(w.calls.slice(firstAttempt), [["GET", w.statusUrl], ["GET", w.statusUrl]]);
+  assert.equal(w.editor.value, "已保存正文");
+  assert.equal(w.status.textContent, "● 有新备选版本");
+});
+
+test("switching projects during worker poll backoff stops reads before they reach another project", async () => {
+  const w = workerChapter([pollError(503)]);
+  const timer = w.h.context.setTimeout;
+  w.h.context.setTimeout = (callback, delay) => {
+    if (delay === 1000) w.h.ui.state.project = { ...w.h.ui.state.project, id: "f".repeat(32) };
+    return timer(callback, delay);
+  };
+  await w.generate.click();
+  assert.deepEqual(w.calls, [["POST", w.jobs], ["GET", w.statusUrl]]);
+});
+
+test("worker status hard errors and terminal jobs keep their original outcomes without a retry", async () => {
+  for (const read of [401, 403, 404, 500].map(pollError).concat(
+    ["failed", "needs_review", "cancelled"].map(status => ({ status, error: "原任务终态" })))) {
+    const w = workerChapter([read]);
+    await w.generate.click();
+    assert.deepEqual(w.calls, [["POST", w.jobs], ["GET", w.statusUrl]]);
+    assert.equal(w.status.textContent, "● 生成失败");
+    assert.equal(w.h.element("#toast").textContent, read.message || read.error);
+    assert.equal(w.editor.value, "已保存正文");
+  }
+});
+
 test("a silent section request unlocks with uncertain result, without retry", async () => {
   const h = harness(); exportingProject(h);
   const timers = new Map(); let id = 0;
