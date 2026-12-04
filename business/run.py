@@ -21,6 +21,20 @@ def java_executable():
     return str(local) if local.is_file() else shutil.which("java")
 
 
+def local_environment():
+    directory = os.environ.get("STARDUST_JAVA_DATA_DIR") or ROOT / ".agent-data/java-workbench"
+    folder = Path(directory).expanduser().resolve()
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    inherited = (
+        "HOME", "PATH", "LANG", "TMPDIR", "OLLAMA_MODEL", "OLLAMA_HOST",
+        "STARDUST_PORT", "STARDUST_PYTHON_PORT", "STARDUST_CHAPTER_LIMIT",
+    )
+    env = {name: os.environ[name] for name in inherited if name in os.environ}
+    env["PROPOSAL_AGENT_DATA_DIR"] = str(folder)
+    env["PYTHONPATH"] = os.pathsep.join(map(str, (ROOT, ROOT / "server")))
+    return env
+
+
 def main():
     jar = ROOT / "business/target/innovation-business-0.1.0.jar"
     java = java_executable()
@@ -29,12 +43,7 @@ def main():
     password = os.environ.get("STARDUST_PASSWORD") or getpass.getpass("设置本次工作台登录密码（至少 12 位）：")
     if len(password) < 12:
         sys.exit("本地密码至少需要 12 位")
-    folder = Path(os.environ.get("PROPOSAL_AGENT_DATA_DIR", ROOT / ".agent-data/java-workbench")).resolve()
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # Explicit local environment: do not inherit cloud credentials or paid model settings.
-    env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG", "TMPDIR", "OLLAMA_MODEL", "OLLAMA_HOST",
-           "STARDUST_PORT", "STARDUST_PYTHON_PORT", "STARDUST_CHAPTER_LIMIT") if k in os.environ}
-    env.update(PROPOSAL_AGENT_DATA_DIR=str(folder), PYTHONPATH=os.pathsep.join(map(str, (ROOT, ROOT / "server"))))
+    env = local_environment()
     token = secrets.token_urlsafe(36)
     gateway_token = secrets.token_urlsafe(36)
     subprocess.run([sys.executable, "-c", "from proposal.storage import Store; Store()"], env=env, check=True)

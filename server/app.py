@@ -361,9 +361,8 @@ async def validation_error(request: Request, exc: RequestValidationError):
 @app.middleware("http")
 async def require_supabase_session(request: Request, call_next):
     gateway_token = os.environ.get("STARDUST_LOCAL_GATEWAY_TOKEN")
-    if gateway_token:
-        import secrets
-        if CLOUD_MODE or not secrets.compare_digest(
+    if not CLOUD_MODE and gateway_token:
+        if not secrets.compare_digest(
             request.headers.get("x-stardust-gateway", "").encode(), gateway_token.encode()
         ):
             return JSONResponse({"detail": "请从本地 Java 工作台进入。"}, status_code=403)
