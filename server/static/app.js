@@ -306,6 +306,9 @@
     }
     if ($("#documentPreviewDialog")?.open) $("#documentPreviewDialog").close();
     clearLeaderPhoto();
+    // A native chooser may still deliver a change for the view that opened it.
+    const picker = $("#leaderPhotoInput");
+    if (picker?.type === "file") picker.replaceWith(picker.cloneNode());
   }
 
   function countWords(str) {
@@ -2038,6 +2041,14 @@
     }
   }
 
+  function removeUploadReceipt(projectId, documentId) {
+    const batch = projectUploads.get(projectId);
+    if (!batch?.items?.some(item => item.document?.id === documentId)) return;
+    batch.items = batch.items.filter(item => item.document?.id !== documentId);
+    if (!batch.items.length) projectUploads.delete(projectId);
+    if (chatProjectIsActive(projectId)) restoreProjectUpload(projectId);
+  }
+
   function uploadOutcome(item) {
     if (item.save_status === "unknown") return "saveUnknown";
     const saved = typeof item.document?.id === "string" && item.document.id.trim() !== "";
@@ -2191,7 +2202,11 @@
       row.append(label);
       if (saved) {
         const preview = button("预览", "button button-small button-secondary");
-        preview.addEventListener("click", () => void previewDocument(item.document, false, item.processing_status));
+        preview.addEventListener("click", () => {
+          const reviewed = state.documents.find(doc => doc.id === item.document.id
+            && doc.review_revision > item.document.review_revision);
+          void previewDocument(reviewed || item.document, false, reviewed ? null : item.processing_status);
+        });
         row.append(preview);
       }
       box.append(row);
@@ -2319,7 +2334,9 @@
       delete correction.submitted;
       persistDocumentCorrection(key, correction);
     }
-    if (doc.confirmed && latest === correction.text && !documentReviews.has(key)) {
+    const pending = documentReviews.get(key);
+    if (doc.confirmed && latest === correction.text && correction.submitted === undefined
+        && (!pending || doc.review_revision > pending.revision)) {
       persistDocumentCorrection(key, null);
       return null;
     }
@@ -2330,6 +2347,9 @@
   function renderDocuments() {
     const view = currentProjectView();
     const list = $("#documentsList");
+    const focused = document.activeElement?.closest("#documentsList textarea.doc-text");
+    const editingId = focused?.closest(".document-card")?.dataset.documentId;
+    const selection = focused && [focused.selectionStart, focused.selectionEnd, focused.selectionDirection];
     list.replaceChildren();
     if (!state.documents.length) return;
     for (const doc of state.documents) {
@@ -2396,8 +2416,7 @@
           if (!view.active()) return;
           correction = null;
           persistDocumentCorrection(correctionKey, null);
-          text.value = doc.extracted_text || "";
-          syncConflict();
+          renderDocuments();
         });
         conflict.append(label, latest, keep, use);
       };
@@ -2431,8 +2450,12 @@
         actions.append(retry);
       }
       if (doc.kind !== "template") {
-        const confirmText = async event => {
-          if (!view.active() || documentReviews.has(correctionKey)) return;
+        const reviewButtons = [];
+        const setBusy = busy => {
+          for (const control of reviewButtons) control.disabled = busy;
+        };
+        const confirmText = async () => {
+          if (!view.active() || !state.documents.includes(doc) || documentReviews.has(correctionKey)) return;
           if (hasConflict()) {
             toast("请先选择要保留的文字。", true);
             return;
@@ -2443,10 +2466,13 @@
           }
           const submitted = text.value;
           const revision = correction?.revision ?? doc.review_revision;
-          const request = {};
+          if (!Number.isSafeInteger(revision)) {
+            toast("尚未取得材料版本，请重新打开项目后确认。", true);
+            return;
+          }
+          const request = { revision, setBusy };
           documentReviews.set(correctionKey, request);
-          const control = event?.currentTarget;
-          if (control) control.disabled = true;
+          setBusy(true);
           const previousSubmission = correction?.submitted;
           correction = { text: submitted, revision, submitted };
           persistDocumentCorrection(correctionKey, correction);
@@ -2457,14 +2483,27 @@
               body: JSON.stringify({ confirmed: true, corrected_text: submitted, expected_revision: revision }),
             }, 90000, "材料确认结果待核对，已保留本页文字。");
             if (documentReviews.get(correctionKey) !== request) return;
+            const saved = result?.document;
+            if (saved?.id !== doc.id || !saved.confirmed || saved.extracted_text !== submitted
+                || !Number.isSafeInteger(saved.review_revision) || saved.review_revision <= revision) {
+              throw new Error("材料确认回执与本次提交不符。");
+            }
+            if (!chatProjectIsActive(view.id)) return;
+            const current = state.documents.find(item => item.id === doc.id);
+            // A reopened card may already show this write or a later review from another window.
+            if (!current || current.review_revision >= saved.review_revision) return;
             const latest = documentCorrections.get(correctionKey);
-            if (latest?.text === submitted) persistDocumentCorrection(correctionKey, null);
-            else if (latest && Number.isSafeInteger(result.document?.review_revision))
-              persistDocumentCorrection(correctionKey, { text: latest.text, revision: result.document.review_revision });
-            if (!view.active() && !chatProjectIsActive(view.id)) return;
+            if (latest?.revision === revision && latest.submitted === submitted) {
+              persistDocumentCorrection(correctionKey, latest.text === submitted ? null
+                : { text: latest.text, revision: saved.review_revision });
+            }
             clearExportArtifacts();
             window.MaterialPilot?.invalidateArtifacts?.();
-            await loadProject(view.id, { refreshList: false });
+            const refreshed = await loadProject(view.id, { refreshList: false });
+            if (refreshed === false && chatProjectIsActive(view.id) && state.documents.includes(current)) {
+              Object.assign(current, saved);
+              renderDocuments();
+            }
             if (!view.active()) return;
             toast(result.index_mode === "keyword_fallback" && privateRagConsented()
               ? "材料已确认，可用关键词检索；向量索引暂未建立。"
@@ -2472,37 +2511,42 @@
           } catch (error) {
             if (documentReviews.get(correctionKey) !== request) return;
             const latest = documentCorrections.get(correctionKey);
-            if (latest && error.status >= 400 && error.status < 500) {
+            if (latest?.revision === revision && latest.submitted === submitted && error.status >= 400 && error.status < 500) {
               latest.submitted = previousSubmission;
               persistDocumentCorrection(correctionKey, latest);
             }
-            if (!view.active()) return;
-            if (error.status === 409 || error.status >= 500) await loadProject(view.id, { refreshList: false });
-            if (view.active()) toast(error.message, true);
+            if (!chatProjectIsActive(view.id)) return;
+            if (!error.status || error.status === 409 || error.status >= 500) await loadProject(view.id, { refreshList: false });
+            if (view.active()) toast(error.status ? error.message : "未取得完整的确认回执，请核对卡片上的入库状态和文字。", true);
           } finally {
-            if (documentReviews.get(correctionKey) === request) documentReviews.delete(correctionKey);
-            if (control) control.disabled = false;
+            if (documentReviews.get(correctionKey) === request) {
+              documentReviews.delete(correctionKey);
+              request.setBusy(false);
+            }
           }
         };
         if (!doc.confirmed) {
           const confirmBtn = button("核对并确认入库", "button button-small button-primary");
           confirmBtn.addEventListener("click", confirmText);
+          reviewButtons.push(confirmBtn);
           actions.append(confirmBtn);
         } else {
           if (state.authConfig?.private_embedding_configured) {
             const reindex = button("重新建立向量索引", "button button-small button-secondary");
-            reindex.addEventListener("click", event => {
+            reindex.addEventListener("click", () => {
               if (!privateRagConsented()) {
                 toast("请先阅读并勾选本项目的 Cloudflare 私有检索授权。", true);
                 return;
               }
-              void confirmText(event);
+              void confirmText();
             });
             actions.append(reindex);
+            reviewButtons.push(reindex);
           }
           const save = button("确认修改并重新索引", "button button-small button-primary");
           save.hidden = !correction;
           save.addEventListener("click", confirmText);
+          reviewButtons.push(save);
           const edit = button("修改识别文字", "button button-small button-secondary");
           edit.hidden = Boolean(correction);
           edit.addEventListener("click", () => {
@@ -2513,26 +2557,60 @@
           });
           actions.append(edit, save);
         }
+        const pending = documentReviews.get(correctionKey);
+        if (pending) {
+          pending.setBusy = setBusy;
+          setBusy(true);
+        }
       }
       const remove = button("移除", "button button-small button-quiet");
       remove.addEventListener("click", async () => {
-        if (!view.active() || !confirm(`确定从本项目移除“${doc.original_name}”吗？${state.cloudMode ? "历史加密备份可能长期保留已删除的材料。" : ""}`)) return;
+        if (remove.disabled || !view.active() || !confirm(`确定从本项目移除“${doc.original_name}”吗？${state.cloudMode ? "历史加密备份可能长期保留已删除的材料。" : ""}`)) return;
         const epoch = chatRecoveryEpoch;
+        remove.disabled = true;
         try {
-          await api(`/api/documents/${doc.id}`, { method: "DELETE" });
+          let reconciled = false;
+          try {
+            const receipt = await api(`/api/documents/${doc.id}`, { method: "DELETE" });
+            if (receipt?.deleted !== true) throw new Error("删除结果待核对，请刷新材料列表。");
+          } catch (error) {
+            if (epoch !== chatRecoveryEpoch || !chatProjectIsActive(view.id)) return;
+            if (error.status >= 400 && error.status < 500 && ![404, 408].includes(error.status)) throw error;
+            const refreshed = await loadProject(view.id);
+            if (epoch !== chatRecoveryEpoch || !chatProjectIsActive(view.id)) return;
+            if (refreshed === false || state.documents.some(item => item.id === doc.id)) throw error;
+            reconciled = true;
+          }
           if (epoch !== chatRecoveryEpoch) return;
+          removeUploadReceipt(view.id, doc.id);
           documentReviews.delete(correctionKey);
           persistDocumentCorrection(correctionKey, null);
-          if (!view.active()) return;
-          await loadProject(view.id);
-          if (view.active()) toast("材料和对应索引已删除。");
+          if (!chatProjectIsActive(view.id)) return;
+          state.documents = state.documents.filter(item => item.id !== doc.id);
+          state.project.documents = state.documents;
+          if (state.project.state?.leader_photo === doc.id) {
+            delete state.project.state.leader_photo;
+            void renderLeaderPhoto();
+          }
+          renderDocuments();
+          clearExportArtifacts();
+          window.MaterialPilot?.invalidateArtifacts?.();
+          const refreshed = reconciled || await loadProject(view.id);
+          if (view.active()) toast(refreshed === false ? "材料已删除，项目刷新失败。"
+            : "材料和对应索引已删除。", refreshed === false);
         } catch (error) {
           if (view.active()) toast(error.message, true);
+        } finally {
+          remove.disabled = false;
         }
       });
       actions.append(remove);
       card.append(actions);
       list.append(card);
+      if (selection && doc.id === editingId && !text.readOnly) {
+        text.focus({ preventScroll: true });
+        text.setSelectionRange(...selection);
+      }
     }
   }
 
@@ -2601,7 +2679,7 @@
       });
       summary.append(box);
     }
-    const photoId = state.project?.state?.leader_photo || facts.leader_photo;
+    const photoId = project.state?.leader_photo;
     const photoBox = document.createElement("div");
     photoBox.className = `fact-chip ${photoId ? "" : "missing"} clickable`;
     photoBox.title = photoId ? "负责人照片已上传，点击展开编辑" : "点击上传负责人照片";
@@ -2703,6 +2781,21 @@
   let leaderPhotoBlobUrl = "";
   let leaderPhotoId = null;
   let leaderPhotoRequest = 0;
+  const leaderPhotoWrites = new Map();
+
+  function syncLeaderPhotoControls() {
+    const action = leaderPhotoWrites.get(JSON.stringify([chatRecoveryOwner(), state.project?.id]));
+    const choose = $("#chooseLeaderPhotoBtn");
+    const remove = $("#removeLeaderPhotoBtn");
+    if (choose) {
+      choose.disabled = Boolean(action);
+      choose.textContent = action === "上传" ? "正在上传…" : state.project?.state?.leader_photo ? "更换照片" : "上传照片";
+    }
+    if (remove) {
+      remove.disabled = Boolean(action);
+      remove.textContent = action === "删除" ? "正在删除…" : "删除照片";
+    }
+  }
 
   function clearLeaderPhoto() {
     leaderPhotoRequest++;
@@ -2716,25 +2809,23 @@
   async function renderLeaderPhoto() {
     const preview = $("#leaderPhotoPreview");
     if (!preview) return;
-    const view = currentProjectView();
     const photoId = state.project?.state?.leader_photo;
-    if (photoId && photoId === leaderPhotoId && leaderPhotoBlobUrl) return;
+    syncLeaderPhotoControls();
+    if (photoId && photoId === leaderPhotoId) return;
     clearLeaderPhoto();
     const request = leaderPhotoRequest;
-    const choose = $("#chooseLeaderPhotoBtn");
-    if (choose) choose.textContent = photoId ? "更换照片" : "上传照片";
     const placeholder = document.createElement("span");
     placeholder.className = "photo-placeholder-text";
     placeholder.textContent = photoId ? "正在加载照片…" : "暂无照片";
     preview.append(placeholder);
     if (!photoId) return;
     $("#removeLeaderPhotoBtn")?.classList.remove("hidden");
-    const current = () => request === leaderPhotoRequest && view.active() && state.project?.state?.leader_photo === photoId;
+    leaderPhotoId = photoId;
+    const current = () => request === leaderPhotoRequest && state.project?.state?.leader_photo === photoId;
     const doc = (state.documents || []).find(d => d.id === photoId) || { id: photoId };
     try {
       const blob = await fetchDocumentBlob(doc);
       if (!current()) return;
-      leaderPhotoId = photoId;
       leaderPhotoBlobUrl = URL.createObjectURL(blob);
       const img = document.createElement("img");
       img.src = leaderPhotoBlobUrl;
@@ -2748,62 +2839,91 @@
       };
       preview.replaceChildren(img);
     } catch {
-      if (current()) placeholder.textContent = "照片已登记，预览读取失败";
-    }
-  }
-
-  async function handleLeaderPhotoUpload(file) {
-    const view = currentProjectView();
-    if (!file || !view.active()) return;
-    const sizeError = oversizedUploadError([file]);
-    if (sizeError) return toast(sizeError, true);
-    const ext = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
-    if (![".png", ".jpg", ".jpeg", ".webp"].includes(ext)) {
-      return toast("照片只支持 PNG、JPG 或 WebP 格式。", true);
-    }
-    const btn = $("#chooseLeaderPhotoBtn");
-    if (btn) btn.disabled = true;
-    try {
-      toast("正在上传负责人照片…");
-      if (state.cloudMode) {
-        const result = await uploadFilesToCloud([file], "photo", view.id, true);
-        const failed = result.documents.find(item => item.error);
-        if (failed) throw new Error(failed.error);
-      } else {
-        const form = new FormData();
-        form.append("file", file);
-        await api(`/api/projects/${view.id}/leader-photo`, {
-          method: "POST",
-          body: form,
-        });
+      if (current()) {
+        leaderPhotoId = null; // Allow the next project refresh to retry.
+        placeholder.textContent = "照片已登记，预览读取失败";
       }
-      if (!view.active()) return;
-      await loadProject(view.id);
-      if (view.active()) toast("负责人照片上传成功！");
-    } catch (err) {
-      if (view.active()) toast(`上传失败：${err.message}`, true);
-    } finally {
-      if (btn) btn.disabled = false;
-      const input = $("#leaderPhotoInput");
-      if (input) input.value = "";
     }
   }
 
-  async function handleLeaderPhotoDelete() {
+  async function writeLeaderPhoto(projectId, file, expectedId) {
+    const url = `/api/projects/${projectId}/leader-photo`;
+    const expected = expectedId || "none";
+    const headers = { "X-Expected-Leader-Photo": expected };
+    if (!file) {
+      const receipt = await api(url, { method: "DELETE", headers });
+      if (receipt?.success !== true) throw new Error("未收到删除回执。");
+    } else if (state.cloudMode) {
+      const result = await uploadFilesToCloud([file], "photo", projectId, true, undefined, expected);
+      const item = result.documents?.[0];
+      if (item?.document?.id) return item.error ? `负责人照片已保存。${item.error}` : "";
+      if (item?.error && item.save_status !== "unknown") return `上传失败：${item.error}`;
+      throw new Error(item?.error || "未收到照片登记回执。");
+    } else {
+      const form = new FormData();
+      form.append("file", file);
+      const receipt = await api(url, { method: "POST", headers, body: form });
+      if (receipt?.success !== true || !receipt.document_id) throw new Error("未收到照片登记回执。");
+    }
+    return "";
+  }
+
+  async function changeLeaderPhoto(file = null, expectedId = state.project?.state?.leader_photo || "") {
     const view = currentProjectView();
-    if (!view.active()) return;
-    if (typeof confirm === "function" && !confirm("确定删除已上传的负责人照片吗？")) return;
-    const btn = $("#removeLeaderPhotoBtn");
-    if (btn) btn.disabled = true;
-    try {
-      await api(`/api/projects/${view.id}/leader-photo`, { method: "DELETE" });
+    const owner = chatRecoveryOwner();
+    const key = JSON.stringify([owner, view.id]);
+    if (!owner || !view.active() || leaderPhotoWrites.has(key)) return;
+    if (file) {
+      const sizeError = oversizedUploadError([file]);
+      if (sizeError) return toast(sizeError, true);
+      if (!/\.(png|jpe?g|webp)$/i.test(file.name)) return toast("照片只支持 PNG、JPG 或 WebP 格式。", true);
+      if (!file.size) return toast("照片文件为空，请重新选择。", true);
+    } else if (!expectedId || !confirm("确定删除已上传的负责人照片吗？")) return;
+
+    const action = file ? "上传" : "删除";
+    leaderPhotoWrites.set(key, action);
+    syncLeaderPhotoControls();
+
+    async function update() {
       if (!view.active()) return;
-      await loadProject(view.id);
-      if (view.active()) toast("已删除负责人照片。");
+      const latest = await api(`/api/projects/${view.id}`);
+      if (!view.active()) return;
+      if ((latest.state?.leader_photo || "") !== expectedId) {
+        await loadProject(view.id, { snapshot: latest, refreshList: false });
+        if (view.active()) toast("负责人照片已变更，请核对最新照片后再操作。", true);
+        return;
+      }
+      let warning;
+      try {
+        warning = await writeLeaderPhoto(view.id, file, expectedId);
+      } catch (err) {
+        const rejected = err.status >= 400 && err.status < 500 && err.status !== 408;
+        warning = rejected ? `${action}失败：${err.message}` : `${action}结果待核对：${err.message}`;
+      }
+
+      // Reconcile a reopened project, including a read started before this write finished.
+      if (chatRecoveryOwner() !== owner || (loadingProjectId || state.project?.id) !== view.id) return;
+      const refreshed = await loadProject(view.id);
+      if (!view.active()) return;
+      const notice = warning || (file ? "负责人照片上传成功！" : "已删除负责人照片。");
+      if (refreshed === false) toast(notice + " 项目刷新失败，请重新打开项目核对照片。", true);
+      else toast(notice, Boolean(warning));
+    }
+
+    try {
+      if (navigator.locks) {
+        await navigator.locks.request(`stardust-leader-photo:${key}`, { ifAvailable: true }, lock => {
+          if (lock) return update();
+          if (view.active()) toast("另一窗口正在更新此项目的负责人照片，请稍后再试。", true);
+        });
+      } else {
+        await update();
+      }
     } catch (err) {
-      if (view.active()) toast(`删除失败：${err.message}`, true);
+      if (view.active()) toast(`无法核对项目照片：${err.message}`, true);
     } finally {
-      if (btn) btn.disabled = false;
+      leaderPhotoWrites.delete(key);
+      if (chatRecoveryOwner() === owner && state.project?.id === view.id) syncLeaderPhotoControls();
     }
   }
 
@@ -6459,11 +6579,21 @@
     factsEditor.addEventListener("change", onFactInput);
     $("#addFactBtn").addEventListener("click", addCustomFact);
     $("#saveFactsBtn").addEventListener("click", saveFacts);
-    $("#chooseLeaderPhotoBtn")?.addEventListener("click", () => $("#leaderPhotoInput")?.click());
-    $("#leaderPhotoInput")?.addEventListener("change", (e) => {
-      if (e.target.files?.[0]) handleLeaderPhotoUpload(e.target.files[0]);
+    $("#chooseLeaderPhotoBtn")?.addEventListener("click", () => {
+      if (!currentProjectView().active()) return;
+      const picker = $("#leaderPhotoInput");
+      picker.dataset.photoId = state.project?.state?.leader_photo || "";
+      picker.click();
     });
-    $("#removeLeaderPhotoBtn")?.addEventListener("click", handleLeaderPhotoDelete);
+    factsEditor.addEventListener("change", ({ target }) => {
+      if (target.id !== "leaderPhotoInput") return;
+      const file = target.files?.[0];
+      const expectedId = target.dataset.photoId;
+      delete target.dataset.photoId;
+      target.value = "";
+      if (file) void changeLeaderPhoto(file, expectedId);
+    });
+    $("#removeLeaderPhotoBtn")?.addEventListener("click", () => void changeLeaderPhoto());
     $("#previewFactUpdate").addEventListener("click", previewFactUpdate);
     $("#proposeIntakeBtn").addEventListener("click", proposeIntake);
     $("#proposeFactsBtn").addEventListener("click", proposeFacts);

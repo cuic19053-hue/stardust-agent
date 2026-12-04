@@ -1640,6 +1640,10 @@ button[type="submit"]:active,
   align-items: center;
 }
 
+.doc-actions button[hidden] {
+  display: none;
+}
+
 .upload-result {
   margin-top: 14px;
   padding: 12px;

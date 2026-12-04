@@ -1833,6 +1833,21 @@ for (const [label, status, detail, unknown] of [
   });
 }
 
+test("cloud leader photo registration carries the selection seen before upload", async () => {
+  const h = cloudHarness();
+  const requests = [];
+  h.ui.setApi(async (url, options) => {
+    requests.push({ url, headers: options.headers });
+    throw Object.assign(new Error("负责人照片已变更"), { status: 409 });
+  });
+  const { documents: [item] } = await h.ui.uploadFilesToCloud(
+    [new File(["original"], "portrait.png")], "photo", h.ui.state.project.id, true, undefined, "none");
+  assert.equal(requests.length, 1);
+  assert.ok(requests[0].url.endsWith("/documents/from-storage"));
+  assert.equal(requests[0].headers["X-Expected-Leader-Photo"], "none");
+  assert.match(item.error, /已变更/);
+});
+
 test("incomplete cloud registration keeps the intent for a same-file retry", async () => {
   const h = cloudHarness();
   const file = new File(["test"], "report.pdf", { lastModified: 3 });
@@ -2739,7 +2754,7 @@ test("recovered material corrections require review before overwriting a newer v
   const attempts = [];
   h.ui.setApi(async (url, options) => {
     attempts.push([url, JSON.parse(options.body)]);
-    return { document: { review_revision: 5 } };
+    return { document: { ...doc, confirmed: true, review_revision: 5, extracted_text: JSON.parse(options.body).corrected_text } };
   });
   h.ui.setLoadProject(async () => {});
   await submit.click();
@@ -2758,13 +2773,35 @@ test("removing a material refreshes the project where the card was rendered", as
   h.ui.state.project = { id: "alpha" };
   h.ui.state.documents = [doc];
   const calls = [];
-  h.ui.setApi(async (url, options) => { calls.push([options.method, url]); return {}; });
+  h.ui.setApi(async (url, options) => { calls.push([options.method, url]); return { deleted: true }; });
   h.ui.setLoadProject(async id => calls.push(["refresh", id]));
   h.ui.renderDocuments();
   const remove = h.element("#documentsList").children[0].children.at(-1).children.at(-1);
   await remove.click();
   assert.deepEqual(calls, [["DELETE", `/api/documents/${doc.id}`], ["refresh", "alpha"]]);
+  assert.equal(h.ui.state.documents.length, 0);
 });
+
+for (const exists of [false, true]) {
+  test(`an incomplete removal receipt reconciles without resending the delete (exists=${exists})`, async () => {
+    const h = harness();
+    h.context.confirm = () => true;
+    h.ui.state.project = { id: "alpha" };
+    h.ui.state.documents = [doc];
+    const calls = [];
+    h.ui.setApi(async (url, options) => { calls.push(options.method); return {}; });
+    h.ui.setLoadProject(async () => {
+      calls.push("refresh");
+      h.ui.state.documents = exists ? [doc] : [];
+    });
+    h.ui.renderDocuments();
+    const remove = h.element("#documentsList").children[0].children.at(-1).children.at(-1);
+    await remove.click();
+    assert.deepEqual(calls, ["DELETE", "refresh"]);
+    assert.equal(h.ui.state.documents.length, exists ? 1 : 0);
+    assert.match(h.element("#toast").textContent, exists ? /待核对/ : /已删除/);
+  });
+}
 
 test("clearing a confirmed fact sends a deletion while untouched evidence stays out of the form", async () => {
   const h = harness();

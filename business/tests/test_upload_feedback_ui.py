@@ -37,6 +37,58 @@ def workspace(page, workbench, tmp_path):
     return student, a, b, note
 
 
+def test_upload_result_follows_material_review_and_removal(page, workspace, tmp_path):
+    student, pid, _, note = workspace
+    keep = tmp_path / "keep.txt"
+    keep.write_text("同批次另一份原件")
+    choose(page, [note, keep])
+    expect(page.locator("#documentPreviewDialog")).to_be_visible()
+    page.locator("#closeDocumentPreviewBtn").click()
+    documents = student.get(f"/api/projects/{pid}").json()["documents"]
+    doc_id = next(doc["id"] for doc in documents if doc["original_name"] == note.name)
+    card = page.locator(f'[data-document-id="{doc_id}"]')
+    corrected = "这是核对过的项目材料文字"
+    card.locator("textarea").fill(corrected)
+    card.get_by_role("button", name="核对并确认入库").click()
+    expect(card.locator(".doc-state")).to_contain_text("已入库")
+
+    results = page.locator("#uploadResult")
+    receipt = results.locator(".upload-result-item").filter(has_text=note.name)
+    receipt.get_by_role("button", name="预览").click()
+    expect(page.locator("#documentPreviewBody")).to_contain_text(corrected)
+    page.locator("#closeDocumentPreviewBtn").click()
+    page.route(f"**/api/projects/{pid}", lambda route: route.fulfill(status=503, json={"detail": "刷新失败"}), times=1)
+    page.once("dialog", lambda dialog: dialog.accept())
+    card.get_by_role("button", name="移除").click()
+    expect(card).to_have_count(0)
+    expect(page.locator("#toast")).to_contain_text("刷新")
+    expect(receipt.get_by_role("button", name="预览")).to_have_count(0)
+    results.locator(".upload-result-item").filter(has_text=keep.name).get_by_role("button", name="预览").click()
+    expect(page.locator("#documentPreviewBody")).to_contain_text(keep.read_text())
+    assert names(student, pid) == [keep.name]
+
+
+def test_lost_material_delete_receipt_refreshes_without_another_delete(page, workspace):
+    student, pid, _, note = workspace
+    choose(page, note)
+    expect(page.locator("#documentPreviewDialog")).to_be_visible()
+    page.locator("#closeDocumentPreviewBtn").click()
+    doc_id = student.get(f"/api/projects/{pid}").json()["documents"][0]["id"]
+    attempts = []
+    def lose_receipt(route):
+        attempts.append(route.request.method)
+        assert route.fetch().json() == {"deleted": True}
+        route.abort()
+    page.route(f"**/api/documents/{doc_id}", lose_receipt)
+    page.once("dialog", lambda dialog: dialog.accept())
+    card = page.locator(f'[data-document-id="{doc_id}"]')
+    card.get_by_role("button", name="移除").click()
+    expect(card).to_have_count(0)
+    expect(page.locator("#uploadResult")).to_be_hidden()
+    expect(page.locator("#toast")).to_contain_text("已删除")
+    assert attempts == ["DELETE"] and not names(student, pid)
+
+
 @pytest.mark.parametrize("button", ["#chooseFileBtn", "#chatAttachBtn"], ids=["materials", "chat"])
 def test_mixed_batch_distinguishes_saved_failed_and_unverified(page, workbench, workspace, tmp_path, button):
     student, a, _, note = workspace

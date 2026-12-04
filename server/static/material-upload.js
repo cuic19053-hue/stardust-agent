@@ -15,7 +15,7 @@
         : "";
     }
 
-    async function uploadFilesToCloud(fileList, kind, projectId = state.project.id, isLeader = false, reportProgress = () => {}) {
+    async function uploadFilesToCloud(fileList, kind, projectId = state.project.id, isLeader = false, reportProgress = () => {}, expectedPhoto) {
       if (!state.authClient || !state.authSession?.user?.id) {
         throw new Error("登录状态已失效，请重新登录后上传。");
       }
@@ -92,7 +92,8 @@
           registrationSent = true;
           const registered = await api(`/api/projects/${projectId}/documents/from-storage`, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", ...(isLeader && expectedPhoto
+              ? { "X-Expected-Leader-Photo": expectedPhoto } : {}) },
             body: JSON.stringify({
               document_id: intent.documentId,
               original_name: file.name,
