@@ -99,11 +99,12 @@ def test_local_review_output_limit_preserves_the_draft(project_env, monkeypatch,
     store.update_project(pid, state={**project["state"], "confirmed_facts": {"problem": "校园分类指引不清晰"}})
     calls = []
 
-    def respond(_url, payload, timeout):
+    def respond(_url, payload, timeout, *, deadline=None):
         calls.append(payload["model"])
         if "format" in payload:
             assert payload["options"]["num_predict"] == 1400
             assert timeout == 60
+            assert deadline is not None and 0 < deadline - time.monotonic() <= 60
             return {"message": {"content": "{}", "finish_reason": "length"}}
         assert "num_predict" not in payload["options"]
         return {"message": {"content": "拟通过访谈梳理校园分类指引中不清晰的部分。"}}
