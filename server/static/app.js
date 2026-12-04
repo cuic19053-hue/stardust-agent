@@ -244,6 +244,7 @@
     recoveredChatInputs.clear();
     loadedRecoveryOwner = null;
     try { sessionStorage.removeItem(chatRecoveryStorageKey); } catch {}
+    clearChapterRecovery();
     uncertainSectionDrafts.clear();
     sectionEdits.clear();
     outlineDrafts.clear();
@@ -1458,6 +1459,7 @@
     recoveredChatInputs.delete(projectId);
     persistInterruptedChatMessages();
     deletedProjectEpochs.set(projectId, (deletedProjectEpochs.get(projectId) || 0) + 1);
+    clearChapterRecovery(projectId);
     sectionEdits.removeProject(projectId);
     factEdits.removeProject(projectId);
     const keyPrefix = `${projectId}\0`;
@@ -3751,61 +3753,113 @@
     }
   }
 
+  function usesJavaChapters() {
+    return state.javaChapters && state.project && (state.project.state?.skill_id ?? "innovation-research") === "innovation-research";
+  }
+
+  let chapterQuotaRequest = 0;
   async function refreshChapterQuota() {
+    const request = ++chapterQuotaRequest;
     const badge = $("#javaChapterQuota");
-    const active = state.javaChapters && state.project && (state.project.state?.skill_id ?? "innovation-research") === "innovation-research";
+    const active = usesJavaChapters();
     badge?.classList.toggle("hidden", !active);
     if (!active || !badge) return;
     try {
       const { limit, held, spent } = await api("/api/innovation/quota");
+      if (request !== chapterQuotaRequest) return;
       badge.textContent = `本地生成剩余 ${Math.max(0, limit - held - spent)} 次 · 预留 ${held} 次`;
     } catch {
-      badge.textContent = "本地生成额度暂不可用";
+      if (request === chapterQuotaRequest) badge.textContent = "本地生成额度暂不可用";
     }
   }
 
   const chapterRecovery = window.DraftRecovery.create("stardust-chapter:", chatRecoveryOwner);
   const chapterAttempts = new Map();
+  const chapterControls = new Map();
 
   function pendingChapter(chapter) {
     return chapterAttempts.get(chapter) || chapterRecovery.read(chapter);
+  }
+
+  function pendingJavaChapter(projectId, sectionId) {
+    return state.javaChapters && pendingChapter(`/api/projects/${projectId}/sections/${sectionId}`);
+  }
+
+  function hasPendingSection(projectId, sectionId) {
+    return pendingJavaChapter(projectId, sectionId) || hasPendingMaterialJob(projectId, "section", sectionId);
+  }
+
+  function clearChapterRecovery(projectId) {
+    const prefix = projectId ? `/api/projects/${projectId}/sections/` : "";
+    for (const chapter of chapterAttempts.keys()) {
+      if (chapter.startsWith(prefix)) chapterAttempts.delete(chapter);
+    }
+    chapterRecovery.clear(prefix);
   }
 
   function rememberChapter(chapter, attempt) {
     if (attempt) chapterAttempts.set(chapter, attempt);
     else chapterAttempts.delete(chapter);
     chapterRecovery.write(chapter, attempt);
+    chapterControls.get(chapter)?.();
+    syncBatchGenerateLabel();
   }
 
-  async function generateWorkbenchChapter(projectId, sectionId, progress) {
+  const chapterSubmissions = new Map();
+  function submitChapter(chapter, key) {
+    if (!chapterSubmissions.has(key)) {
+      const response = observeMaterialRequest(chapter + "/generate", {
+        method: "POST", headers: { "Idempotency-Key": key },
+      }, 20000, SECTION_WAIT_NOTICE).finally(() => chapterSubmissions.delete(key));
+      chapterSubmissions.set(key, response);
+    }
+    return chapterSubmissions.get(key);
+  }
+
+  async function generateWorkbenchChapter(projectId, sectionId, { recovery, current, progress }) {
     const chapter = `/api/projects/${projectId}/sections/${sectionId}`;
-    if (!state.javaChapters || (state.project?.state?.skill_id ?? "innovation-research") !== "innovation-research") {
+    if (!recovery && !usesJavaChapters()) {
       return observeMaterialRequest(chapter + "/generate", { method: "POST" }, 180000, SECTION_WAIT_NOTICE);
     }
-    const attempt = pendingChapter(chapter) || { key: crypto.randomUUID() };
+    const saved = pendingChapter(chapter);
+    // A button rendered as a lookup stays bound to that attempt across asynchronous saves.
+    if (recovery && recovery.key !== saved?.key) return null;
+    const attempt = saved || { key: crypto.randomUUID() };
+    const ownsAttempt = () => pendingChapter(chapter)?.key === attempt.key;
     if (!attempt.job) {
       rememberChapter(chapter, attempt);
       try {
-        const response = await observeMaterialRequest(chapter + "/generate", {
-          method: "POST", headers: { "Idempotency-Key": attempt.key },
-        }, 20000, SECTION_WAIT_NOTICE);
+        const response = await submitChapter(chapter, attempt.key);
+        if (!ownsAttempt()) return null;
         attempt.job = response.job_id;
         rememberChapter(chapter, attempt);
       } catch (error) {
-        if ([400, 402, 404, 413, 422].includes(error.status)) rememberChapter(chapter, null);
+        if (ownsAttempt() && [400, 402, 404, 413, 422].includes(error.status)) rememberChapter(chapter, null);
+        if (error.status === 402) void refreshChapterQuota();
         throw error;
       }
     }
     void refreshChapterQuota();
     for (let poll = 0; poll < 150; poll++) {
-      const job = await observeMaterialRequest(chapter + "/jobs/" + attempt.job, {}, 15000, SECTION_STATUS_NOTICE);
+      if (!current() || !ownsAttempt()) return null;
+      let job;
+      try {
+        job = await observeMaterialRequest(chapter + "/jobs/" + attempt.job, {}, 15000, SECTION_STATUS_NOTICE);
+      } catch (error) {
+        if (error.status === 404 && current() && ownsAttempt()) {
+          rememberChapter(chapter, null);
+          void refreshChapterQuota();
+        }
+        throw error;
+      }
+      if (!current() || !ownsAttempt()) return null;
       if (job.status === "completed") {
         rememberChapter(chapter, null);
         void refreshChapterQuota();
         return job.result;
       }
       if (["failed", "cancelled", "needs_review"].includes(job.status)) {
-        if (job.status !== "needs_review") rememberChapter(chapter, null);
+        rememberChapter(chapter, job.status === "needs_review" ? { ...attempt, needsReview: true } : null);
         void refreshChapterQuota();
         throw new Error(job.error_message || "章节任务未完成");
       }
@@ -3840,7 +3894,7 @@
     const button = $("#batchGenerateSectionsBtn");
     if (!button || state.batchGenerating) return;
     const project = state.project;
-    const pending = project?.outline?.some(section => hasPendingMaterialJob(project.id, "section", section.id));
+    const pending = project?.outline?.some(section => hasPendingSection(project.id, section.id));
     button.textContent = pending ? "查看待确认的章节任务" : "⚡ 批量生成所有章节";
   }
 
@@ -3854,6 +3908,10 @@
     state.batchGenerating = true;
     state.batchAbort = false;
     const projectId = state.project.id;
+    const outline = copyOutline(state.project.outline);
+    const pending = outline.filter(section => hasPendingSection(projectId, section.id));
+    const recoveryOnly = pending.length > 0;
+    const chapters = recoveryOnly ? pending : outline;
     const view = currentProjectView();
     const accountId = state.authSession?.user?.id || null;
     const generationEpoch = chatRecoveryEpoch;
@@ -3883,10 +3941,6 @@
     const fill = $("#batchProgressFill");
     const text = $("#batchProgressText");
     const batchBtn = $("#batchGenerateSectionsBtn");
-    const outline = copyOutline(state.project.outline);
-    const pending = outline.filter(section => hasPendingMaterialJob(projectId, "section", section.id));
-    const recoveryOnly = pending.length > 0;
-    const chapters = recoveryOnly ? pending : outline;
 
     if (wrapper) wrapper.classList.remove("hidden");
     if (batchBtn) {
@@ -3904,21 +3958,24 @@
         break;
       }
       const section = chapters[i];
-      // Another control may have finished this recovery since batch started.
-      if (recoveryOnly && !hasPendingMaterialJob(projectId, "section", section.id)) continue;
       const base = state.project.sections?.[section.id] || "";
       if (fill) fill.style.width = `${Math.round(((i + 0.1) / total) * 100)}%`;
       if (text) text.textContent = `${recoveryOnly ? "正在查询" : "正在生成"} [${i + 1}/${total}]：${section.title}…`;
 
       try {
-        const worker = await shouldUseMaterialJob(projectId, "section", section.id);
+        const recovery = pendingJavaChapter(projectId, section.id);
+        const worker = !recovery && await shouldUseMaterialJob(projectId, "section", section.id);
         if (state.batchAbort || !isCurrent()) {
           stopped = state.batchAbort ? "已停止后续章节" : "已切换项目，停止后续章节";
           break;
         }
+        // A single-chapter lookup may finish while the batch saves edits or checks the worker.
+        if (recoveryOnly && !hasPendingSection(projectId, section.id)) continue;
         const result = worker ? await window.MaterialPilot.section(section.id, null)
-          : await generateWorkbenchChapter(projectId, section.id);
+          : await generateWorkbenchChapter(projectId, section.id, { recovery, current: () => isCurrent() && !state.batchAbort });
         if (!isCurrent()) { stopped = "已切换项目，停止后续章节"; break; }
+        if (!result && state.batchAbort) { stopped = "已停止后续章节"; break; }
+        if (!result && recoveryOnly && !hasPendingSection(projectId, section.id)) continue;
         if (result?.status === "processing") {
           stopped = "当前章节仍在后台处理，请先查看任务状态；已停止后续章节，未重复提交";
           break;
@@ -3947,6 +4004,7 @@
           break;
         }
         if (result.requires_student_input) {
+          if (result.material_applied) applyGeneratedSection(section.id, result.content, result.material_revision);
           stopped = (result.notice || "当前章节需要补充信息") + "；已停止后续章节";
           break;
         }
@@ -3967,7 +4025,9 @@
         completedCount++;
       } catch (err) {
         console.warn(`生成章节 ${section.title} 失败:`, err);
-        stopped = "当前章节结果或费用状态尚未确认，请先查看；已停止后续章节，未自动重试";
+        stopped = usesJavaChapters() && (err.status === 402 || pendingJavaChapter(projectId, section.id)?.needsReview)
+          ? err.message + "；已停止后续章节"
+          : "当前章节结果或费用状态尚未确认，请先查看；已停止后续章节，未自动重试";
         break;
       }
     }
@@ -4046,6 +4106,7 @@
     void refreshChapterQuota();
     syncBatchGenerateLabel();
     const root = $("#draftSections");
+    chapterControls.clear();
     sectionEdits.detachEditors();
     root.replaceChildren();
     if (mobileLayout?.matches) {
@@ -4099,13 +4160,29 @@
       const copy = button("📋 复制", "button button-small button-quiet");
       copy.title = "复制本章节草稿正文到剪贴板";
 
-      const generationLabel = () => hasPendingMaterialJob(boundProjectId, "section", section.id)
-        || (state.javaChapters && pendingChapter(`/api/projects/${boundProjectId}/sections/${section.id}`))
-        ? "查看上次生成任务" : "生成草稿";
-      const generate = button(generationLabel(), "button button-small button-secondary");
+      const chapter = `/api/projects/${boundProjectId}/sections/${section.id}`;
+      const generate = button("", "button button-small button-secondary");
       const save = button("保存", "button button-small button-primary");
       const history = button("历史版本", "button button-small button-quiet");
       actions.append(copy, generate, save, history);
+      const release = button("关闭任务并释放预留", "button button-small button-quiet");
+      let displayedAttempt;
+      function syncChapterControls() {
+        displayedAttempt = pendingJavaChapter(boundProjectId, section.id);
+        release.classList.toggle("hidden", !displayedAttempt?.needsReview);
+        if (generate.disabled) return;
+        generate.textContent = displayedAttempt || hasPendingMaterialJob(boundProjectId, "section", section.id)
+          ? "查看上次生成任务" : "生成草稿";
+        if (displayedAttempt?.needsReview) {
+          statusPill.className = "section-status-pill unsaved";
+          statusPill.textContent = "● 结果待核对，次数已预留";
+        }
+      }
+      syncChapterControls();
+      if (state.javaChapters) {
+        chapterControls.set(chapter, syncChapterControls);
+        actions.append(release);
+      }
       head.append(titleGroup, actions);
 
       const bodyWrapper = document.createElement("div");
@@ -4365,7 +4442,36 @@
         }
       });
 
+      release.addEventListener("click", async () => {
+        const attempt = displayedAttempt;
+        if (!currentEditor() || release.disabled || !attempt?.needsReview || !attempt.job) return;
+        if (!confirm(`关闭《${section.title}》的这一次任务并释放预留的 1 次额度吗？任务可能仍在执行。关闭后，即使已经生成结果，后续送达的回执也不会被采纳。`)) return;
+        release.disabled = true;
+        try {
+          const receipt = await observeMaterialRequest(chapter + "/jobs/" + attempt.job + "/cancel?release_uncertain=true",
+            { method: "POST" }, 15000, SECTION_STATUS_NOTICE);
+          if (!receipt?.cancelled || receipt.job?.id !== attempt.job || receipt.job.status !== "cancelled")
+            throw new Error("未收到该任务的关闭回执");
+          if (pendingChapter(chapter)?.key !== attempt.key) return;
+          rememberChapter(chapter, null);
+          if (currentEditor()) {
+            paintDraft();
+            toast("已关闭本次任务并释放预留。需要时可重新生成。");
+          }
+        } catch (error) {
+          if (error.status === 409 && pendingChapter(chapter)?.key === attempt.key) {
+            rememberChapter(chapter, { ...attempt, needsReview: false });
+            if (currentEditor()) statusPill.textContent = "● 任务状态已变化，请查看上次结果";
+          }
+          if (currentEditor()) toast(`请查看上次生成任务，核对最新状态。${error.message}`, true);
+        } finally {
+          release.disabled = false;
+          void refreshChapterQuota();
+        }
+      });
+
       generate.addEventListener("click", async () => {
+        const recovery = displayedAttempt;
         const generationProjectId = state.project?.id;
         if (!currentEditor()) return;
         clearExportArtifacts();
@@ -4388,13 +4494,13 @@
             if (!mayRetainResult() || !currentEditor()) return;
           }
           const editorAtStart = editor.value;
-          const worker = await shouldUseMaterialJob(generationProjectId, "section", section.id);
+          const worker = !recovery && await shouldUseMaterialJob(generationProjectId, "section", section.id);
           if (!mayRetainResult() || !currentEditor()) return;
           let result = worker ? await window.MaterialPilot.section(section.id, editor)
-            : await generateWorkbenchChapter(generationProjectId, section.id, label => {
-                if (currentEditor()) statusPill.textContent = label;
+            : await generateWorkbenchChapter(generationProjectId, section.id, {
+                recovery, current: currentEditor, progress: label => { statusPill.textContent = label; },
               });
-          if (!mayRetainResult()) return;
+          if (!result || !mayRetainResult()) return;
           if (result && result.status === "processing" && result.job_id) {
             statusPill.textContent = "✦ 后台生成中…";
             let completed = false;
@@ -4428,7 +4534,7 @@
             rememberSectionCandidate(uncertainKey, result.content);
           if (!view.active()) return;
 
-          if (result?.requires_student_input && editor.value.trim()) {
+          if (result?.requires_student_input && !result.material_applied && editor.value.trim()) {
             const changed = editor.value !== (state.project?.sections?.[section.id] || "");
             statusPill.className = `section-status-pill ${changed ? "unsaved" : "saved"}`;
             statusPill.textContent = changed ? "● 未保存" : "✓ 已保存";
@@ -4505,7 +4611,7 @@
           }
         } finally {
           generate.disabled = false;
-          generate.textContent = generationLabel();
+          syncChapterControls();
           syncBatchGenerateLabel();
           wrapper.classList.remove("generating");
         }
