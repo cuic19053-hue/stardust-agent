@@ -185,10 +185,180 @@ def test_unexpected_second_file_save_failure_preserves_first_result(client, monk
     first, second = result.json()["documents"]
     assert first["document"]["original_name"] == "one.txt" and not first.get("error")
     assert second["document"]["original_name"] == "two.txt"
-    assert "确认后再重试" in second["error"]
+    assert second["save_status"] == "failed" and "重试" in second["error"]
     assert "credential" not in result.text
     documents = client.get(f"/api/projects/{project['id']}").json()["documents"]
     assert [item["original_name"] for item in documents] == ["one.txt"]
+    folder = server_app.store.files_dir / project["id"]
+    assert [path.read_bytes() for path in folder.iterdir() if path.is_file()] == [b"first"]
+
+
+@pytest.mark.parametrize("empty_receipt", [False, True])
+def test_upload_recovers_registered_file_when_insert_receipt_is_lost(client, monkeypatch, empty_receipt):
+    import app as server_app
+    store = server_app.store
+    project = client.post("/api/projects", json={"title": "材料登记回执"}).json()
+    endpoint = f"/api/projects/{project['id']}/documents"
+    add_document = store.add_document
+    inserted = []
+
+    def lose_receipt(*args, **kwargs):
+        inserted.append(add_document(*args, **kwargs)["id"])
+        if not empty_receipt:
+            raise TimeoutError()
+        return None
+
+    monkeypatch.setattr(store, "add_document", lose_receipt)
+    result = client.post(endpoint, files={"files": ("one.txt", b"only once", "text/plain")})
+    assert result.status_code == 200
+    item, = result.json()["documents"]
+    assert "error" not in item and inserted == [item["document"]["id"]]
+    assert "only once" in item["document"]["extracted_text"]
+    assert client.get(f"/api/documents/{inserted[0]}/file").content == b"only once"
+
+
+@pytest.mark.parametrize("rejected", [False, True])
+def test_remote_multipart_failure_uses_reconciled_save_status(client, monkeypatch, rejected):
+    import app as server_app
+    from types import SimpleNamespace
+
+    local = server_app.store
+    project = client.post("/api/projects", json={"title": "云端登记回执"}).json()
+    def add_document(*args, **kwargs):
+        if rejected:
+            raise server_app.DocumentRegistrationRejected("private rejection")
+        raise TimeoutError("private timeout")
+
+    remote = SimpleNamespace(files_dir=local.files_dir, get_project=local.get_project, add_document=add_document)
+    monkeypatch.setattr(server_app, "store", remote)
+    response = client.post(f"/api/projects/{project['id']}/documents",
+                           files={"files": ("note.txt", b"original", "text/plain")})
+    assert response.status_code == 200 and "private" not in response.text
+    item, = response.json()["documents"]
+    assert item["save_status"] == ("failed" if rejected else "unknown")
+    files = [p.read_bytes() for p in (local.files_dir / project["id"]).iterdir() if p.is_file()]
+    assert files == ([] if rejected else [b"original"])
+
+
+def test_incomplete_original_is_cleaned_and_next_file_still_uploads(client, monkeypatch):
+    import app as server_app
+    project = client.post("/api/projects", json={"title": "写入失败"}).json()
+    original_write = Path.write_bytes
+
+    def write(path, data):
+        if data == b"partial file":
+            original_write(path, data[:3])
+            raise OSError("disk write interrupted")
+        return original_write(path, data)
+
+    monkeypatch.setattr(Path, "write_bytes", write)
+    result = client.post(f"/api/projects/{project['id']}/documents", files=[
+        ("files", ("one.txt", b"partial file", "text/plain")),
+        ("files", ("two.txt", b"complete", "text/plain")),
+    ])
+    first, second = result.json()["documents"]
+    assert first["save_status"] == "failed" and "error" not in second
+    folder = server_app.store.files_dir / project["id"]
+    assert [p.read_bytes() for p in folder.iterdir() if p.is_file()] == [b"complete"]
+
+
+def test_upload_with_unknown_registration_keeps_original_and_continues_batch(client, monkeypatch):
+    import app as server_app
+    store = server_app.store
+    project = client.post("/api/projects", json={"title": "逐项核对材料"}).json()
+    add_document, get_document = store.add_document, store.get_document
+    unknown = set()
+
+    def register(project_id, name, *args, document_id):
+        if name == "one.txt":
+            unknown.add(document_id)
+            raise OSError("private write error")
+        return add_document(project_id, name, *args, document_id=document_id)
+
+    def lookup(document_id, *args, **kwargs):
+        if document_id in unknown:
+            raise OSError("private read error")
+        return get_document(document_id, *args, **kwargs)
+
+    monkeypatch.setattr(store, "add_document", register)
+    monkeypatch.setattr(store, "get_document", lookup)
+    result = client.post(f"/api/projects/{project['id']}/documents", files=[
+        ("files", ("one.txt", b"keep original", "text/plain")),
+        ("files", ("two.txt", b"another", "text/plain")),
+    ])
+    assert result.status_code == 200 and "private" not in result.text
+    first, second = result.json()["documents"]
+    assert first["save_status"] == "unknown" and "确认后再重试" in first["error"]
+    assert "error" not in second and "another" in second["document"]["extracted_text"]
+    path = store.files_dir / project["id"] / f"{unknown.pop()}.txt"
+    assert path.read_bytes() == b"keep original"
+
+
+@pytest.mark.parametrize("parser_fails", [False, True])
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_multipart_upload_preserves_review_completed_while_recognition_runs(client, monkeypatch, parser_fails, confirmed):
+    import app as server_app
+    store = server_app.store
+    project_id = client.post("/api/projects", json={"title": "人工核对与识别"}).json()["id"]
+
+    def extract(*args):
+        doc, = store.list_documents(project_id)
+        status = "ready" if confirmed else doc["extraction_status"]
+        store.apply_document_review(doc["id"], doc["review_revision"], "核对后的文字", status, confirmed, [])
+        if parser_fails:
+            raise ValueError("文件识别出错")
+        return server_app.Extraction(text="机器识别的文字")
+
+    monkeypatch.setattr(server_app, "_extract_uploaded_document", extract)
+    result = client.post(f"/api/projects/{project_id}/documents",
+                         files={"files": ("材料.txt", b"original", "text/plain")})
+    item, = result.json()["documents"]
+    assert item["document"]["extracted_text"] == "核对后的文字"
+    assert item["document"]["confirmed"] is confirmed
+    assert item["needs_confirmation"] is not confirmed and "error" not in item
+    assert store.get_document(item["document"]["id"])["extracted_text"] == "核对后的文字"
+
+
+@pytest.mark.parametrize("committed", [True, False])
+def test_extraction_receipt_failure_does_not_erase_document(client, monkeypatch, committed):
+    import app as server_app
+    store = server_app.store
+    project_id = client.post("/api/projects", json={"title": "识别结果回执"}).json()["id"]
+    save_extraction = store.update_document_extraction
+    writes = []
+
+    def lose_receipt(*args, **kwargs):
+        writes.append(args[2])
+        if committed:
+            save_extraction(*args, **kwargs)
+        raise TimeoutError()
+
+    monkeypatch.setattr(store, "update_document_extraction", lose_receipt)
+    item, = client.post(f"/api/projects/{project_id}/documents",
+                        files={"files": ("note.txt", b"original", "text/plain")}).json()["documents"]
+    assert writes == ["ready"]
+    document = store.get_document(item["document"]["id"])
+    if committed:
+        assert "error" not in item and "original" in document["extracted_text"]
+    else:
+        assert item["processing_status"] == "unknown" and document["extraction_status"] == "pending"
+    assert client.get(f"/api/documents/{document['id']}/file").content == b"original"
+
+
+def test_final_project_read_failure_preserves_batch_receipts(client, monkeypatch):
+    import app as server_app
+    import sqlite3
+    project_id = client.post("/api/projects", json={"title": "保留逐项回执"}).json()["id"]
+
+    def unavailable(_project_id):
+        raise sqlite3.OperationalError("database is temporarily unavailable")
+
+    monkeypatch.setattr(server_app.store, "project_exists", unavailable)
+    result = client.post(f"/api/projects/{project_id}/documents",
+                         files={"files": ("one.txt", b"saved", "text/plain")})
+    assert result.status_code == 200
+    item, = result.json()["documents"]
+    assert "error" not in item and client.get(f"/api/documents/{item['document']['id']}/file").content == b"saved"
 
 
 def test_unreadable_text_file_is_saved_but_not_falsely_marked_ready(client):
@@ -490,6 +660,22 @@ def test_upload_proxy_is_explicitly_enabled_and_never_exposes_its_secret(client,
     assert "this-must-not-reach-the-browser" not in response.text
 
 
+@pytest.mark.parametrize("fault", [TimeoutError("private timeout"), json.JSONDecodeError("private error", "", 0)])
+def test_direct_upload_unreadable_registration_receipt_is_reported_as_uncertain(client, monkeypatch, fault):
+    import app as server_app
+    store = server_app.store
+    project = store.create_project()
+    def lose_receipt(**kwargs):
+        raise fault
+
+    monkeypatch.setattr(store, "register_document", lose_receipt, raising=False)
+    response = client.post(f"/api/projects/{project['id']}/documents/from-storage", json={
+        "document_id": "a" * 32, "storage_path": "owner/project/note.txt",
+        "original_name": "note.txt", "process_now": False,
+    })
+    assert response.status_code == 503 and "核实" in response.json()["detail"] and "private" not in response.text
+
+
 def test_cloud_registration_does_not_download_or_parse_and_processing_can_retry(client, monkeypatch, tmp_path):
     import app as server_app
     import httpx
@@ -510,7 +696,7 @@ def test_cloud_registration_does_not_download_or_parse_and_processing_can_retry(
         if download:
             downloads.append(_id)
         return dict(document)
-    def update(_id, text, status, warning, low, confirmed, *, only_unprocessed):
+    def update(_id, text, status, warning, low, confirmed, *, only_unprocessed, expected_revision):
         assert only_unprocessed
         document.update(extracted_text=text, extraction_status=status, extraction_warning=warning, confirmed=confirmed)
         return True
@@ -1362,7 +1548,7 @@ def test_ocr_finishing_after_student_confirmation_preserves_review(client, monke
             downloads.append(_id)
         return dict(doc)
 
-    def update(_id, text, status, warning, low, confirmed, *, only_unprocessed=False):
+    def update(_id, text, status, warning, low, confirmed, *, only_unprocessed=False, expected_revision=None):
         if only_unprocessed and (doc["confirmed"] or doc["extraction_status"] == "ready"):
             return False
         doc.update(extracted_text=text, confirmed=confirmed, extraction_status=status)
@@ -1377,7 +1563,7 @@ def test_ocr_finishing_after_student_confirmation_preserves_review(client, monke
     monkeypatch.setattr(server_app, "store", SimpleNamespace(get_document=get_document, update_document_extraction=update))
     monkeypatch.setattr(server_app, "_extract_uploaded_document", extract)
     for _ in range(2):
-        result = server_app._process_cloud_document(get_document("doc", download=False))["documents"][0]
+        result = server_app._process_uploaded_document(get_document("doc", download=False))["documents"][0]
         assert result["document"]["extracted_text"] == "学生已校对的版本"
         assert result["document"]["confirmed"] and not result["needs_confirmation"] and "error" not in result
     assert downloads == ["doc"]
@@ -1411,7 +1597,7 @@ def test_template_processing_respects_another_choice_and_ready_replays(monkeypat
     monkeypatch.setattr(server_app, "store", store)
     monkeypatch.setattr(server_app, "_extract_uploaded_document", extract)
     for _ in range(2):
-        result = server_app._process_cloud_document(dict(doc))
+        result = server_app._process_uploaded_document(dict(doc))
         assert result["documents"][0]["document"]["extraction_status"] == "ready"
         assert project["template_document_id"] == "another"
     assert len(parses) == 1

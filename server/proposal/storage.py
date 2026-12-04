@@ -586,19 +586,30 @@ class Store:
         low_confidence_count: int = 0,
         confirmed: bool = False,
         confirmed_by_user: bool = False,
-    ) -> None:
+        *,
+        only_unprocessed: bool = False,
+        expected_revision: int | None = None,
+    ) -> bool:
+        condition = " AND confirmed=0 AND extraction_status!='ready'" if only_unprocessed else ""
+        values = [text, status, warning, low_confidence_count, int(confirmed),
+                  "user" if confirmed and confirmed_by_user else "", document_id]
+        if expected_revision is not None:
+            condition += " AND review_revision=?"
+            values.append(expected_revision)
         with self.connect() as db:
-            db.execute(
+            changed = db.execute(
                 """UPDATE documents SET extracted_text=?, extraction_status=?,
                 extraction_warning=?, low_confidence_count=?, confirmed=?, confirmation_origin=?,
-                review_revision=review_revision+1 WHERE id=?""",
-                (text, status, warning, low_confidence_count, int(confirmed),
-                 "user" if confirmed and confirmed_by_user else "", document_id),
-            )
+                review_revision=review_revision+1 WHERE id=?""" + condition,
+                values,
+            ).rowcount
+        if not changed:
+            return False
         from .materials import touch_document
         document = self.get_document(document_id)
         if document:
             touch_document(self, document)
+        return True
 
     def set_template_document(self, project_id: str, document_id: str | None) -> None:
         self.update_project(project_id, template_document_id=document_id)

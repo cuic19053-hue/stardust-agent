@@ -238,8 +238,9 @@ def test_automatic_ocr_only_updates_unconfirmed_unfinished_rows(monkeypatch, tmp
         return []
 
     monkeypatch.setattr(store, "_rest", rest)
-    assert store.update_document_extraction("doc", "", "error", only_unprocessed=True) is False
-    assert calls == [("documents", "PATCH", {"id": "eq.doc", "confirmed": "eq.false", "extraction_status": "neq.ready"})]
+    assert store.update_document_extraction("doc", "", "error", only_unprocessed=True, expected_revision=0) is False
+    assert calls == [("documents", "PATCH", {"id": "eq.doc", "confirmed": "eq.false",
+                                              "extraction_status": "neq.ready", "review_revision": "eq.0"})]
 
 
 def test_cloud_chapter_history_survives_instance_replacement_and_pipeline_toggle(monkeypatch, tmp_path):

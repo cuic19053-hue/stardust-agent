@@ -39,6 +39,10 @@ def _version_second(created_at: str) -> str:
     return instant.replace(tzinfo=None).isoformat(timespec="seconds")
 
 
+class DocumentRegistrationRejected(RuntimeError):
+    """The metadata insert was rejected and its uploaded object is eligible for cleanup."""
+
+
 class SupabaseStore:
     """Supabase REST + private Storage adapter, scoped to the request JWT."""
 
@@ -420,23 +424,41 @@ class SupabaseStore:
         path = Path(stored_path)
         storage_path = f"{identity['user_id']}/{project_id}/{document_id}{path.suffix.lower()}"
         self._storage("POST", storage_path, path.read_bytes(), content_type or "application/octet-stream")
+        metadata = {
+            "id": document_id, "project_id": project_id, "original_name": Path(original_name).name,
+            "storage_path": storage_path, "kind": kind, "content_type": content_type,
+        }
+
+        def matches_upload(rows):
+            return (isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)
+                    and all(rows[0].get(key) == value for key, value in metadata.items()))
+
         try:
-            rows = self._rest(
-                "documents",
-                "POST",
-                payload={
-                    "id": document_id,
-                    "project_id": project_id,
-                    "original_name": Path(original_name).name,
-                    "storage_path": storage_path,
-                    "kind": kind,
-                    "content_type": content_type,
-                    "created_at": utc_now(),
-                },
-            )
-        except Exception:
-            self._delete_storage([storage_path])
-            raise
+            rows = self._rest("documents", "POST", payload={**metadata, "created_at": utc_now()})
+            if not matches_upload(rows):
+                raise RuntimeError("未收到云端材料登记回执。")
+        except Exception as exc:
+            response = exc.__cause__
+            status = response.code if isinstance(response, urllib.error.HTTPError) else None
+            if status not in {400, 401, 403, 404, 405, 413, 415, 422}:
+                # A constraint conflict can also mean another row already references this unique path.
+                lookup = {"storage_path": f"eq.{storage_path}"} if status == 409 else {"id": f"eq.{document_id}"}
+                try:
+                    rows = self._rest("documents", params={**lookup, "select": "*", "limit": "1"})
+                except Exception:
+                    rows = None
+                if matches_upload(rows):
+                    return self._document_row(rows[0])
+                # An empty read after a timeout can precede the insert's commit.
+                if status != 409 or rows != []:
+                    raise
+
+            try:
+                self._delete_storage([storage_path])
+            except Exception as cleanup_error:
+                # Cleanup can fail independently of the already rejected insert.
+                raise DocumentRegistrationRejected(str(cleanup_error)) from cleanup_error
+            raise DocumentRegistrationRejected(str(exc)) from exc
         return self._document_row(rows[0])
 
     def register_document(
@@ -628,10 +650,13 @@ class SupabaseStore:
         confirmed_by_user: bool = False,
         *,
         only_unprocessed: bool = False,
+        expected_revision: int | None = None,
     ) -> bool:
         params = [("id", f"eq.{document_id}")]
         if only_unprocessed:
             params.extend([("confirmed", "eq.false"), ("extraction_status", "neq.ready")])
+        if expected_revision is not None:
+            params.append(("review_revision", f"eq.{expected_revision}"))
         rows = self._rest(
             "documents",
             "PATCH",

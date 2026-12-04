@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import secrets
+import sqlite3
 import sys
 import time
 import urllib.error
@@ -68,7 +69,7 @@ from proposal.private_embeddings import (
 from utils.skill_cards import build_skill_cards, infer_honor_variant, infer_task_type
 from proposal.storage import (CreditRateLimitError, InsufficientCreditsError, PendingUsageError,
                               ProjectFileCleanupPending, ProjectRemovedError, Store, prepare_project_folder)
-from proposal.supabase_store import SupabaseStore, request_identity
+from proposal.supabase_store import DocumentRegistrationRejected, SupabaseStore, request_identity
 from proposal.workbench_metering import WorkbenchMeter
 from proposal.workbench_images import generate_image, generate_image_deferred, generate_custom_image
 from proposal.wopally_usage import UsageUnavailable, WopallyUsage
@@ -1804,6 +1805,22 @@ def delete_project(project_id: str) -> dict[str, bool]:
     return {"deleted": store.delete_project(project_id)}
 
 
+def _upload_save_failure(name: str, *, unregistered_file: Path | None = None) -> dict[str, Any]:
+    if unregistered_file is not None:
+        try:
+            unregistered_file.unlink(missing_ok=True)
+        except OSError:
+            logging.getLogger(__name__).warning("无法清理未登记的上传文件")
+    unknown = unregistered_file is None
+    return {
+        "document": {"original_name": name},
+        "error": "保存结果暂不明确，请先查看材料列表，确认后再重试。" if unknown else "文件未保存，请重试。",
+        "save_status": "unknown" if unknown else "failed",
+        "chunk_count": 0,
+        "needs_confirmation": unknown,
+    }
+
+
 @app.post("/api/projects/{project_id}/documents")
 async def upload_documents(
     project_id: str,
@@ -1840,6 +1857,10 @@ async def upload_documents(
         try:
             content = await upload.read(MAX_UPLOAD_BYTES + 1)
             stored_path.write_bytes(content)
+        except (OSError, ValueError):
+            results.append(_upload_save_failure(name, unregistered_file=stored_path))
+            continue
+        try:
             document = store.add_document(
                 project_id,
                 name,
@@ -1848,76 +1869,55 @@ async def upload_documents(
                 mimetypes.guess_type(name)[0] or "application/octet-stream",
                 document_id=document_id,
             )
-        except Exception:
-            if isinstance(store, Store) and not store.project_exists(project_id):
-                raise ProjectRemovedError("项目已删除")
-            # Do not remove an original whose registration outcome is unknown.
-            # Return per-file status so successful files are not retried blindly.
-            try:
-                existing = store.get_document(document_id)
-            except Exception:
-                existing = None
-            results.append({
-                "document": _public_document(existing) if existing else {"original_name": name},
-                "error": "保存结果暂不明确，请先查看材料列表，确认后再重试。",
-                "chunk_count": 0,
-                "needs_confirmation": True,
-            })
+        except DocumentRegistrationRejected:
+            results.append(_upload_save_failure(name, unregistered_file=stored_path))
             continue
-        try:
-            extraction = _extract_uploaded_document(name, content, kind)
-            # Templates are used for structure only. Source text and OCR must
-            # remain inaccessible to retrieval until the user confirms them.
-            confirmed = kind == "template"
-            store.update_document_extraction(
-                document_id,
-                extraction.text,
-                extraction.status,
-                extraction.warning,
-                extraction.low_confidence_count,
-                confirmed=confirmed,
-            )
-            chunks = 0
-            if kind == "template":
-                store.set_template_document(project_id, document_id)
-                current_project = store.get_project(project_id)
-                if current_project:
-                    current_state = dict(current_project["state"])
-                    current_state["template_preference"] = "has_template"
-                    current_state["template_answer"] = f"已上传模板：{name}"
-                    store.update_project(project_id, state=current_state)
-            updated = store.get_document(document_id) or document
-            results.append(
-                {
-                    "document": _public_document(updated),
-                    "chunk_count": chunks,
-                    "needs_confirmation": kind != "template",
-                }
-            )
-        except Exception as exc:
+        except Exception:
+            document = None
+        if document is None:
+            # The remote adapter already reconciles failed receipts against all
+            # upload metadata. An empty read can precede a delayed cloud commit.
+            if not isinstance(store, Store):
+                results.append(_upload_save_failure(name))
+                continue
+            # An insert can commit before its receipt is lost. Recover by the
+            # same ID and finish processing without creating a second document.
             try:
-                store.update_document_extraction(
-                    document_id,
-                    "",
-                    "error",
-                    _document_extraction_error(exc),
-                    0,
-                    confirmed=False,
-                )
-                updated = store.get_document(document_id) or document
+                document = store.get_document(document_id, download=False)
             except Exception:
-                updated = document
-            results.append(
-                {
-                    "document": _public_document(updated),
+                results.append(_upload_save_failure(name))
+                continue
+            if document is None:
+                results.append(_upload_save_failure(name, unregistered_file=stored_path))
+                continue
+        try:
+            item = _process_uploaded_document(document, content)["documents"][0]
+        except Exception:
+            # A storage read or write can fail after recognition was saved.
+            # Never overwrite the extracted text just because the receipt was lost.
+            try:
+                current = store.get_document(document_id, download=False)
+            except Exception:
+                current = None
+            if current and current.get("extraction_status") in {"ready", "needs_review", "error"}:
+                item = _document_processing_result(current)["documents"][0]
+            else:
+                item = {
+                    "document": _public_document(current or document),
                     "chunk_count": 0,
                     "needs_confirmation": True,
-                    "error": _document_extraction_error(exc),
+                    "processing_status": "unknown",
+                    "error": "原文件已登记，请刷新材料列表核对识别进度。",
                 }
-            )
-    if isinstance(store, Store) and not store.project_exists(project_id):
-        raise ProjectRemovedError("项目已删除")
-    return {"documents": results, "note": "材料已保存；非模板文字须由你核对确认后才能用于检索。"}
+        results.append(item)
+    if isinstance(store, Store):
+        try:
+            if not store.project_exists(project_id):
+                raise ProjectRemovedError("项目已删除")
+        except (sqlite3.Error, OSError):
+            # The final deletion check is independent of the per-file receipts.
+            logging.getLogger(__name__).warning("上传结束时无法核对项目状态")
+    return {"documents": results, "note": "请逐项查看上传结果；已保存的非模板文字须由你核对确认后才能用于检索。"}
 
 
 def _set_leader_photo(project, document_id):
@@ -2051,20 +2051,18 @@ def register_cloud_upload(project_id: str, payload: StorageDocumentInput) -> dic
                 "documents": [{"document": _public_document(document), "chunk_count": 0}],
                 "note": "原文件已保存，文字识别单独进行；识别失败不会删除原文件。",
             }
-        return _process_cloud_document(document)
-    except MaterialConflict:
+        return _process_uploaded_document(document)
+    except (MaterialConflict, HTTPException):
         raise
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(
-            status_code=422, detail=f"云端材料登记失败：{_document_extraction_error(exc)}",
+            status_code=503, detail="暂时无法核实材料登记结果，请先查看项目材料列表。",
         ) from exc
 
 
-def _cloud_processing_result(document: dict[str, Any]) -> dict[str, Any]:
+def _document_processing_result(document: dict[str, Any]) -> dict[str, Any]:
     item = {"document": _public_document(document), "chunk_count": 0,
             "needs_confirmation": document["kind"] != "template" and not document.get("confirmed")}
     if document.get("extraction_status") == "error":
@@ -2073,28 +2071,29 @@ def _cloud_processing_result(document: dict[str, Any]) -> dict[str, Any]:
     return {"documents": [item], "note": "材料已保存；非模板文字须由你核对确认后才能用于检索。"}
 
 
-def _process_cloud_document(document: dict[str, Any]) -> dict[str, Any]:
+def _process_uploaded_document(document: dict[str, Any], content: bytes | None = None) -> dict[str, Any]:
     """Processing is separate from upload/registration, and can be retried by ID."""
     document_id = document["id"]
     project_id = document["project_id"]
     template = document["kind"] == "template"
     if document.get("confirmed") or document.get("extraction_status") == "ready":
-        return _cloud_processing_result(document)
+        return _document_processing_result(document)
     previous_template = _safe_project(project_id).get("template_document_id") if template else None
 
     owner = request_identity.get() or {}
     observability.bind(project_id=project_id,
                        trace_id=observability.correlated("upload", owner.get("user_id", "local"), document_id))
     try:
-        loaded = store.get_document(document_id)
-        if not loaded:
-            raise HTTPException(404, "材料不存在")
-        path = Path(loaded["stored_path"])
-        if path.stat().st_size > MAX_UPLOAD_BYTES:
-            raise ValueError("单个文件最大支持 50 MB。")
-        file_bytes = path.read_bytes()
-        observability.emit("upload.parsing", stage="extract", status="started", metadata={"file_bytes": len(file_bytes)})
-        extraction = _extract_uploaded_document(document["original_name"], file_bytes, document["kind"])
+        if content is None:
+            loaded = store.get_document(document_id)
+            if not loaded:
+                raise HTTPException(404, "材料不存在")
+            path = Path(loaded["stored_path"])
+            if path.stat().st_size > MAX_UPLOAD_BYTES:
+                raise ValueError("单个文件最大支持 50 MB。")
+            content = path.read_bytes()
+        observability.emit("upload.parsing", stage="extract", status="started", metadata={"file_bytes": len(content)})
+        extraction = _extract_uploaded_document(document["original_name"], content, document["kind"])
     except HTTPException:
         raise
     except Exception as exc:
@@ -2122,11 +2121,12 @@ def _process_cloud_document(document: dict[str, Any]) -> dict[str, Any]:
     store.update_document_extraction(
         document_id, extraction.text, extraction.status, extraction.warning, extraction.low_confidence_count,
         confirmed=template and extraction.status != "error", only_unprocessed=True,
+        expected_revision=document.get("review_revision"),
     )
     current = store.get_document(document_id, download=False)
     if not current:
         raise HTTPException(404, "材料不存在")
-    return _cloud_processing_result(current)
+    return _document_processing_result(current)
 
 
 @app.post("/api/documents/{document_id}/process")
@@ -2137,7 +2137,7 @@ def process_cloud_document(document_id: str) -> dict[str, Any]:
     if not document:
         raise HTTPException(status_code=404, detail="材料不存在")
     _safe_project(document["project_id"])
-    return _process_cloud_document(document)
+    return _process_uploaded_document(document)
 
 
 @app.patch("/api/documents/{document_id}/confirm")
