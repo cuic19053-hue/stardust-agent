@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import io
 import json
+import urllib.error
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
@@ -531,6 +532,36 @@ def test_concurrent_credit_reservations_cannot_overdraw_user_wallet(tmp_path):
 
     assert sum(result is not None for result in results) == 1
     assert store.get_workbench_credit_balance("user-a")["balance_micro_cny"] == 300_000
+
+
+@pytest.mark.parametrize("service_key", ["service-role", ""])
+@pytest.mark.parametrize(("sqlstate", "message", "status", "detail"), [
+    ("P0002", "voucher not found", 400, "未找到这张卡密"),
+    ("55000", "voucher not ready", 400, "这张卡密暂不能兑换"),
+    ("55000", "unexpected database condition", 503, "云端积分账本请求失败"),
+])
+def test_supabase_voucher_lookup_errors_on_redeem(monkeypatch, tmp_path, service_key, sqlstate, message, status, detail):
+    from proposal.supabase_store import SupabaseStore, request_identity
+
+    monkeypatch.setenv("WORKBENCH_BACKEND_SECRET", "test-backend-secret")
+    store = SupabaseStore("https://example.supabase.co", "publishable", tmp_path, service_key)
+    monkeypatch.setattr(server_app, "store", store)
+    monkeypatch.setattr(server_app, "_voucher_redemption_enabled", lambda: True)
+    lookup = "workbench_lookup_paired_voucher" if service_key else "workbench_backend_lookup_paired_voucher"
+
+    def fail_lookup(request, timeout):
+        assert request.full_url.endswith("/rpc/" + lookup)
+        body = io.BytesIO(json.dumps({"code": sqlstate, "message": message}).encode())
+        raise urllib.error.HTTPError(request.full_url, 500, "Database error", {}, body)
+
+    monkeypatch.setattr("proposal.supabase_store.supabase_urlopen", fail_lookup)
+    token = request_identity.set({"access_token": "user-jwt", "user_id": "user-123"})
+    try:
+        response = client.post("/api/pay/redeem", json={"code": "AGT1-00000000-00000000-00000000-00000000"})
+    finally:
+        request_identity.reset(token)
+    assert response.status_code == status
+    assert detail in response.json()["detail"]
 
 
 def test_supabase_begin_redemption_normalizes_rpc_id_field(monkeypatch, tmp_path):

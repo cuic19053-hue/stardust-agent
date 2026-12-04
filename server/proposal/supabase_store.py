@@ -218,15 +218,21 @@ class SupabaseStore:
                 error_data = json.loads(exc.read().decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError):
                 error_data = {}
-            if isinstance(error_data, dict) and error_data.get("code") == "54000":
+            error_code = error_data.get("code") if isinstance(error_data, dict) else None
+            if function.endswith("_lookup_paired_voucher"):
+                if error_code == "P0002":
+                    raise ValueError("未找到这张卡密。请核对店铺发放的完整卡密。") from exc
+                if error_code == "55000" and error_data.get("message") == "voucher not ready":
+                    raise ValueError("这张卡密暂不能兑换。请保留订单并联系店铺。") from exc
+            if error_code == "54000":
                 raise CreditRateLimitError("卡密兑换过于频繁，请一小时后再试。") from exc
-            if isinstance(error_data, dict) and error_data.get("code") == "23514":
+            if error_code == "23514":
                 raise InsufficientCreditsError("积分不足。请兑换卡密或切换自带 API Key。") from exc
-            if (isinstance(error_data, dict) and error_data.get("code") == "55000"
+            if (error_code == "55000"
                     and "reserve_usage" in function
                     and error_data.get("message") == "prior model charge pending review"):
                 raise PendingUsageError("有一笔模型用量正在核对，请稍后重试。") from exc
-            if isinstance(error_data, dict) and error_data.get("code") == "42501":
+            if error_code == "42501":
                 raise PermissionError("登录身份或服务端授权无效。") from exc
             raise RuntimeError(f"云端积分账本请求失败（HTTP {exc.code}）。") from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
