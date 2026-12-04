@@ -101,15 +101,31 @@ end $$;
 revoke all on function material_private.innovation_request_receipt(text,jsonb,text) from public, anon, authenticated;
 grant execute on function material_private.innovation_request_receipt(text,jsonb,text) to authenticated;
 
--- Keep the original invoker boundary, routine identity, defaults and grants.
--- Ordinary lookup remains authoritative for canonical keys across all tracks.
+-- Plan the new helper call only on the pilot path. SQL CASE would check its
+-- EXECUTE privilege even on legacy operations for a custom, non-pilot role.
+create function material_private.route_job_request(p_action text,p_args jsonb,p_secret text)
+returns jsonb language plpgsql security invoker set search_path='' as $$
+declare receipt jsonb;
+begin
+ if not has_function_privilege(current_user,'public.material_jobs_api(text,jsonb,text)','execute') then
+  raise exception 'material RPC permission denied' using errcode='42501';
+ end if;
+ if p_action='innovation_submit' then
+  return material_private.innovation_request_receipt(p_action,p_args,p_secret);
+ end if;
+ receipt := material_private.jobs_api(p_action,p_args,p_secret);
+ if p_action='find' and receipt is null and has_function_privilege(current_user,
+       'material_private.innovation_request_receipt(text,jsonb,text)','execute') then
+  return material_private.innovation_request_receipt('find',p_args,p_secret);
+ end if;
+ return receipt;
+end $$;
+-- This dispatcher runs entirely with caller privileges, including old private
+-- RPC revokes. Custom callers with existing grants keep their legacy commands.
+grant execute on function material_private.route_job_request(text,jsonb,text) to public;
+
 create or replace function public.material_jobs_api(p_action text,p_args jsonb,p_secret text default null)
 returns jsonb language sql security invoker set search_path='' as $$
- select case p_action
-  when 'innovation_submit' then material_private.innovation_request_receipt(p_action,p_args,p_secret)
-  when 'find' then coalesce(material_private.jobs_api(p_action,p_args,p_secret),
-                            material_private.innovation_request_receipt(p_action,p_args,p_secret))
-  else material_private.jobs_api(p_action,p_args,p_secret)
- end
+ select material_private.route_job_request(p_action,p_args,p_secret)
 $$;
 commit;
