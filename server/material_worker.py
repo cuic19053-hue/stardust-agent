@@ -39,6 +39,8 @@ from proposal.retrieval import ProjectRetriever
 
 log = logging.getLogger("material_worker")
 
+SNAPSHOT_CONFLICT = "任务中的材料与检索片段版本不一致，请刷新材料后重新提交。"
+
 # A heartbeat only renews a lease; retrying it cannot restart model inference.
 # Three bounded attempts fit within the current 120-second lease even when
 # each cloud RPC uses its 20-second network timeout.
@@ -225,6 +227,36 @@ def transfer(url, *, upload=None):
     return data
 
 
+def _restore_snapshot_chunks(store, payload):
+    documents = {d["id"]: d for d in payload.get("documents", [])
+                 if d.get("confirmed") and d.get("confirmation_origin") == "user" and d["kind"] != "template"}
+    by_document = {}
+    for chunk in payload.get("chunks", []):
+        document_id = chunk["document_id"]
+        if document_id in documents:
+            by_document.setdefault(document_id, []).append(chunk)
+
+    for document_id, chunks in by_document.items():
+        text = documents[document_id].get("extracted_text", "")
+        body = " ".join(text.split())
+        for chunk in chunks:
+            passage = " ".join(chunk["content"].split())
+            if not passage or passage not in body:
+                raise MaterialConflict(SNAPSHOT_CONFLICT)
+        # Preserve frozen citation labels, boundaries and vectors from older chunkers.
+        store.replace_chunks(document_id, chunks, expected_text=text)
+
+    snapshot = payload.get("private_retrieval")
+    if isinstance(snapshot, dict) and isinstance(snapshot.get("result"), dict):
+        for hit in snapshot["result"].get("results", []):
+            candidates = by_document.get(hit.get("document_id"), [])
+            # Hydration allocates new IDs. Bind cached hits to the submitted rows.
+            if not any(chunk["content"] == hit.get("text") and chunk["source_ref"] == hit.get("source_ref")
+                       and (not hit.get("chunk_id") or hit["chunk_id"] == chunk.get("id"))
+                       for chunk in candidates):
+                raise MaterialConflict(SNAPSHOT_CONFLICT)
+
+
 def hydrate(job, folder, local_source=None):
     """Install only this immutable project into an isolated temporary store."""
     payload = job["payload"]
@@ -267,11 +299,7 @@ def hydrate(job, folder, local_source=None):
         db.execute("UPDATE projects SET template_document_id=? WHERE id=?", (project.get("template_document_id"),project_id))
     for message in payload.get("messages", []):
         store.add_message(project_id, message["role"], message["content"])
-    for doc in payload.get("documents", []):
-        if not doc.get("confirmed"):
-            continue
-        chunks = [c for c in payload.get("chunks", []) if c.get("document_id") == doc["id"]]
-        store.replace_chunks(doc["id"], chunks)
+    _restore_snapshot_chunks(store, payload)
     diagrams = []
     for figure in project["diagrams"]:
         if not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", figure["id"]):
@@ -527,6 +555,7 @@ def run_one(local_store=None, queue=None):
         code, status = error_code(exc)
         log.warning("job=%s error_code=%s upstream_status=%s", job["id"], code, status)
         public_errors = {
+            SNAPSHOT_CONFLICT,
             "中文字体不可用，拒绝生成可能乱码的图片",
             "指定字体缺少图表所需字形，请更换有授权的完整中文字体",
             "原始底图不可用", "真实上传图片不存在", "图片尺寸超限",

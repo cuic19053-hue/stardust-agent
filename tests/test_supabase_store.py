@@ -195,7 +195,8 @@ def test_cloud_registration_is_idempotent_and_can_skip_downloading(monkeypatch, 
     assert not Path(result["stored_path"]).exists()
 
 
-def test_cloud_chunk_replace_is_single_atomic_rpc_with_text_hash(monkeypatch, tmp_path):
+@pytest.mark.parametrize("revision_kwargs", [{}, {"expected_revision": None}, {"expected_revision": 0}])
+def test_cloud_chunk_replace_is_single_atomic_rpc_with_text_hash(monkeypatch, tmp_path, revision_kwargs):
     import hashlib
     store = SupabaseStore("https://example.supabase.co", "public-test", tmp_path)
     calls = []
@@ -206,28 +207,50 @@ def test_cloud_chunk_replace_is_single_atomic_rpc_with_text_hash(monkeypatch, tm
     text = "用户确认的原始文字"
     chunks = [{"source_ref": "第 1 段", "content": "原始文字", "embedding": [0.1] * 1024,
                "embedding_model": "bge-m3", "embedding_revision": "test-revision"}]
-    store.replace_chunks("doc-1", chunks, expected_text=text)
+    store.replace_chunks("doc-1", chunks, expected_text=text, **revision_kwargs)
     assert len(calls) == 1 and calls[0][0:2] == ("rpc/rag_replace_project_chunks", "POST")
     payload = calls[0][3]
     assert payload["p_expected_sha256"] == hashlib.sha256(text.encode()).hexdigest()
+    if revision_kwargs.get("expected_revision") is None:
+        assert set(payload) == {"p_document_id", "p_expected_sha256", "p_chunks"}
+    else:
+        assert payload["p_expected_revision"] == 0
     assert payload["p_chunks"][0]["embedding_revision"] == "test-revision"
     assert len(payload["p_chunks"][0]["embedding"]) == 1024
     with pytest.raises(ValueError, match="原始文字"):
         store.replace_chunks("doc-1", chunks)
 
 
-def test_cloud_chunk_replace_maps_conflict_without_overwrite(monkeypatch, tmp_path):
+@pytest.mark.parametrize("expected_text,revision", [("校对文字", None), ("校对文字", 0), ("", 4), (None, 7), (None, None)])
+def test_cloud_empty_chunk_replace_uses_guarded_rpc(monkeypatch, tmp_path, expected_text, revision):
+    import hashlib
+    store = SupabaseStore("https://example.supabase.co", "public-test", tmp_path)
+    calls = []
+    monkeypatch.setattr(store, "_rest", lambda route, method, payload: calls.append((route, method, payload)))
+    store.replace_chunks("doc-1", [], expected_text=expected_text, expected_revision=revision)
+    digest = hashlib.sha256(expected_text.encode()).hexdigest() if expected_text is not None else None
+    assert calls == [("rpc/rag_replace_project_chunks", "POST", {
+        "p_document_id": "doc-1", "p_expected_sha256": digest,
+        "p_expected_revision": revision, "p_chunks": [],
+    })]
+
+
+@pytest.mark.parametrize("chunks", [[], [{"source_ref": "第 1 段", "content": "内容"}]])
+def test_cloud_chunk_replace_maps_conflict_without_overwrite(monkeypatch, tmp_path, chunks):
     import urllib.error
     from proposal.materials import MaterialConflict
     store = SupabaseStore("https://example.supabase.co", "public-test", tmp_path)
-    def conflict(*_args, **_kwargs):
+    calls = []
+    def conflict(route, method, payload):
+        calls.append((route, method, payload["p_expected_revision"]))
         try:
             raise urllib.error.HTTPError("https://example.supabase.co/rpc", 409, "conflict", {}, None)
         except urllib.error.HTTPError as exc:
             raise RuntimeError("云端数据请求失败") from exc
     monkeypatch.setattr(store, "_rest", conflict)
     with pytest.raises(MaterialConflict):
-        store.replace_chunks("doc-1", [{"source_ref":"第 1 段", "content":"内容"}], expected_text="内容")
+        store.replace_chunks("doc-1", chunks, expected_text="内容", expected_revision=9)
+    assert calls == [("rpc/rag_replace_project_chunks", "POST", 9)]
 
 
 def test_automatic_ocr_only_updates_unconfirmed_unfinished_rows(monkeypatch, tmp_path):

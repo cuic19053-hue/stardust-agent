@@ -22,6 +22,7 @@ from .materials import (
     MaterialConflict, Requirement, RULES, TRACKING, enabled, material_view, digest, prepare_update, worker_ready,
 )
 from .model_config_security import encrypt_config
+from .storage import DOCUMENT_HEADER_COLUMNS
 from .chat_drafts import require_export_content
 from . import observability as obs
 
@@ -60,6 +61,24 @@ class JobInput(BaseModel):
 
 class ApplyInput(BaseModel):
     use_unreviewed_draft: bool = False
+
+
+def _material_headers(documents):
+    return [tuple(doc[key] for key in DOCUMENT_HEADER_COLUMNS)
+            for doc in sorted(documents, key=lambda doc: doc["id"])]
+
+
+def _check_material_snapshot(store, project_id, payload):
+    # Reviews can commit before the project revision advances. Index-only rebuilds
+    # also replace chunk IDs without changing the document review revision.
+    chunks = {row["id"]: (row["document_id"], row["source_ref"], row["content"]) for row in payload["chunks"]}
+    results = payload.get("private_retrieval", {}).get("result", {}).get("results", [])
+    if (len(chunks) != len(payload["chunks"])
+            or any(chunks.get(hit["chunk_id"]) != (hit.get("document_id"), hit.get("source_ref"), hit.get("text"))
+                   for hit in results)
+            or chunks.keys() != set(store.confirmed_chunk_ids(project_id))
+            or _material_headers(payload["documents"]) != _material_headers(store.document_headers(project_id))):
+        raise MaterialConflict("提交期间材料或检索索引已变化，请刷新后重试。")
 
 
 def signed_url(store, path: str, *, upload=False) -> str:
@@ -168,10 +187,12 @@ def register_material_api(app, get_store, validate_config, get_retriever=None):
         store, project = project_for(project_id)
         if not worker_ready():
             raise HTTPException(503, "材料 Worker 尚未启用，不能提交长任务")
+        documents = None
         if payload.kind == "export":
             from .exporter import ensure_grant_income_export_safe
+            documents = store.list_documents(project_id)
             try:
-                ensure_grant_income_export_safe(store, project, store.list_documents(project_id))
+                ensure_grant_income_export_safe(store, project, documents)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from None
         queue = MaterialJobs(store)
@@ -186,6 +207,8 @@ def register_material_api(app, get_store, validate_config, get_retriever=None):
                 raise HTTPException(422, str(exc)) from None
         if payload.revision != project.get("material_revision", 0):
             raise HTTPException(409, "项目已变化，请刷新后重试")
+        if documents is None:
+            documents = store.list_documents(project_id)
         spec = None
         if payload.kind in {"section", "plan"}:
             if not project["state"].get("outline_confirmed") or payload.target not in {s["id"] for s in project["outline"]}:
@@ -196,7 +219,7 @@ def register_material_api(app, get_store, validate_config, get_retriever=None):
                 raise HTTPException(422, "请先保存并确认该图表计划")
             spec = FigureSpec.model_validate(plan)
             if spec.renderer == "upload":
-                document = next((d for d in store.list_documents(project_id) if d["id"] == spec.document_id), None)
+                document = next((d for d in documents if d["id"] == spec.document_id), None)
                 if not document or not document.get("content_type", "").startswith("image/"):
                     raise HTTPException(422, "请选择当前项目的真实上传图片")
         model_call = payload.kind in {"section", "outline", "plan"} or (spec is not None and spec.renderer == "gpt")
@@ -223,7 +246,7 @@ def register_material_api(app, get_store, validate_config, get_retriever=None):
             "job_id": identifier, "owner_id": owner, "project": copy.deepcopy(project),
             "base_revision": project.get("material_revision", 0),
             "input_snapshot": material_view(project)["snapshot"],
-            "documents": store.list_documents(project_id),
+            "documents": documents,
             "chunks": store.chunks_for_project(project_id),
             # Export privacy preferences use the same 200-message scope as
             # the synchronous exporter and must survive worker hydration.
@@ -252,7 +275,9 @@ def register_material_api(app, get_store, validate_config, get_retriever=None):
             if query:
                 found = get_retriever().search(project_id, query, top_k=top_k)
                 if found.get("retrieval_mode") == "hybrid":
-                    job_payload["private_retrieval"] = {"query": query, "result": found}
+                    # Only identified passages can be bound to the submitted index.
+                    hits = [hit for hit in found["results"] if hit.get("chunk_id")]
+                    job_payload["private_retrieval"] = {"query": query, "result": {**found, "results": hits}}
         if model_call:
             if config.get("provider") == "preset":
                 job_payload["config"] = {"provider": "preset"}
@@ -310,6 +335,7 @@ def register_material_api(app, get_store, validate_config, get_retriever=None):
             job_payload["local_root"] = str(store.files_dir.resolve())
         if len(json.dumps(job_payload, ensure_ascii=False).encode()) > 7_000_000:
             raise HTTPException(413, "本次上下文过大，请拆分项目资料后再提交；尚未调用模型")
+        _check_material_snapshot(store, project_id, job_payload)
         return queue.submit(project_id, payload.kind, payload.target, job_payload, payload.idempotency_key)
 
     @router.get("/jobs/by-request/{request_id}")

@@ -137,15 +137,17 @@ def test_remote_compatibility_retrieval_is_scoped_and_does_not_hide_materials(mo
     calls = []
     rows = []
     def rest(table, **kwargs):
-        calls.append((table, kwargs.get("params")))
-        return rows
+        params = dict(kwargs["params"])
+        calls.append((table, params))
+        offset = int(params.get("offset", 0))
+        return rows[offset:offset + int(params.get("limit", 500))]
     monkeypatch.setattr(store, "_rest", rest)
     class NoEmbed(Embed):
         def embed(self, texts):
             raise AssertionError("空项目无需嵌入")
     assert ProjectRetriever(store, NoEmbed()).search("project-a", "研究背景")["retrieval_mode"] == "empty"
-    assert ("project_id", "eq.project-a") in calls[0][1]
-    assert ("documents.confirmation_origin", "eq.user") in calls[0][1]
+    assert calls[0][1]["project_id"] == "eq.project-a"
+    assert calls[0][1]["documents.confirmation_origin"] == "eq.user"
     rows.append({**chunk("a", "项目研究背景", [1.0, 0.0]), "embedding_json": [1.0, 0.0], "documents": {}})
     result = ProjectRetriever(store, Embed()).search("project-a", "研究背景")
     assert [item["chunk_id"] for item in result["results"]] == ["a"]

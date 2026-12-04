@@ -176,6 +176,7 @@ class Store:
                     created_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_chunks_project ON chunks(project_id);
+                CREATE INDEX IF NOT EXISTS idx_chunks_document ON chunks(document_id);
                 CREATE TABLE IF NOT EXISTS messages (
                     id TEXT PRIMARY KEY,
                     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -429,6 +430,24 @@ class Store:
                           ON documents(project_id, created_at, id)
                           WHERE kind='official' AND confirmed=1 AND confirmation_origin='user'""")
             db.execute("CREATE TABLE IF NOT EXISTS local_schema_migrations (name TEXT PRIMARY KEY)")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS invalidate_reviewed_document_chunks
+                          AFTER UPDATE OF extracted_text, confirmed, confirmation_origin, kind, project_id ON documents
+                          WHEN OLD.extracted_text IS NOT NEW.extracted_text OR OLD.confirmed IS NOT NEW.confirmed
+                            OR OLD.confirmation_origin IS NOT NEW.confirmation_origin OR OLD.kind IS NOT NEW.kind
+                            OR OLD.project_id IS NOT NEW.project_id
+                          BEGIN DELETE FROM chunks WHERE document_id=NEW.id; END""")
+            if db.execute("INSERT OR IGNORE INTO local_schema_migrations VALUES ('invalidate_stale_chunks')").rowcount:
+                # Older chunkers folded paragraph whitespace and retained verbatim spans.
+                db.create_function("normalized_passage", 1, lambda text: " ".join(text.split()), deterministic=True)
+                db.execute("""WITH reviewed AS MATERIALIZED (
+                                  SELECT id, project_id, normalized_passage(extracted_text) AS body FROM documents d
+                                  WHERE confirmed=1 AND confirmation_origin='user' AND kind!='template'
+                                    AND EXISTS (SELECT 1 FROM chunks c WHERE c.document_id=d.id)
+                              )
+                              DELETE FROM chunks WHERE NOT EXISTS (
+                                  SELECT 1 FROM reviewed d WHERE d.id=chunks.document_id AND d.project_id=chunks.project_id
+                                    AND instr(d.body, nullif(normalized_passage(chunks.content), ''))>0
+                              )""")
             if db.execute("INSERT OR IGNORE INTO local_schema_migrations VALUES ('reviewed_notice_sources')").rowcount:
                 projects = db.execute("""SELECT id FROM projects WHERE state_json LIKE '%"official_sources"%'
                                          UNION SELECT project_id FROM documents WHERE kind='official' AND confirmed=1""").fetchall()
@@ -691,20 +710,20 @@ class Store:
                 pass
         return saved
 
-    def replace_chunks(self, document_id: str, chunks: list[dict[str, Any]], *, expected_text: str | None = None) -> None:
+    def replace_chunks(self, document_id: str, chunks: list[dict[str, Any]], *,
+                       expected_text: str | None = None, expected_revision: int | None = None) -> None:
+        from .materials import MaterialConflict
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            doc = db.execute(
-                "SELECT id,project_id,original_name,extracted_text,confirmed,confirmation_origin,kind FROM documents WHERE id=?",
-                (document_id,),
-            ).fetchone()
+            doc = db.execute("SELECT * FROM documents WHERE id=?", (document_id,)).fetchone()
+            guarded = expected_text is not None or expected_revision is not None
             if not doc:
+                if guarded:
+                    raise MaterialConflict("材料已移除，请重新核对。")
                 return
-            if expected_text is not None and (
-                not doc["confirmed"] or doc["confirmation_origin"] != "user" or doc["kind"] == "template"
-                or doc["extracted_text"] != expected_text
-            ):
-                from .materials import MaterialConflict
+            if guarded and (not doc["confirmed"] or doc["confirmation_origin"] != "user" or doc["kind"] == "template"
+                            or (expected_text is not None and doc["extracted_text"] != expected_text)
+                            or (expected_revision is not None and doc["review_revision"] != expected_revision)):
                 raise MaterialConflict("材料已更改或未确认，请重新核对后索引。")
             self._write_document_chunks(db, doc, chunks)
 

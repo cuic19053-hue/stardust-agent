@@ -514,14 +514,8 @@ class SupabaseStore:
         return self._document_row(rows[0], download=download) if rows else None
 
     def list_documents(self, project_id: str, download: bool = False) -> list[dict[str, Any]]:
-        rows = self._rest(
-            "documents",
-            params=[
-                ("select", "*"),
-                ("project_id", f"eq.{project_id}"),
-                ("order", "created_at.asc"),
-            ],
-        )
+        rows = self._project_rows("documents", {"select": "*", "project_id": f"eq.{project_id}",
+                                                "order": "created_at.asc,id.asc"})
         return [self._document_row(row, download=download) for row in rows]
 
     def _project_rows(self, table, params):
@@ -550,6 +544,9 @@ class SupabaseStore:
 
     def confirmed_chunk_ids(self, project_id: str) -> list[str]:
         return [r["id"] for r in self._confirmed_chunks(project_id, "id")]
+
+    def chunks_for_project(self, project_id: str) -> list[dict[str, Any]]:
+        return self.turn_chunks(project_id)
 
     def turn_chunks(self, project_id: str) -> list[dict[str, Any]]:
         results = []
@@ -722,20 +719,24 @@ class SupabaseStore:
                     pass
         return saved
 
-    def replace_chunks(self, document_id: str, chunks: list[dict[str, Any]], *, expected_text: str | None = None) -> None:
-        if not chunks:
-            # Revocation must also work while the document is unconfirmed.
-            self._rest("chunks", "DELETE", params=[("document_id", f"eq.{document_id}")])
-            return
-        if expected_text is None:
+    def replace_chunks(
+        self, document_id: str, chunks: list[dict[str, Any]], *,
+        expected_text: str | None = None, expected_revision: int | None = None,
+    ) -> None:
+        """Publish under the document lock. Pass the pre-index review revision to detect ABA."""
+        if chunks and expected_text is None:
             raise ValueError("云端索引需要提供已确认材料的原始文字。")
+        digest = hashlib.sha256(expected_text.encode("utf-8")).hexdigest() if expected_text is not None else None
+        payload = {
+            "p_document_id": document_id,
+            "p_expected_sha256": digest,
+            "p_chunks": self._review_chunk_rows(chunks),
+        }
+        # Omit the fourth name entirely for callers supported by the original RPC.
+        if not chunks or expected_revision is not None:
+            payload["p_expected_revision"] = expected_revision
         try:
-            self._rest(
-                "rpc/rag_replace_project_chunks", "POST",
-                payload={"p_document_id": document_id,
-                         "p_expected_sha256": hashlib.sha256(expected_text.encode("utf-8")).hexdigest(),
-                         "p_chunks": self._review_chunk_rows(chunks)},
-            )
+            self._rest("rpc/rag_replace_project_chunks", "POST", payload=payload)
         except RuntimeError as exc:
             if isinstance(exc.__cause__, urllib.error.HTTPError) and exc.__cause__.code == 409:
                 from .materials import MaterialConflict
@@ -784,26 +785,6 @@ class SupabaseStore:
                 "p_limit": 30,
             },
         )
-
-    def chunks_for_project(self, project_id: str) -> list[dict[str, Any]]:
-        rows = self._rest(
-            "chunks",
-            params=[
-                ("select", "*,documents!inner(confirmed,kind)"),
-                ("project_id", f"eq.{project_id}"),
-                ("documents.project_id", f"eq.{project_id}"),
-                ("documents.confirmed", "eq.true"),
-                ("documents.confirmation_origin", "eq.user"),
-                ("documents.kind", "neq.template"),
-            ],
-        )
-        results = []
-        for row in rows:
-            item = dict(row)
-            item["embedding"] = self._json(item.pop("embedding_json", None), [])
-            item.pop("documents", None)
-            results.append(item)
-        return results
 
     def add_message(self, project_id: str, role: str, content: str) -> None:
         self._rest(
