@@ -50,6 +50,8 @@ class CloudIdentityTest {
 
     @Test void documentWorkerCredentialIsRestrictedToLifecycleCommands() throws Exception {
         String worker = "worker-only-local-test-credential-0123456789";
+        api.perform(post("/v1/worker/heartbeat").header("X-Stardust-Business", worker))
+                .andExpect(status().isUnauthorized());
         for (String action : new String[]{"/v1/session", "/v1/tasks/submit", "/v1/worker/settle"}) {
             api.perform(post(action).header("X-Stardust-Business", worker))
                     .andExpect(status().isForbidden());

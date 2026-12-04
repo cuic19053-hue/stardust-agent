@@ -77,7 +77,14 @@ public class CloudIdentity extends OncePerRequestFilter {
             reject(res, 404, "未找到操作");
             return;
         }
-        if (!path.startsWith("/v1/worker/") && !path.startsWith("/v1/auth/")) {
+        if (path.startsWith("/v1/worker/")) {
+            try {
+                token(req.getHeader("Authorization"));
+            } catch (ResponseStatusException e) {
+                reject(res, 401, "缺少 Worker 凭据");
+                return;
+            }
+        } else if (!path.startsWith("/v1/auth/")) {
             try {
                 var user = supabase.user(token(req.getHeader("Authorization")));
                 String id = user.path("id").asText("");
