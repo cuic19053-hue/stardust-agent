@@ -2,7 +2,7 @@
 
 这个单用户本地版本让 Spring Boot 接收现有工作台的浏览器请求。大创章节的生成、轮询、额度预留、回执结算和版本冲突由 Java 处理。上传、目录编辑、手动保存、版本恢复、Word 渲染和其他赛道的现有接口，由 Java 网关转发给原 FastAPI 应用。
 
-Vercel 上的工作台由 FastAPI 校验 Supabase 会话。下方启动器会为本机 Java 网关与 Python 后端生成临时令牌 `STARDUST_LOCAL_GATEWAY_TOKEN`，仅在本地模式启用该校验。
+云端多用户服务使用 Supabase 会话与云端账本，见 [Spring Boot 云端业务模块](../cloud-business/README.md)。下方启动器会为本机 Java 网关与 Python 后端生成临时令牌 `STARDUST_LOCAL_GATEWAY_TOKEN`，仅在本地模式启用该校验。
 
 ## 在本机启动
 
