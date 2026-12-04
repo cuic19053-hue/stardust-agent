@@ -150,14 +150,18 @@ def test_repeated_render_shares_pending_preview_and_ignores_its_late_result(page
     student, a, b, first, second = projects
     old = seed(student, a, first)
     seed(student, b, second)
-    held = []
-    page.route(f"**/documents/{old}/file", lambda route: held.append(route))
     open_photos(page, student, b)
     image_width(page, 3)
+    # Startup may already have previewed A before the first click on B.
+    held = []
+    page.route(f"**/documents/{old}/file", lambda route: held.append(route))
     open_photos(page, student, a)
     expect(page.locator("#leaderPhotoPreview")).to_contain_text("正在加载")
-    with page.expect_response(lambda r: r.url.endswith("/projects/" + a)):
-        page.locator(f'.project-item[data-id="{a}"]').click()
+    # Wait for A's second render to reach the DOM while its photo is still pending.
+    refreshed_title = "照片甲（已更新）"
+    student.patch(f"/api/projects/{a}", json={"title": refreshed_title}).raise_for_status()
+    page.locator(f'.project-item[data-id="{a}"]').click()
+    expect(page.locator("#projectHeading")).to_have_text(refreshed_title)
     open_photos(page, student, b)
     image_width(page, 3)
     assert len(held) == 1
