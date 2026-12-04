@@ -85,9 +85,9 @@
       const draft = editing?.owner === owner ? editing : readRecovery(key, owner);
       const saved = project.sections?.[sid] ?? "";
       if (!draft?.content.trim() || draft.content === saved) return null;
-      // After a lost save response, the submitted text may already be the saved base.
-      const base = draft.submitted === saved ? saved : draft.base;
-      return draft.content === base ? null : draft.content;
+      // Reverting to the base after an unconfirmed save is also a local edit.
+      if (draft.content === draft.base && draft.submitted === undefined) return null;
+      return draft.content;
     }
 
     function removeProject(projectId) {

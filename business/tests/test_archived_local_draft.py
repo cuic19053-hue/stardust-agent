@@ -1,7 +1,7 @@
 """Read-only access to a removed chapter's tab-local manuscript in the outline."""
 import json
 
-from test_chapter_ui import expect, open_drafts, page, project
+from test_chapter_ui import action, expect, open_drafts, page, project
 from test_workbench import password, workbench
 
 
@@ -42,8 +42,8 @@ def test_removed_chapter_keeps_this_tabs_manuscript_through_reload(page, workben
     assert before["sections"]["second"] == saved_content
     assert student.get(path + "/chapter-jobs/active").raise_for_status().json() == {"jobs": []}
 
-    # Reopening the project exercises live editor memory. A reload then uses only session storage.
-    page.locator(f'.project-item[data-id="{pid}"]').click()
+    # The generation preflight discovers the removal before submitting any job.
+    action(page, "second", "生成草稿").click()
     for reload_tab in (False, True):
         if reload_tab:
             page.reload(wait_until="domcontentloaded")
@@ -79,7 +79,7 @@ def test_archive_ignores_empty_stale_and_foreign_recovery(page, workbench):
         "unchanged": {"base": "过时正文", "content": "过时正文"},
         "malformed": {"base": 7, "content": "无效记录"},
     }
-    removed_ids = [*records, "foreign", "missing"]
+    removed_ids = [*records, "foreign", "missing", "reverted"]
     keep = [{"id": "keep", "title": "保留章"}]
     rows = keep + [{"id": sid, "title": sid} for sid in removed_ids]
     student.put(path + "/outline", json={"outline": rows}).raise_for_status()
@@ -92,13 +92,18 @@ def test_archive_ignores_empty_stale_and_foreign_recovery(page, workbench):
     foreign = json.dumps({"base": saved, "content": "私有手稿"})
     entries[f"{prefix}{pid}\0foreign\0user:other"] = foreign
     entries[f"{prefix}{other_pid}\0foreign\0local"] = foreign
+    # The save landed after the user typed the original text back into the editor.
+    entries[f"{prefix}{pid}\0reverted\0local"] = json.dumps({
+        "base": "改回的原文", "submitted": saved, "content": "改回的原文",
+    })
     page.evaluate("entries => Object.entries(entries).forEach(([k, v]) => sessionStorage.setItem(k, v))", entries)
     page.reload(wait_until="domcontentloaded")
     archive = open_archive(page)
     for sid in removed_ids:
         expect(archive.get_by_role("button", name=f"恢复「{sid}」")).to_be_visible()
-    expect(archive.locator("pre")).to_have_count(0)
-    expect(archive.get_by_text("本页未保存稿", exact=False)).to_have_count(0)
+    expect(archive.locator("details > summary")).to_have_text(["查看「reverted」的本页未保存稿"])
+    archive.get_by_text("查看「reverted」的本页未保存稿").click()
+    expect(archive.locator("pre")).to_have_text("改回的原文")
 
 
 def test_archive_query_is_scoped_in_memory_and_after_refresh(page, workbench):
