@@ -15,6 +15,7 @@ from typing import Any
 from .credit_security import workbench_voucher_digest
 from .models_config import DEFAULT_INITIAL_CREDITS
 from .billing_policy import TRIAL_REGISTRATION_CUTOFF, normalize_trial_wallet
+from .notice_citations import notice_citation_state
 
 
 class CreditRateLimitError(RuntimeError):
@@ -424,6 +425,15 @@ class Store:
         with self.connect() as db:
             if "material_revision" not in {r["name"] for r in db.execute("PRAGMA table_info(projects)")}:
                 db.execute("ALTER TABLE projects ADD COLUMN material_revision INTEGER NOT NULL DEFAULT 0")
+            db.execute("""CREATE INDEX IF NOT EXISTS idx_confirmed_official_project
+                          ON documents(project_id, created_at, id)
+                          WHERE kind='official' AND confirmed=1 AND confirmation_origin='user'""")
+            db.execute("CREATE TABLE IF NOT EXISTS local_schema_migrations (name TEXT PRIMARY KEY)")
+            if db.execute("INSERT OR IGNORE INTO local_schema_migrations VALUES ('reviewed_notice_sources')").rowcount:
+                projects = db.execute("""SELECT id FROM projects WHERE state_json LIKE '%"official_sources"%'
+                                         UNION SELECT project_id FROM documents WHERE kind='official' AND confirmed=1""").fetchall()
+                for project in projects:
+                    self._refresh_notice_citations(db, project["id"], "")
 
     @staticmethod
     def _decode_json(value: str, fallback: Any) -> Any:
@@ -518,8 +528,19 @@ class Store:
         return self._project_row(row)
 
     @staticmethod
-    def _write_project_fields(db: sqlite3.Connection, previous: dict, fields: dict) -> None:
+    def _write_project_fields(db: sqlite3.Connection, previous: dict, fields: dict, *, previous_notice_text=None) -> bool:
         from .materials import enabled, prepare_update
+        state = fields.get("state", previous["state"])
+        if previous_notice_text is not None or ("state" in fields and
+                (state.get("official_sources") or previous["state"].get("official_sources"))):
+            notices = db.execute("""SELECT id, original_name, extracted_text FROM documents WHERE project_id=?
+                                    AND kind='official' AND confirmed=1 AND confirmation_origin='user'
+                                    ORDER BY created_at, id""", (previous["id"],))
+            reconciled = notice_citation_state(state, notices, previous_notice_text)
+            if reconciled is not state:
+                fields = {**fields, "state": reconciled}
+            if not fields:
+                return False
         if enabled(previous) or enabled({**previous, **fields}):
             fields = prepare_update(previous, fields)
         allowed = {"title", "level", "discipline", "school", "state", "outline", "sections",
@@ -535,6 +556,13 @@ class Store:
                 f"UPDATE projects SET {','.join(updates)}, material_revision=material_revision+1, updated_at=? WHERE id=?",
                 [*values, utc_now(), previous["id"]],
             )
+            return True
+        return False
+
+    def _refresh_notice_citations(self, db, project_id, previous_text):
+        row = db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
+        if row:
+            self._write_project_fields(db, self._project_row(row), {}, previous_notice_text=previous_text)
 
     def add_document(
         self,
@@ -615,12 +643,17 @@ class Store:
             condition += " AND review_revision=?"
             values.append(expected_revision)
         with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            notice = db.execute("""SELECT project_id, extracted_text FROM documents WHERE id=? AND kind='official'
+                                   AND (confirmed=1 OR ?)""", (document_id, confirmed and confirmed_by_user)).fetchone()
             changed = db.execute(
                 """UPDATE documents SET extracted_text=?, extraction_status=?,
                 extraction_warning=?, low_confidence_count=?, confirmed=?, confirmation_origin=?,
                 review_revision=review_revision+1 WHERE id=?""" + condition,
                 values,
             ).rowcount
+            if changed and notice:
+                self._refresh_notice_citations(db, notice["project_id"], notice["extracted_text"])
         if not changed:
             return False
         from .materials import touch_document
@@ -646,6 +679,8 @@ class Store:
                 (text, status, int(confirmed), "user" if confirmed else "", document_id),
             )
             self._write_document_chunks(db, doc, chunks)
+            if doc["kind"] == "official":
+                self._refresh_notice_citations(db, doc["project_id"], doc["extracted_text"])
             saved = self._document_row(db.execute("SELECT * FROM documents WHERE id=?", (document_id,)).fetchone())
         # Use the latest row for material tracking if another review committed after this transaction.
         current = self.get_document(document_id)
@@ -750,17 +785,16 @@ class Store:
             doc = self._document_row(row)
             project_id = doc["project_id"]
             project = self._project_row(db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone())
-            fields = document_removal_fields(project, doc)
+            db.execute("DELETE FROM documents WHERE id=?", (document_id,))
+            fields = document_removal_fields(project, doc, notice_links_managed=True)
             state = fields.get("state", project["state"])
             sources = dict(state.get("_material_sources", {}))
             if enabled(project) or document_id in sources:
                 sources.pop(document_id, None)
                 fields["state"] = {**state, "_material_sources": sources}
-            if fields:
-                self._write_project_fields(db, project, fields)
-            else:
+            previous_text = doc["extracted_text"] if doc["kind"] == "official" else None
+            if not self._write_project_fields(db, project, fields, previous_notice_text=previous_text):
                 db.execute("UPDATE projects SET updated_at=? WHERE id=?", (utc_now(), project_id))
-            db.execute("DELETE FROM documents WHERE id=?", (document_id,))
             shared = db.execute("SELECT 1 FROM documents WHERE stored_path=? LIMIT 1", (doc["stored_path"],)).fetchone()
             if not shared:
                 path = Path(doc["stored_path"])

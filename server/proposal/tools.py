@@ -584,7 +584,13 @@ class ProposalTools:
         state["confirmed_facts"] = facts
         state["fact_sources"] = fact_sources
         state[key] = facts[key]
-        self.store.update_project(project_id, state=state)
+        from .materials import MaterialConflict
+        try:
+            updated = self.store.update_project(project_id, state=state, expected_revision=project["material_revision"])
+        except MaterialConflict as exc:
+            return {"error": str(exc)}
+        if not updated:
+            return {"error": "找不到这个项目。"}
         return {"success": True, "key": key, "value": facts[key], "source_quote": fact_sources[key]}
 
     def validate_project(self, project_id: str) -> dict[str, Any]:

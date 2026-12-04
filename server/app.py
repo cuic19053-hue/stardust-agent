@@ -49,6 +49,7 @@ if str(SERVER_DIR) not in sys.path:
 from proposal import deepseek_fallback, review_standby
 from proposal.agent import DEFINITE_HTTP_REJECTIONS, ModelUnavailable, OllamaAgent, _watch_stream_deadline
 from proposal.document_selection import document_removal_fields
+from proposal.notice_citations import document_citation
 from proposal.documents import ALLOWED_EXTENSIONS, MAX_UPLOAD_BYTES, Extraction, extract_file
 from proposal.export_api import register_export_api
 from proposal import fact_updates, observability, student_intake_workbench as intake
@@ -2182,27 +2183,6 @@ def confirm_document(document_id: str, payload: ConfirmDocument) -> dict[str, An
         raise HTTPException(503, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    if payload.confirmed and document["kind"] == "official":
-        match = re.search(r"\[来源链接\]\s*(https://\S+)", text)
-        if match:
-            project = store.get_project(document["project_id"])
-            state_data = dict(project["state"]) if project else {}
-            sources = list(state_data.get("official_sources", []))
-            if not any(item.get("url") == match.group(1) for item in sources if isinstance(item, dict)):
-                sources.append(
-                    {
-                        "title": document["original_name"].removesuffix(".txt"),
-                        "url": match.group(1),
-                        "source_type": "official",
-                    }
-                )
-            state_data["official_sources"] = sources
-            if project:
-                try:
-                    store.update_project(document["project_id"], state=state_data,
-                                         expected_revision=project["material_revision"])
-                except MaterialConflict:
-                    pass
     return {
         "document": _public_document(reviewed),
         "indexed_chunks": chunks,
@@ -2241,7 +2221,7 @@ def _clear_removed_document_references(document: dict[str, Any]) -> None:
         project = store.get_project(project_id)
         if not project:
             return
-        fields = document_removal_fields(project, document)
+        fields = document_removal_fields(project, document, notice_links_managed=isinstance(store, SupabaseStore))
         if not fields:
             return
         try:
@@ -2958,6 +2938,17 @@ def import_official_source(project_id: str, payload: OfficialURLInput) -> dict[s
     }
 
 
+def _same_paper(saved: dict, reference: dict) -> bool:
+    if reference["doi"] or saved.get("doi"):
+        return reference["doi"].casefold() == str(saved.get("doi", "")).casefold()
+    if reference["url"] or saved.get("url"):
+        # Several papers can share a proceedings or issue page.
+        return (reference["url"].strip() == (saved.get("url") or "").strip()
+                and reference["title"].strip() == (saved.get("title") or "").strip())
+    return (reference["title"] == saved.get("title") and str(reference.get("year") or "") == str(saved.get("year") or "")
+            and reference["authors"] == (saved.get("authors") or []) and reference["venue"] == (saved.get("venue") or ""))
+
+
 @app.post("/api/projects/{project_id}/references/confirm")
 def confirm_reference(project_id: str, payload: ReferenceConfirm) -> dict[str, Any]:
     project = _safe_project(project_id)
@@ -2984,23 +2975,42 @@ def confirm_reference(project_id: str, payload: ReferenceConfirm) -> dict[str, A
             raise
         except Exception as exc:
             raise HTTPException(status_code=422, detail=f"无法核验该 DOI：{exc}") from exc
-    state = dict(project["state"])
-    if ref["source_type"] in {"official", "policy", "school_notice"}:
+    official = ref["source_type"] in {"official", "policy", "school_notice"}
+    if official:
         from proposal.tools import _official_url
-
         if not _official_url(ref.get("url", "")):
             raise HTTPException(status_code=422, detail="官方通知只接受 edu.cn 或 gov.cn 来源链接。")
-        refs = list(state.get("official_sources", []))
-        if not any(r.get("url") == ref["url"] for r in refs if isinstance(r, dict)):
+    key = "official_sources" if official else "references"
+    for attempt in range(3):
+        state = project["state"]
+        previous = state.get(key, [])
+        refs = list(previous) if isinstance(previous, list) else [previous]
+        for index, saved in enumerate(refs):
+            if not isinstance(saved, dict):
+                continue
+            if official and saved.get("url") == ref["url"]:
+                # An explicit selection must survive revocation of the notice
+                # that originally supplied the same URL.
+                if document_citation(saved, ref["url"]):
+                    refs[index] = ref
+                break
+            if not official and _same_paper(saved, ref):
+                break
+        else:
             refs.append(ref)
-        state["official_sources"] = refs
-    else:
-        refs = list(state.get("references", []))
-        if not any((r.get("doi") and r.get("doi") == ref["doi"]) for r in refs if isinstance(r, dict)):
-            refs.append(ref)
-        state["references"] = refs
-    store.update_project(project_id, state=state)
-    return {"references": refs, "confirmed": True, "source_type": ref["source_type"]}
+        if refs != previous:
+            try:
+                updated = store.update_project(project_id, state={**state, key: refs},
+                                               expected_revision=project["material_revision"])
+            except MaterialConflict:
+                if attempt == 2:
+                    raise
+                project = _safe_project(project_id)
+                continue
+            if not updated:
+                raise HTTPException(404, "项目不存在")
+            refs = updated["state"].get(key, [])
+        return {"references": refs, "confirmed": True, "source_type": ref["source_type"]}
 
 
 @app.put("/api/projects/{project_id}/facts/form")
@@ -3194,7 +3204,8 @@ def confirm_project_fact(project_id: str, payload: FactConfirm) -> dict[str, Any
             payload.key: payload.value.strip(),
         }
     )
-    store.update_project(project_id, state=state)
+    if not store.update_project(project_id, state=state, expected_revision=project["material_revision"]):
+        raise HTTPException(404, "项目不存在")
     return {"confirmed": True, "key": payload.key, "value": payload.value.strip(), "source_quote": payload.source_quote}
 
 

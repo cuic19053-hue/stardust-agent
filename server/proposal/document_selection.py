@@ -1,9 +1,9 @@
 """Project fields affected by removal of a document from that project."""
-import re
 from typing import Any
+from .notice_citations import document_citation, notice_url
 
 
-def document_removal_fields(project: dict[str, Any], document: dict[str, Any]) -> dict[str, Any]:
+def document_removal_fields(project: dict[str, Any], document: dict[str, Any], *, notice_links_managed=False) -> dict[str, Any]:
     """Compute a patch from the current project snapshot. An empty patch needs no write."""
     document_id = document["id"]
     template_id = project.get("template_document_id")
@@ -37,12 +37,12 @@ def document_removal_fields(project: dict[str, Any], document: dict[str, Any]) -
             state["fact_sources"] = sources.copy()
             del state["fact_sources"]["leader_photo"]
 
-    if document["kind"] == "official":
-        match = re.search(r"\[来源链接\]\s*(https://\S+)", document["extracted_text"])
-        if match and "official_sources" in state:
+    if document["kind"] == "official" and not notice_links_managed:
+        url = notice_url(document["extracted_text"])
+        if url and "official_sources" in state:
             state["official_sources"] = [
                 source for source in state["official_sources"]
-                if not isinstance(source, dict) or source.get("url") != match.group(1)
+                if not (document_citation(source, url) and source["url"] == url)
             ]
 
     if state != project["state"]:

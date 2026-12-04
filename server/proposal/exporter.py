@@ -25,6 +25,7 @@ from docx.shared import Cm, Pt
 from utils.docx_common import harden_table
 
 from .markdown_tables import is_header_separator, pipe_cells
+from .notice_citations import official_citation_lines
 from .sections import visible_section_text
 from .storage import ProjectRemovedError, Store, prepare_project_folder
 
@@ -904,13 +905,8 @@ def _append_draft(
     official_sources = project["state"].get("official_sources", [])
     if official_sources:
         _add_heading(document, "政策与学校通知来源", level=1)
-        for index, source in enumerate(official_sources, 1):
-            if isinstance(source, dict):
-                published = source.get("published_at") or source.get("year") or "发布日期待核"
-                document.add_paragraph(
-                    f"[{index}] {source.get('title', '官方通知')} — "
-                    f"{published} — {source.get('url', '')} （请核对通知年份和适用范围）"
-                )
+        for line in official_citation_lines(official_sources):
+            document.add_paragraph(line)
     elif include_all and research_project:
         _add_heading(document, "参考文献", level=1)
         document.add_paragraph("待补充：请确认并补充真实、相关且已阅读的参考文献。")
