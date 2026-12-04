@@ -22,7 +22,12 @@ def test_legacy_section_generation_includes_student_facts_plans_and_track_guidan
         outline=[{"id": "method", "title": "研究方法"}])
     tools = ProposalTools(store)
     monkeypatch.setattr(tools, "search_project_materials", lambda *_a, **_k: {"results": []})
-    monkeypatch.setattr(tools, "search_public_knowledge", lambda *_a, **_k: {"results": []})
+    public_sources = [
+        {"kind": "skill_guidance", "source_ref": "基本信息（表格）", "content": "项目来源样例表格"},
+        {"kind": "skill_guidance", "source_ref": "研究方案及可行性分析", "content": "说明材料核对方法"},
+        {"kind": "official", "source_ref": "校内通知", "content": "应保留访谈提纲"},
+    ]
+    monkeypatch.setattr(tools, "search_public_knowledge", lambda *_a, **_k: {"results": public_sources})
     agent = OllamaAgent(store, tools)
     messages = []
     review = {"overall_score": 85.0, "passed": True,
@@ -45,6 +50,13 @@ def test_legacy_section_generation_includes_student_facts_plans_and_track_guidan
     assert draft_prompt.index("两名学生组成团队") < draft_prompt.index("研究计划与待验证假设")
     assert draft_prompt.index("拟开展半结构访谈") > draft_prompt.index("研究计划与待验证假设")
     assert "正文质量要求" in draft_prompt
+    if skill_id == "innovation-research":
+        for prompt in (draft_prompt, messages[1][-1]["content"]):
+            assert "具体做法" in prompt
+            assert "基本信息（表格）" not in prompt
+            assert "项目来源样例表格" not in prompt
+            assert "说明材料核对方法" in prompt
+            assert "应保留访谈提纲" in prompt
     assert result["content"] == "围绕居民借用需求，拟开展半结构访谈。"
 
 

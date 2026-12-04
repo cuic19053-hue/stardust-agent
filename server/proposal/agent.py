@@ -1191,7 +1191,7 @@ class OllamaAgent:
                 return TruncatedDraft(content)
             return content
 
-        from .materials import context_values, enabled as material_enabled, requirement_prompt
+        from .materials import SECTION_GROUPS, context_values, enabled as material_enabled, requirement_prompt, section_group
         pilot_enabled = material_enabled(project)
         # The blackboard accepts confirmed_facts/planned_items, not the old
         # problem_statement/technical_approach keywords (which Pydantic
@@ -1217,7 +1217,20 @@ class OllamaAgent:
             critic_caller = partial(llm_caller, reviewer=critic_model)
 
         public_context = self.tools.search_public_knowledge(project_id, title, top_k=6)
-        guidance = registry.model_guidance(skill_id)
+        if is_innovation and section_group(project, section_id) == "research_route":
+            # The whole-application guide includes a sample cover and a basic
+            # information table. Neither belongs in the research methods chapter.
+            guidance = (
+                f"本章标题为《{title}》。依据本项目已确认的材料，写清研究对象、具体做法、"
+                "记录与核对方法，以及各步骤如何回答研究问题。尚未实施的步骤写成计划。"
+            )
+            public_context = {**public_context, "results": [
+                hit for hit in public_context.get("results", [])
+                if hit.get("kind") != "skill_guidance"
+                or any(term in (hit.get("source_ref") or "") for term in SECTION_GROUPS["research_route"])
+            ]}
+        else:
+            guidance = registry.model_guidance(skill_id)
         from .project_writing import project_draft_guidance
         section_guidance = project_draft_guidance(skill_id) if skill and skill.get("category") in {
             "research", "competition", "practice"
