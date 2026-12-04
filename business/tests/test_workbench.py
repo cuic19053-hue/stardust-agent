@@ -213,6 +213,51 @@ def test_real_ollama_returns_usage(workbench, tmp_path):
     assert store.get_token_stats(task["project_id"])["grand_total_tokens"] == output["usage"]["grand_total_tokens"]
 
 
+def test_active_chapter_jobs_only_list_this_projects_effective_statuses(workbench):
+    student, worker, store = workbench
+    project = store.create_project("任务列表测试")["id"]
+    other = store.create_project("其他项目")["id"]
+
+    def active_url(project_id):
+        return f"/api/projects/{project_id}/chapter-jobs/active"
+
+    def listing(project_id):
+        return student.get(active_url(project_id)).raise_for_status().json()
+
+    assert listing(project) == {"jobs": []}
+    assert worker.get(active_url(project)).status_code == 403
+
+    def add_job(db, owner, section, status, deadline=None):
+        job = "j" + uuid.uuid4().hex
+        db.execute("""INSERT INTO java_chapter_jobs
+                      (id,project_id,section_id,base_revision,model,snapshot,status,deadline,result)
+                      VALUES (?,?,?,0,'local','{"materials":"测试材料"}',?,?,'{"content":"测试正文"}')""",
+                   (job, owner, section, status, deadline))
+        quota = {"completed": "spent", "failed": "released", "cancelled": "released"}.get(status, "held")
+        db.execute("INSERT INTO java_chapter_quota VALUES(?,?)", (job, quota))
+        return job
+
+    with store.connect() as db:
+        pending = add_job(db, project, "one", "pending")
+        running = add_job(db, project, "two", "running", int(time.time()) + 300)
+        expired = add_job(db, project, "three", "running", 0)
+        review = add_job(db, project, "four", "needs_review")
+        for terminal in ("completed", "failed", "cancelled"):
+            add_job(db, project, "past", terminal)
+        foreign = add_job(db, other, "one", "pending")
+
+    with store.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        assert listing(project) == {"jobs": [
+            {"id": pending, "section_id": "one", "status": "pending"},
+            {"id": running, "section_id": "two", "status": "running"},
+            {"id": expired, "section_id": "three", "status": "needs_review"},
+            {"id": review, "section_id": "four", "status": "needs_review"},
+        ]}
+        assert listing(other) == {"jobs": [{"id": foreign, "section_id": "one", "status": "pending"}]}
+        assert db.execute("SELECT status FROM java_chapter_jobs WHERE id=?", (expired,)).fetchone()[0] == "running"
+
+
 def test_expired_lease_recovers_without_running_the_model_again(workbench, tmp_path):
     student, worker, store = workbench
     chapter = project_with_material(student) + "/sections/six"

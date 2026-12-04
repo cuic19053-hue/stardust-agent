@@ -199,7 +199,7 @@ def test_idempotency_persistence_and_apply_preserves_manual_clear(pilot):
     assert store.get_project(p["id"])["sections"]["abstract"] == ""
     assert store.list_section_versions(p["id"], "abstract")[0]["content"] == "生成正文"
     assert queue.apply(raw, {}) == result
-    assert len(store.list_section_versions(p["id"], "abstract")) == 1
+    assert [v["content"] for v in store.list_section_versions(p["id"], "abstract")] == ["生成正文", "原摘要"]
 
 
 def test_atomic_apply_and_cross_project_rejection(pilot):

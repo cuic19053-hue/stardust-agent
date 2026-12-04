@@ -28,6 +28,17 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _cloud_version_id(key: str) -> bool:
+    return re.fullmatch(r"[0-9]{1,19}", key) is not None and int(key) <= 2**63 - 1
+
+
+def _version_second(created_at: str) -> str:
+    instant = datetime.fromisoformat(created_at)
+    if instant.tzinfo is not None:
+        instant = instant.astimezone(timezone.utc)
+    return instant.replace(tzinfo=None).isoformat(timespec="seconds")
+
+
 class SupabaseStore:
     """Supabase REST + private Storage adapter, scoped to the request JWT."""
 
@@ -1258,26 +1269,77 @@ class SupabaseStore:
         })
         return rows[0]
 
-    def list_section_versions(self, project_id: str, section_id: str, limit: int = 10) -> list[dict[str, Any]]:
-        limit = max(1, min(limit, 100))
-        rows = self._rest("material_revisions", params={
-            "project_id": f"eq.{project_id}", "section_id": f"eq.{section_id}",
-            "order": "id.desc", "limit": str(limit),
-        })
-        # Old instances may still have pre-migration UUID versions on disk.
-        # PostgreSQL enforces ownership for its own rows. Check it explicitly before exposing local ones.
-        legacy = self._job_store.list_section_versions(project_id, section_id, limit)
-        if not legacy or not self.get_project(project_id):
+    def _cloud_section_version_page(
+        self, filters: dict[str, str], limit: int, cursor: tuple[datetime, int] | None,
+    ) -> list[dict[str, Any]]:
+        rows = []
+        # PostgREST may enforce a smaller db-max-rows than our requested limit.
+        while len(rows) < limit:
+            remaining = limit - len(rows)
+            params = {**filters, "order": "created_at.desc,id.desc", "limit": str(remaining)}
+            if cursor is not None:
+                stamp = cursor[0].isoformat()
+                params["or"] = f'(created_at.lt."{stamp}",and(created_at.eq."{stamp}",id.lt.{cursor[1]}))'
+            batch = self._rest("material_revisions", params=params)
+            if not batch:
+                break
+            for row in batch[:remaining]:
+                key = datetime.fromisoformat(row["created_at"]), int(row["id"])
+                if cursor is not None and key >= cursor:
+                    return rows  # The response repeated or crossed the exclusive boundary.
+                rows.append(row)
+                cursor = key
+        return rows
+
+    def list_section_versions(
+        self, project_id: str, section_id: str, limit: int = 10, *, before: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return the next merged history page after its last displayed version ID."""
+        limit = max(1, min(limit, 101))
+        filters = {"project_id": f"eq.{project_id}", "section_id": f"eq.{section_id}"}
+        cloud_cursor = None
+        local_before = through_second = None
+        if before is not None:
+            if _cloud_version_id(before):
+                anchor = self._rest("material_revisions", params={
+                    **filters, "id": f"eq.{before}", "select": "created_at", "limit": "1",
+                })
+                if not anchor:
+                    return []
+                stamp = anchor[0]["created_at"]
+                cloud_cursor = datetime.fromisoformat(stamp), int(before)
+                through_second = _version_second(stamp)
+            else:
+                # SQLite has no owner column; check visibility before resolving a local cursor.
+                if not self.get_project(project_id):
+                    return []
+                with self._job_store.connect() as db:
+                    local = db.execute(
+                        "SELECT created_at FROM section_versions WHERE project_id=? AND section_id=? AND id=?",
+                        (project_id, section_id, before),
+                    ).fetchone()
+                if local is None:
+                    return []
+                local_before = before
+                filters["created_at"] = "lt." + _version_second(local["created_at"]) + "Z"
+
+        legacy = self._job_store.list_section_versions(
+            project_id, section_id, limit, before=local_before, through_second=through_second,
+        )
+        if legacy and local_before is None and not self.get_project(project_id):
+            return []
+        rows = self._cloud_section_version_page(filters, limit, cloud_cursor)
+        if not legacy:
             return rows
-        return sorted([*rows, *legacy], key=lambda item: datetime.fromisoformat(item["created_at"]),
-                      reverse=True)[:limit]
+        # Stable sort keeps cloud first within each UTC second, and preserves both database tie-breakers.
+        return sorted([*rows, *legacy], key=lambda row: _version_second(row["created_at"]), reverse=True)[:limit]
 
     def get_section_version(self, version_id: str) -> dict[str, Any] | None:
         key = str(version_id)
         if re.fullmatch(r"[0-9a-f]{32}", key):
             legacy = self._job_store.get_section_version(key)
             return legacy if legacy and self.get_project(legacy["project_id"]) else None
-        if not re.fullmatch(r"[0-9]{1,19}", key) or int(key) > 2**63 - 1:
+        if not _cloud_version_id(key):
             return None
         rows = self._rest("material_revisions", params={"id": f"eq.{key}", "limit": "1"})
         return rows[0] if rows else None

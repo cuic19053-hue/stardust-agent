@@ -31,6 +31,41 @@ def test_archive_mime_migration_is_private_size_preserving_and_idempotent(sql):
     assert sql("select array_to_string(allowed_mime_types,',') from storage.buckets where id='unrelated'") == "text/plain"
 
 
+def test_worker_result_precedes_the_replaced_manuscript_in_cloud_history(hardened_sql):
+    sql = hardened_sql
+    sql((ROOT / "supabase/migrations/20261204141022_retain_replaced_section_text.sql").read_text())
+    job = hardened_submit(sql)
+    worker(sql, "finish", worker(sql, "claim"), status="completed", result={"content": "生成正文"})
+    args = json.dumps({"project_id": "p", "id": job["id"], "fields": {"sections": {"abstract": "生成正文"}}})
+    apply_job = as_user(f"select public.material_apply('{args}','{SUBMIT_SECRET}');")
+    assert json.loads(sql(apply_job))["applied"]
+    assert json.loads(sql(apply_job))["applied"]
+    history = sql(as_user("select content from public.material_revisions where project_id='p' "
+                          "and section_id='abstract' order by created_at desc,id desc;"))
+    assert history.splitlines() == ["生成正文", "old"]
+
+
+def test_replaced_chapters_are_archived_in_the_project_write_transaction(hardened_sql):
+    sql = hardened_sql
+    sql((ROOT / "supabase/migrations/20261204141022_retain_replaced_section_text.sql").read_text())
+    as_owner = f"set role authenticated; set request.jwt.claim.sub='{UID}'; "
+    as_other = f"set role authenticated; set request.jwt.claim.sub='{OTHER}'; "
+    write = "update public.projects set sections_json="
+    sql(as_owner + write + """'{"abstract":"新稿","method":"独立章节"}' where id='p';""")
+    sql(as_owner + write + """'{"abstract":"新稿","method":"独立章节"}' where id='p';""")
+    sql(as_owner + write + """'{"abstract":"","method":"独立章节"}' where id='p';""")
+    history = "select content from public.material_revisions where project_id='p' order by id"
+    assert sql(as_owner + history).splitlines() == ["old", "新稿"]
+    assert sql(as_other + history) == ""
+
+    sql("""create function public.history_offline() returns trigger language plpgsql as $$
+           begin raise exception 'history unavailable'; end $$;
+           create trigger history_offline before insert on public.material_revisions
+           for each row execute function public.history_offline();""")
+    sql(as_owner + write + """'{"method":"替换独立章节"}' where id='p';""", ok=False)
+    assert sql(as_owner + "select sections_json->>'method' from public.projects where id='p'") == "独立章节"
+
+
 @pytest.fixture
 def sql():
     if os.environ.get("RUN_POSTGRES_POLICY_TESTS") != "1":

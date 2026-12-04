@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import sys
+from datetime import datetime
 from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 
@@ -105,6 +108,9 @@ def test_supabase_store_rejects_calls_without_authenticated_request_context(tmp_
     store = SupabaseStore("https://example.supabase.co", "sb_publishable_test", tmp_path)
     with pytest.raises(PermissionError, match="登录"):
         store.list_projects()
+    for cursor in ("123", "f" * 32):
+        with pytest.raises(PermissionError, match="登录"):
+            store.list_section_versions("project", "intro", before=cursor)
 
 
 def test_generated_file_uses_ascii_storage_key_for_chinese_filename(monkeypatch, tmp_path):
@@ -311,3 +317,207 @@ def test_document_review_refuses_a_missing_cloud_migration_without_falling_back(
     with pytest.raises(DocumentReviewUnavailable):
         store.apply_document_review("doc", 0, "试写文本", "ready", True, [])
     assert calls == ["rpc/rag_apply_document_review"]
+
+
+@pytest.fixture
+def chapter_history(tmp_path, monkeypatch):
+    """Real local store and an in-memory PostgREST transport for two project owners."""
+    store = SupabaseStore("https://history.invalid", "public-test", tmp_path)
+    cloud = []
+
+    def version_key(row):
+        return datetime.fromisoformat(row["created_at"]), row["id"]
+
+    def respond(request, timeout):
+        assert request.get_header("Apikey") == "public-test"
+        assert request.get_header("Authorization") == "Bearer student-jwt"
+        assert request.get_method() == "GET"
+        url = urlsplit(request.full_url)
+        params = dict(parse_qsl(url.query))
+        if url.path == "/rest/v1/projects":
+            rows = [{"id": "own"}] if params["id"] == "eq.own" else []
+        else:
+            assert url.path == "/rest/v1/material_revisions"
+            rows = [row for row in cloud if row["project_id"] == "own"
+                    and params["project_id"] == "eq." + row["project_id"]
+                    and params["section_id"] == "eq." + row["section_id"]]
+            if "id" in params:
+                assert params["limit"] == "1" and params["select"] == "created_at"
+                rows = [{"created_at": row["created_at"]} for row in rows if params["id"] == f"eq.{row['id']}"]
+            else:
+                assert params["order"] == "created_at.desc,id.desc" and "offset" not in params
+                limit = int(params["limit"])
+                assert 1 <= limit <= 101
+                if "or" in params:
+                    bound = re.fullmatch(r'\(created_at\.lt\."([^"]+)",and\(created_at\.eq\."\1",id\.lt\.(\d+)\)\)', params["or"])
+                    assert bound, params["or"]
+                    cutoff = datetime.fromisoformat(bound[1]), int(bound[2])
+                    rows = [row for row in rows if version_key(row) < cutoff]
+                if "created_at" in params:
+                    op, stamp = params["created_at"].split(".", 1)
+                    assert op == "lt"
+                    rows = [row for row in rows if version_key(row)[0] < datetime.fromisoformat(stamp)]
+                rows = sorted(rows, key=version_key, reverse=True)[:limit]
+        return io.BytesIO(json.dumps(rows).encode())
+
+    monkeypatch.setattr("proposal.supabase_store.supabase_urlopen", respond)
+    identity = request_identity.set({"user_id": "student", "access_token": "student-jwt"})
+    try:
+        yield store, cloud
+    finally:
+        request_identity.reset(identity)
+
+
+def _legacy_version(store, stamp, project="own", section="intro"):
+    version = store._job_store.save_section_version(project, section, "临时历史版本")
+    with store._job_store.connect() as db:
+        db.execute("UPDATE section_versions SET created_at=? WHERE id=?", (stamp, version["id"]))
+    return version["id"]
+
+
+def test_chapter_history_pages_across_cloud_and_legacy_cursors(chapter_history):
+    store, cloud = chapter_history
+    scope = {"project_id": "own", "section_id": "intro"}
+    tie = "2026-12-04T20:00:01.123456+08:00"
+    maximum_id = 2**63 - 1
+    cloud.extend([
+        {**scope, "created_at": "2026-12-04T12:00:00.900Z", "id": 87},
+        {**scope, "created_at": tie, "id": maximum_id - 1},
+        {**scope, "created_at": "2026-12-04T12:00:02Z", "id": 1},
+        {**scope, "created_at": tie, "id": maximum_id},
+        {**scope, "created_at": "2026-12-04T12:00:01Z", "id": 3},
+    ])
+    # Deliberately reverse the timestamp fractions within the local insertion order.
+    oldest = _legacy_version(store, "2026-12-04T12:00:00+00:00")
+    first = _legacy_version(store, "2026-12-04T12:00:01.999999999Z")
+    middle = _legacy_version(store, "2026-12-04T12:00:01.540Z")
+    last = _legacy_version(store, "2026-12-04T12:00:01+00:00")
+
+    def page(before=None):
+        return [row["id"] for row in store.list_section_versions("own", "intro", 2, before=before)]
+
+    assert page() == [1, maximum_id]
+    cloud.append({**scope, "created_at": "2026-12-04T12:00:04Z", "id": 2})
+    _legacy_version(store, "2026-12-04T12:00:03Z")
+    assert page(str(maximum_id)) == [maximum_id - 1, 3]
+    assert page("3") == [last, middle]
+    _legacy_version(store, "2026-12-04T12:00:01Z")
+    assert page(middle) == [first, 87]
+    assert page("87") == [oldest]
+    assert page(oldest) == []
+
+
+def test_chapter_history_cursor_requires_visible_project_and_matching_section(chapter_history):
+    store, cloud = chapter_history
+    stamp = "2026-12-04T12:00:01Z"
+    for project, section, cloud_id in [("own", "intro", 1), ("own", "other", 2), ("private", "intro", 3)]:
+        cloud.append({"project_id": project, "section_id": section, "id": cloud_id, "created_at": stamp})
+    wrong_section = _legacy_version(store, stamp, section="other")
+    private = _legacy_version(store, stamp, project="private")
+    _legacy_version(store, stamp)
+    for cursor in ("2", "3", "404", "f" * 32, "", wrong_section, private):
+        assert store.list_section_versions("own", "intro", before=cursor) == []
+    assert store.list_section_versions("private", "intro", before=private) == []
+    assert store.list_section_versions("private", "intro", before="3") == []
+    assert store.list_section_versions("private", "intro") == []
+
+
+def test_cloud_chapter_history_fetches_the_101st_row_for_lookahead(chapter_history):
+    store, cloud = chapter_history
+    cloud.extend({"project_id": "own", "section_id": "intro", "created_at": "2026-12-04T12:00:00Z", "id": i}
+                 for i in range(1, 104))
+    rows = store.list_section_versions("own", "intro", 150)
+    assert [row["id"] for row in rows] == list(range(103, 2, -1))
+    assert [row["id"] for row in store.list_section_versions("own", "intro", before=str(rows[-1]["id"]))] == [2, 1]
+
+
+@pytest.mark.parametrize("page_size", [1, 2, 3, 101])
+def test_merged_pages_preserve_sqlite_utc_dates_and_same_second_row_order(chapter_history, page_size):
+    store, cloud = chapter_history
+    with store._job_store.connect() as db:
+        # Same output as datetime('now'), with a fixed UTC midnight for reproducible page boundaries.
+        midnight, = db.execute("SELECT datetime('2026-12-04T19:00:00-05:00')").fetchone()
+    assert midnight == "2026-12-05 00:00:00"
+    prior = _legacy_version(store, "2026-12-04 23:59:59")
+    java = _legacy_version(store, "2026-12-05T00:00:00.999999999Z")
+    material = _legacy_version(store, midnight)
+    manual = _legacy_version(store, "2026-12-05T00:00:00+00:00")
+    latest = _legacy_version(store, "2026-12-05 00:00:01")
+    cloud_tie = 2**63 - 1
+    for version_id, stamp in [
+        (7, "2026-12-04T23:59:59.999999Z"),
+        (cloud_tie, "2026-12-04T19:00:00-05:00"),
+        (3, "2026-12-05T00:00:00Z"),
+        (8, "2026-12-05T00:00:00.000001Z"),
+    ]:
+        cloud.append({"project_id": "own", "section_id": "intro", "id": version_id, "created_at": stamp})
+
+    expected = [latest, 8, cloud_tie, 3, manual, material, java, 7, prior]
+    before = None
+    seen = {}
+    for offset in range(0, len(expected), page_size):
+        rows = store.list_section_versions("own", "intro", page_size, before=before)
+        assert [row["id"] for row in rows] == expected[offset:offset + page_size]
+        seen.update((row["id"], row["created_at"]) for row in rows)
+        before = str(rows[-1]["id"])
+        if offset == 0:
+            _legacy_version(store, "2026-12-05 00:00:03")
+            cloud.append({"project_id": "own", "section_id": "intro", "id": 9, "created_at": "2026-12-05T00:00:04Z"})
+    assert store.list_section_versions("own", "intro", page_size, before=before) == []
+    for version_id, utc in [(latest, "2026-12-05T00:00:01+00:00"), (material, "2026-12-05T00:00:00+00:00"),
+                            (prior, "2026-12-04T23:59:59+00:00")]:
+        assert seen[version_id] == store.get_section_version(version_id)["created_at"] == utc
+
+
+@pytest.mark.parametrize("rest_cap", [1, 4])
+def test_rest_row_cap_cannot_hide_cloud_versions_behind_local_rows(chapter_history, monkeypatch, rest_cap):
+    store, cloud = chapter_history
+    base_id = 2**53 + 1
+    for i in range(1, 13):
+        cloud.append({"id": base_id + i, "created_at": f"2026-12-04T13:00:0{i // 2}Z",
+                      "project_id": "own", "section_id": "intro"})
+    local2, local3, local4 = [_legacy_version(store, f"2026-12-04 13:00:0{sec}") for sec in (2, 3, 4)]
+    original_rest = store._rest
+    requests = []
+
+    def capped_rest(table, *, params):
+        rows = original_rest(table, params=params)
+        if table == "material_revisions" and "order" in params:
+            requests.append(dict(params))
+            if len(requests) == 1:
+                # Appears between REST batches of the very first application page.
+                cloud.append({"id": base_id + 13, "created_at": cloud[-1]["created_at"],
+                              "project_id": "own", "section_id": "intro"})
+            return rows[:rest_cap]
+        return rows
+
+    monkeypatch.setattr(store, "_rest", capped_rest)
+    expected = [base_id + i if isinstance(i, int) else i
+                for i in (12, 11, 10, 9, 8, local4, 7, 6, local3, 5, 4, local2, 3, 2, 1)]
+    before = None
+    for start in range(0, len(expected), 5):
+        page = store.list_section_versions("own", "intro", 6, before=before)
+        assert [row["id"] for row in page] == expected[start:start + 6]
+        before = str(page[4]["id"])  # The sixth row is the API's lookahead.
+    assert store.list_section_versions("own", "intro", 6, before=before) == []
+    page = store.list_section_versions("own", "intro", 6, before=local4)
+    assert [row["id"] for row in page] == expected[6:12]
+    assert [q["limit"] for q in requests[:2]] == ["6", str(6 - rest_cap)]
+    assert "or" in requests[1] and all("offset" not in q for q in requests)
+
+
+def test_cloud_history_stops_when_rest_repeats_a_batch(chapter_history, monkeypatch):
+    store, _ = chapter_history
+    ids = [2**63 - 1, 2**63 - 2]
+    repeated = [{"id": i, "created_at": "2026-12-04T13:00:00Z"} for i in ids]
+    requests = []
+
+    def ignore_cursor(table, *, params):
+        assert table == "material_revisions"
+        requests.append(dict(params))
+        assert len(requests) <= 2
+        return repeated
+
+    monkeypatch.setattr(store, "_rest", ignore_cursor)
+    assert store.list_section_versions("own", "intro", 6) == repeated
+    assert [q["limit"] for q in requests] == ["6", "4"]

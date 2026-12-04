@@ -304,6 +304,20 @@ class Store:
                 );
                 CREATE INDEX IF NOT EXISTS idx_section_versions_proj_sec
                     ON section_versions(project_id, section_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_section_versions_history_page
+                    ON section_versions(project_id, section_id, replace(substr(created_at,1,19),' ','T'));
+                CREATE TRIGGER IF NOT EXISTS retain_replaced_section_text
+                AFTER UPDATE OF sections_json ON projects
+                WHEN OLD.sections_json IS NOT NEW.sections_json
+                BEGIN
+                    INSERT INTO section_versions(id,project_id,section_id,source,content,created_at)
+                    SELECT lower(hex(randomblob(16))), OLD.id, prior.key, 'before_replacement', prior.value, OLD.updated_at
+                    FROM json_each(OLD.sections_json) AS prior
+                    LEFT JOIN json_each(NEW.sections_json) AS current ON current.key=prior.key
+                    WHERE prior.type='text' AND trim(prior.value)!='' AND prior.value IS NOT current.value
+                      AND NOT EXISTS (SELECT 1 FROM section_versions AS v
+                                      WHERE v.project_id=OLD.id AND v.section_id=prior.key AND v.content=prior.value);
+                END;
                 """
             )
             usage_columns = {row[1] for row in db.execute("PRAGMA table_info(workbench_usage_events)")}
@@ -1834,28 +1848,39 @@ class Store:
             "created_at": now,
         }
 
-    def list_section_versions(self, project_id: str, section_id: str, limit: int = 10) -> list[dict[str, Any]]:
+    def list_section_versions(self, project_id: str, section_id: str, limit: int = 10, *,
+                              before: str | None = None, through_second: str | None = None) -> list[dict[str, Any]]:
+        conditions = ["project_id=?", "section_id=?"]
+        params = [project_id, section_id]
+        if before is not None:
+            conditions.append("""(replace(substr(created_at,1,19),' ','T'),rowid) < (
+                SELECT replace(substr(created_at,1,19),' ','T'),rowid FROM section_versions
+                WHERE project_id=? AND section_id=? AND id=?)""")
+            params.extend((project_id, section_id, before))
+        if through_second is not None:
+            # The last item shown came from the cloud; local rows follow cloud rows at an exact tie.
+            conditions.append("replace(substr(created_at,1,19),' ','T') <= ?")
+            params.append(through_second)
         with self.connect() as db:
             # Older Java receipts use fractional UTC seconds; Python saves have second precision.
             # The insertion order resolves their true order within the same second.
             rows = db.execute(
-                """SELECT * FROM section_versions
-                WHERE project_id=? AND section_id=?
-                ORDER BY substr(created_at,1,19) DESC, rowid DESC LIMIT ?""",
-                (project_id, section_id, max(1, min(limit, 50))),
+                f"""SELECT * FROM section_versions WHERE {' AND '.join(conditions)}
+                ORDER BY replace(substr(created_at,1,19),' ','T') DESC, rowid DESC LIMIT ?""",
+                (*params, max(1, min(limit, 101))),
             ).fetchall()
-        results = []
-        for r in rows:
-            item = dict(r)
-            item["review_card"] = self._decode_json(item.pop("review_card_json", "{}"), {})
-            results.append(item)
-        return results
+        return [self._section_version_row(row) for row in rows]
+
+    def _section_version_row(self, row: sqlite3.Row) -> dict[str, Any]:
+        item = dict(row)
+        created_at = item["created_at"]
+        if len(created_at) == 19 and created_at[10] == " ":
+            # SQLite datetime('now') in legacy material jobs stored a zone-less UTC value.
+            item["created_at"] = created_at.replace(" ", "T") + "+00:00"
+        item["review_card"] = self._decode_json(item.pop("review_card_json", "{}"), {})
+        return item
 
     def get_section_version(self, version_id: str) -> dict[str, Any] | None:
         with self.connect() as db:
             row = db.execute("SELECT * FROM section_versions WHERE id=?", (version_id,)).fetchone()
-        if not row:
-            return None
-        res = dict(row)
-        res["review_card"] = self._decode_json(res.pop("review_card_json", "{}"), {})
-        return res
+        return self._section_version_row(row) if row else None

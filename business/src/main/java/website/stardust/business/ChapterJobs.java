@@ -17,6 +17,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 @Service
 final class ChapterJobs {
@@ -25,6 +26,7 @@ final class ChapterJobs {
     private static final String PILOT = "coalesce(json_extract(state_json,'$.skill_id'),'innovation-research')='innovation-research'";
     private static final String ACTIVE = "('pending','running','needs_review')";
 
+    private static final String EXPIRED_LEASE = "status='running' AND deadline < unixepoch()";
     private static final String EXPIRED_MESSAGE = "执行回执待核对，未重新调用模型";
 
     ChapterJobs(ProjectDatabase db, @Value("${STARDUST_CHAPTER_LIMIT:50}") int limit) {
@@ -176,9 +178,7 @@ final class ChapterJobs {
     }
 
     private static void expire(JdbcTemplate sql) {
-        sql.update("""
-            UPDATE java_chapter_jobs SET status='needs_review',error=?
-            WHERE status='running' AND deadline < unixepoch()""", EXPIRED_MESSAGE);
+        sql.update("UPDATE java_chapter_jobs SET status='needs_review',error=? WHERE " + EXPIRED_LEASE, EXPIRED_MESSAGE);
     }
 
     ObjectNode cancel(String project, String section, String job, boolean releaseUncertain) {
@@ -194,9 +194,20 @@ final class ChapterJobs {
         });
     }
 
+    List<Map<String,Object>> active(String project) {
+        return readJobStatus(() -> db.read.queryForList("""
+            SELECT id,section_id,CASE WHEN %s THEN 'needs_review' ELSE status END AS status
+            FROM java_chapter_jobs WHERE project_id=? AND status IN %s ORDER BY rowid
+            """.formatted(EXPIRED_LEASE, ACTIVE), project));
+    }
+
     ObjectNode get(String project, String section, String job) {
+        return readJobStatus(() -> status(db.read, project, section, job));
+    }
+
+    private static <T> T readJobStatus(Supplier<T> query) {
         try {
-            return status(db.read, project, section, job);
+            return query.get();
         } catch (DataAccessException ex) {
             if (ex.getMostSpecificCause() instanceof SQLiteException sqlite) {
                 switch (sqlite.getResultCode()) {
@@ -212,9 +223,9 @@ final class ChapterJobs {
     private ObjectNode status(JdbcTemplate sql, String project, String section, String job) {
         var rows = sql.queryForList("""
             SELECT id,project_id,section_id,status,result,error AS error_message,
-                   (status='running' AND deadline < unixepoch()) AS expired
+                   (%s) AS expired
             FROM java_chapter_jobs
-            WHERE id=? AND project_id=? AND section_id=?""", job, project, section);
+            WHERE id=? AND project_id=? AND section_id=?""".formatted(EXPIRED_LEASE), job, project, section);
         if (rows.isEmpty()) throw fail(404, "章节任务不存在");
         ObjectNode value = db.json.valueToTree(rows.getFirst());
         // Polling observes a lease without taking a writer lock. Claim persists expired leases.
@@ -341,9 +352,6 @@ final class ChapterJobs {
         String content = result.path("content").asText();
         // Store uses UTC timestamps at second precision for both versions and project listings.
         String savedAt = sql.queryForObject("SELECT strftime('%Y-%m-%dT%H:%M:%S+00:00','now')", String.class);
-        sql.update("INSERT INTO section_versions(id,project_id,section_id,source,content,review_card_json,created_at) VALUES(?,?,?,?,?,?,?)",
-            job.get("id"), project, section, alternative ? "ai_generated_alternative" : "ai_generated",
-            content, result.path("review_card").isObject() ? result.get("review_card").toString() : "{}", savedAt);
         if (alternative) {
             result.put("alternative_version_id", (String)job.get("id"));
             result.put("conflict_status", "user_edit_preserved");
@@ -355,6 +363,10 @@ final class ChapterJobs {
             result.put("material_applied", true);
             result.put("material_revision", revision+1);
         }
+        // The project update archives any unversioned prior text first, including same-second saves.
+        sql.update("INSERT INTO section_versions(id,project_id,section_id,source,content,review_card_json,created_at) VALUES(?,?,?,?,?,?,?)",
+            job.get("id"), project, section, alternative ? "ai_generated_alternative" : "ai_generated",
+            content, result.path("review_card").isObject() ? result.get("review_card").toString() : "{}", savedAt);
     }
 
     static ResponseStatusException fail(int status, String message) {

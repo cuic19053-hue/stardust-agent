@@ -2577,10 +2577,17 @@ def cancel_section_job(project_id: str, section_id: str, job_id: str) -> dict[st
 
 
 @app.get("/api/projects/{project_id}/sections/{section_id}/versions")
-def list_section_versions(project_id: str, section_id: str, limit: int = 10) -> dict[str, Any]:
+def list_section_versions(project_id: str, section_id: str, limit: int = 10, before: str | None = None) -> dict[str, Any]:
     _safe_project(project_id)
-    versions = store.list_section_versions(project_id, section_id, limit=limit)
-    return {"versions": versions}
+    page_size = max(1, min(limit, 100))
+    rows = store.list_section_versions(project_id, section_id, limit=page_size + 1, before=before)
+    versions = rows[:page_size]
+    # A cloud bigint outside JavaScript's safe range must reach the restore URL intact.
+    for version in versions:
+        if isinstance(version["id"], int) and version["id"] >= 2**53:
+            version["id"] = str(version["id"])
+    cursor = str(versions[-1]["id"]) if len(rows) > page_size else None
+    return {"versions": versions, "next_cursor": cursor}
 
 
 @app.post("/api/projects/{project_id}/sections/{section_id}/versions/{version_id}/restore")

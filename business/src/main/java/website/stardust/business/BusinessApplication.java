@@ -83,6 +83,8 @@ public class BusinessApplication {
                     "true".equals(r.param("release_uncertain").orElse("")));
                 return json(200, Map.of("cancelled", true, "job", outcome));
             })
+            .GET("/api/projects/{project}/chapter-jobs/active", r -> json(200,
+                Map.of("jobs", jobs.active(r.pathVariable("project")))))
             .GET("/api/innovation/quota", r -> json(200, jobs.quota()))
             .POST("/internal/chapters/claim", r -> {
                 var task = jobs.claim();

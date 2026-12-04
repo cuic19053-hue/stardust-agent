@@ -162,13 +162,6 @@ class MaterialJobs:
             if result.get("applied"):
                 return result
             conflict = row["material_revision"] != args["revision"]
-            if job["kind"] == "section":
-                source = "ai_generated_alternative" if conflict else "ai_generated"
-                db.execute("""INSERT OR IGNORE INTO section_versions
-                    (id,project_id,section_id,source,content,review_card_json,created_at)
-                    VALUES (?,?,?,?,?,?,datetime('now'))""",
-                    (job["id"], job["project_id"], job["target"], source, result["content"],
-                     json.dumps(result.get("review_card"))))
             if conflict:
                 result["conflict_status"] = "user_edit_preserved"
                 result["notice"] = "输入已变化，结果保留为备选，未覆盖当前项目"
@@ -179,8 +172,16 @@ class MaterialJobs:
                 keys = {"state", "sections", "diagrams", "outline"}
                 columns = [f"{k}_json=?" for k in fields if k in keys]
                 values = [json.dumps(v, ensure_ascii=False) for k, v in fields.items() if k in keys]
-                db.execute(f"UPDATE projects SET {','.join(columns)},material_revision=material_revision+1 WHERE id=?",
+                db.execute(f"""UPDATE projects SET {','.join(columns)},material_revision=material_revision+1,
+                               updated_at=strftime('%Y-%m-%dT%H:%M:%S+00:00','now') WHERE id=?""",
                            [*values, job["project_id"]])
+            if job["kind"] == "section":
+                source = "ai_generated_alternative" if conflict else "ai_generated"
+                db.execute("""INSERT OR IGNORE INTO section_versions
+                    (id,project_id,section_id,source,content,review_card_json,created_at)
+                    VALUES (?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%S+00:00','now'))""",
+                    (job["id"], job["project_id"], job["target"], source, result["content"],
+                     json.dumps(result.get("review_card"))))
             result["applied"] = True
             current_job["result"] = result
             db.execute("UPDATE material_jobs SET body=? WHERE id=?", (json.dumps(current_job), job["id"]))

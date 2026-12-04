@@ -162,7 +162,7 @@ def test_paid_job_lookup_recovers_original_and_replayed_apply_preserves_newer_te
     replay.raise_for_status()
     assert replay.json()["conflict_status"] == "user_edit_preserved"
     assert store.get_project(pid)["sections"]["method"] == "学生后来手写的正文"
-    assert len(store.list_section_versions(pid, "method")) == 1
+    assert [v["content"] for v in store.list_section_versions(pid, "method")] == ["本次生成的正文", "原文"]
 
 
 def test_export_snapshot_preserves_income_optout_after_30_messages(api):
