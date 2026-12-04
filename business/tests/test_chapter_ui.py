@@ -470,3 +470,189 @@ def test_new_context_can_release_a_discovered_expired_task(page, workbench):
     expect(release).to_be_hidden()
     expect(page.locator("#javaChapterQuota")).to_have_text("本地生成剩余 1 次 · 预留 0 次")
     assert requests == []
+
+
+def save_outline(page):
+    with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith("/outline")) as saved:
+        page.locator("#saveOutlineBtn").click()
+    assert saved.value.ok
+    page.locator('[data-target="draft-panel"]').click()
+
+
+def remove_running_chapter(page, student, worker, pid):
+    open_drafts(page, student, pid)
+    with page.expect_request(lambda r: "/second/jobs/" in r.url):
+        action(page, "second", "生成草稿").click()
+    task = claim(worker)
+    page.locator('[data-target="outline-panel"]').click()
+    page.locator("#outlineList .outline-row").nth(1).get_by_title("移出目录").click()
+    save_outline(page)
+    expect(page.locator("#draft-sec-second")).to_have_count(0)
+    return task
+
+
+def archived_task(page):
+    return page.locator("#draftSections .draft-section-head").filter(has_text="已移出目录 · 研究方法")
+
+
+def test_removed_chapter_releases_original_hold_from_fresh_context(page, workbench, password):
+    student, worker, store = workbench
+    pid = project(student, "移出后的预留")
+    browser = page.context.browser
+    job = remove_running_chapter(page, student, worker, pid)["id"]
+    page.context.close()
+    tab = isolated_page(browser, student, password)
+    tab.add_init_script("""sessionStorage.setItem('innovation-proposal-agent-llm-config',
+        JSON.stringify({provider:'openai_compatible', model:'different-test-model'}))""")
+    submissions = submitted(tab)
+    project_path = f"/api/projects/{pid}"
+    job_path = project_path + "/sections/second/jobs/" + job
+    directory_writes, cancels = [], []
+    def record(request):
+        if request.method == "PUT" and request.url.endswith("/outline"):
+            directory_writes.append(request.url)
+        if request.method == "POST" and "/cancel?" in request.url:
+            cancels.append(request.url)
+    tab.on("request", record)
+    open_drafts(tab, student, pid)
+    row = archived_task(tab)
+    lookup = row.get_by_role("button", name="查看任务状态")
+    release = row.get_by_role("button", name="关闭任务并释放预留")
+    expect(row).to_contain_text("模型生成中")
+    expect(lookup).to_have_attribute("title", "查询原任务 " + job)
+    expect(release).to_be_hidden()
+    with tab.expect_response(lambda r: r.request.method == "GET" and r.url.endswith(job_path)) as status:
+        tab.get_by_role("button", name="查看待确认的章节任务").click()
+    assert status.value.json()["status"] == "running"
+    with store.connect() as db:
+        db.execute("UPDATE java_chapter_jobs SET deadline=0 WHERE id=?", (job,))
+    with tab.expect_response(lambda r: r.request.method == "GET" and r.url.endswith(job_path)):
+        lookup.click()
+    expect(row).to_contain_text("结果待核对")
+    dialogs = []
+    def dismiss(dialog):
+        dialogs.append(dialog.message)
+        dialog.dismiss()
+    tab.once("dialog", dismiss)
+    release.click()
+    assert all(text in dialogs[0] for text in ("研究方法", job, "仍在执行", "不会被采纳"))
+    assert cancels == []
+    expect(tab.locator("#javaChapterQuota")).to_contain_text("预留 1 次")
+    tab.once("dialog", lambda dialog: dialog.accept())
+    release.click()
+    expect(row).to_have_count(0)
+    expect(tab.locator("#javaChapterQuota")).to_have_text("本地生成剩余 1 次 · 预留 0 次")
+    expect(tab.locator("#batchGenerateSectionsBtn")).to_have_text("⚡ 批量生成所有章节")
+    assert cancels == [str(student.base_url) + job_path + "/cancel?release_uncertain=true"]
+    assert student.get(job_path).json()["status"] == "cancelled"
+    assert [s["id"] for s in student.get(project_path).json()["outline"]] == ["first", "last"]
+    assert directory_writes == submissions == []
+
+
+@pytest.mark.parametrize("restore_during_lookup", [False, True], ids=["stay-removed", "restore-during-lookup"])
+def test_removed_chapter_completion_is_scoped_to_its_outline_view(page, workbench, restore_during_lookup):
+    student, worker, _ = workbench
+    pid = project(student, "目录切换期间任务交付")
+    submissions = submitted(page)
+    task = remove_running_chapter(page, student, worker, pid)
+    row = archived_task(page)
+    held = []
+    job_path = f"/api/projects/{pid}/sections/second/jobs/{task['id']}"
+    page.route("**" + job_path, lambda r: held.append(r), times=1)
+    with page.expect_request(lambda r: r.url.endswith(job_path)):
+        row.get_by_role("button", name="查看任务状态").click()
+    settle(worker, task, "移出目录期间交付的原始版本")
+    if restore_during_lookup:
+        page.locator('[data-target="outline-panel"]').click()
+        page.get_by_text("已移出的章节", exact=True).click()
+        page.get_by_role("button", name="恢复「研究方法」").click()
+        save_outline(page)
+        expect(row).to_have_count(0)
+    with page.expect_response(lambda r: r.url.endswith(job_path)):
+        held[0].fulfill(response=held[0].fetch())
+    if restore_during_lookup:
+        restored = action(page, "second", "查看上次生成任务")
+        with page.expect_response(lambda r: r.request.method == "GET" and r.url.endswith(job_path)):
+            restored.click()
+        expect(action(page, "second", "生成草稿")).to_be_enabled()
+    else:
+        expect(row).to_have_count(0)
+        expect(page.locator("#toast")).to_contain_text("已移出的章节")
+        expect(page.locator("#draft-sec-second")).to_have_count(0)
+        outline = student.get(f"/api/projects/{pid}").json()["outline"]
+        assert [s["id"] for s in outline] == ["first", "last"]
+    expect(page.locator("#javaChapterQuota")).to_have_text("本地生成剩余 0 次 · 预留 0 次")
+    versions = student.get(f"/api/projects/{pid}/sections/second/versions").json()["versions"]
+    assert [version["id"] for version in versions] == [task["id"]]
+    assert len(submissions) == 1
+
+
+def test_saving_removed_chapter_rechecks_jobs_started_in_another_window(page, workbench):
+    student, worker, _ = workbench
+    pid = project(student, "保存目录期间的外部任务")
+    base = f"/api/projects/{pid}"
+    active = base + "/chapter-jobs/active"
+    stale = []
+    def delay_first_listing(route):
+        response = route.fetch()
+        stale.append((route, response))
+        page.evaluate("window.firstListingHeld = true")
+    page.route("**" + active, delay_first_listing, times=1)
+    page.goto(str(student.base_url), wait_until="domcontentloaded")
+    # The browser request can fire before the gateway has produced its snapshot.
+    page.wait_for_function("window.firstListingHeld === true")
+    assert stale[0][1].json() == {"jobs": []}
+    submissions = submitted(page)
+    student.post(base + "/sections/second/generate", json={}).raise_for_status()
+    job = claim(worker)["id"]
+    page.locator('[data-target="outline-panel"]').click()
+    page.locator("#outlineList .outline-row").nth(1).get_by_title("移出目录").click()
+    with page.expect_response(lambda r: r.url.endswith(active)) as listing:
+        save_outline(page)
+    assert listing.value.json()["jobs"] == [{"id": job, "section_id": "second", "status": "running"}]
+    row = archived_task(page)
+    expect(row).to_contain_text("模型生成中")
+    with page.expect_response(lambda r: r.url.endswith(active)):
+        route, response = stale[0]
+        route.fulfill(response=response)
+    with page.expect_response(lambda r: r.url.endswith("/second/jobs/" + job)):
+        row.get_by_role("button", name="查看任务状态").click()
+    expect(row).to_contain_text("模型生成中")
+    expect(page.locator("#draft-sec-second")).to_have_count(0)
+    assert submissions == []
+
+
+def test_previous_batch_response_cannot_change_next_projects_progress(page, workbench):
+    student, worker, store = workbench
+    first = project(student, "甲项目进度")
+    second = project(student, "乙项目进度")
+    task = remove_running_chapter(page, student, worker, first)
+    first_job = f"/api/projects/{first}/sections/second/jobs/{task['id']}"
+    first_status = []
+    page.route("**" + first_job, lambda route: first_status.append(route), times=1)
+    batch = page.locator("#batchGenerateSectionsBtn")
+    progress = page.locator("#batchProgressWrapper")
+    with page.expect_request(lambda r: r.url.endswith(first_job)):
+        batch.click()
+    expect(progress).to_contain_text("研究方法")
+    with store.connect() as db:
+        db.execute("UPDATE java_chapter_jobs SET deadline=0 WHERE id=?", (task["id"],))
+    student.post(first_job + "/cancel?release_uncertain=true").raise_for_status()
+    open_drafts(page, student, second)
+    expect(progress).to_be_hidden()
+    expect(batch).to_be_enabled()
+    expect(page.locator("#batchProgressText")).to_have_text("")
+
+    lookup = f"/api/projects/{second}/sections/first/jobs/"
+    with page.expect_request(lambda r: lookup in r.url and r.method == "GET"):
+        batch.click()
+    expect(progress).to_contain_text("项目背景")
+    with page.expect_request_finished(lambda r: r.url.endswith(first_job)):
+        first_status[0].fulfill(response=first_status[0].fetch())
+    expect(batch).to_be_disabled()
+    expect(progress).to_be_visible()
+    expect(progress).to_contain_text("项目背景")
+    page.locator("#cancelBatchBtn").click()
+    settle(worker, claim(worker), "乙项目独立生成的正文")
+    expect(batch).to_be_enabled()
+    assert student.get(f"/api/projects/{second}").json()["sections"]["first"] == "乙项目独立生成的正文"
