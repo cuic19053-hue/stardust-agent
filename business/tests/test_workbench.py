@@ -198,7 +198,7 @@ def test_material_change_during_generation_preserves_current_chapter(workbench, 
 
 
 @pytest.mark.skipif(not os.environ.get("STARDUST_TEST_MODEL"), reason="requires a named local Ollama model")
-def test_real_ollama_returns_usage(workbench, tmp_path):
+def test_real_ollama_settles_the_observed_response(workbench, tmp_path):
     student, worker, store = workbench
     base = project_with_material(student)
     chapter = base + "/sections/six"
@@ -206,10 +206,18 @@ def test_real_ollama_returns_usage(workbench, tmp_path):
     task = worker.post("/internal/chapters/claim").raise_for_status().json()
     output = generate(task, tmp_path / "snapshot")
     assert output["content"].strip() and not output.get("requires_student_input")
-    assert output["usage"]["grand_total_tokens"] > 0
     save_receipt(tmp_path, task, "completed", output)
     deliver(worker, tmp_path / (job + ".json"))
     assert student.get(chapter + "/jobs/" + job).json()["status"] == "completed"
+    if output.get("generation_interrupted"):
+        assert output["usage"]["incomplete"] is True and output["review_incomplete"] is True
+        assert student.get(base).json()["sections"]["six"] == ""
+        latest = student.get(chapter + "/versions").json()["versions"][0]
+        assert (latest["source"], latest["content"]) == ("ai_generation_interrupted", output["content"])
+        assert student.get("/api/innovation/quota").json() == {"limit": 1, "held": 0, "spent": 0}
+    else:
+        assert output["usage"]["grand_total_tokens"] > 0
+        assert student.get("/api/innovation/quota").json() == {"limit": 1, "held": 0, "spent": 1}
     assert store.get_token_stats(task["project_id"])["grand_total_tokens"] == output["usage"]["grand_total_tokens"]
 
 

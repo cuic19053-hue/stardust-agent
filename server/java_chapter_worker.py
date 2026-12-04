@@ -62,6 +62,8 @@ def generate(task, folder):
         raise UnconfirmedGeneration(exc, model_usage(store, task["project_id"])) from exc
     result["review_incomplete"] = review_incomplete(result)
     result.update(model_usage(store, task["project_id"]))
+    if result.get("generation_interrupted"):
+        result["usage"]["incomplete"] = True
     return result
 
 

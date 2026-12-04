@@ -261,9 +261,10 @@ final class ChapterJobs {
                 case "completed" -> {
                     if (!result.path("content").isTextual() || result.path("content").asText().isBlank())
                         throw fail(422, "完成回执缺少正文");
-                    apply(sql, row, result);
+                    boolean interrupted = result.path("generation_interrupted").booleanValue();
+                    apply(sql, row, result, interrupted);
                     recordUsage(sql, (String) row.get("project_id"), result);
-                    quota = result.path("requires_student_input").asBoolean() ? "released" : "spent";
+                    quota = interrupted || result.path("requires_student_input").asBoolean() ? "released" : "spent";
                 }
                 case "failed" -> {
                     quota = "released";
@@ -339,7 +340,7 @@ final class ChapterJobs {
             """, Boolean.class, job, project, project);
     }
 
-    private void apply(JdbcTemplate sql, Map<String,Object> job, ObjectNode result) {
+    private void apply(JdbcTemplate sql, Map<String,Object> job, ObjectNode result, boolean interrupted) {
         String project = (String) job.get("project_id");
         String section = (String) job.get("section_id");
         var row = sql.queryForMap("SELECT material_revision,sections_json FROM projects WHERE id=?", project);
@@ -347,15 +348,21 @@ final class ChapterJobs {
         var sections = db.object((String) row.get("sections_json"));
         boolean conflict = revision != ((Number) job.get("base_revision")).intValue()
             || generationInputsChanged(sql, project, (String) job.get("id"));
-        if (result.path("requires_student_input").asBoolean() && !sections.path(section).asText("").isBlank() && !conflict) return;
-        boolean alternative = conflict || result.path("review_incomplete").asBoolean();
+        if (!interrupted && result.path("requires_student_input").asBoolean() && !sections.path(section).asText("").isBlank() && !conflict) return;
         String content = result.path("content").asText();
         // Store uses UTC timestamps at second precision for both versions and project listings.
         String savedAt = sql.queryForObject("SELECT strftime('%Y-%m-%dT%H:%M:%S+00:00','now')", String.class);
-        if (alternative) {
+        String source = "ai_generated";
+        if (interrupted || conflict || result.path("review_incomplete").asBoolean()) {
             result.put("alternative_version_id", (String)job.get("id"));
             result.put("conflict_status", "user_edit_preserved");
-            result.put("notice", conflict ? "生成期间项目、材料或写作要求已更新，草稿已保存为备选版本。" : "草稿仍需核对，已保存为备选版本。");
+            if (interrupted) {
+                source = "ai_generation_interrupted";
+                result.put("notice", "起草中断，残稿已存入历史版本，本次预留已释放");
+            } else {
+                source = "ai_generated_alternative";
+                result.put("notice", conflict ? "生成期间项目、材料或写作要求已更新，草稿已保存为备选版本。" : "草稿仍需核对，已保存为备选版本。");
+            }
         } else {
             sections.put(section, content);
             sql.update("UPDATE projects SET sections_json=?,material_revision=material_revision+1,updated_at=? WHERE id=?",
@@ -365,7 +372,7 @@ final class ChapterJobs {
         }
         // The project update archives any unversioned prior text first, including same-second saves.
         sql.update("INSERT INTO section_versions(id,project_id,section_id,source,content,review_card_json,created_at) VALUES(?,?,?,?,?,?,?)",
-            job.get("id"), project, section, alternative ? "ai_generated_alternative" : "ai_generated",
+            job.get("id"), project, section, source,
             content, result.path("review_card").isObject() ? result.get("review_card").toString() : "{}", savedAt);
     }
 

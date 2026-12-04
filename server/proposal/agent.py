@@ -296,7 +296,7 @@ class OllamaAgent:
         )
 
     def _post(self, endpoint: str, payload: dict[str, Any], timeout: int = 120,
-              *, deadline: float | None = None) -> dict[str, Any]:
+              *, deadline: float | None = None, allow_interrupted_draft: bool = False) -> dict[str, Any]:
         if self.provider == "openai_compatible":
             return self._post_openai_compatible(payload, timeout)
         start_t = time.perf_counter()
@@ -316,8 +316,17 @@ class OllamaAgent:
             body = json.loads(raw)
             if deadline is not None and time.monotonic() >= deadline:
                 raise TimeoutError
-            if not isinstance(body, dict) or body.get("done") is False:
+            if not isinstance(body, dict):
                 raise ModelUnavailable("Ollama 未返回完整结果。")
+            if body.get("done") is False:
+                message = body.get("message")
+                content = message.get("content") if isinstance(message, dict) else None
+                if not allow_interrupted_draft or not isinstance(content, str) or not content.strip():
+                    raise ModelUnavailable("Ollama 未返回完整结果。")
+                # A partial response without counters must not create a zero-token usage event.
+                if all(_token_count(body.get(key), -1) < 0 for key in ("prompt_eval_count", "eval_count")):
+                    body.pop("usage", None)
+                    return body
             prompt_tokens = _token_count(body.get("prompt_eval_count"))
             completion_tokens = _token_count(body.get("eval_count"))
             body["usage"] = {
@@ -1135,8 +1144,11 @@ class OllamaAgent:
             }
         from .workflow import AgenticWorkflowEngine, ProjectBlackboard, TruncatedDraft
 
+        generation_interrupted = False
+
         def llm_caller(messages: list[dict[str, str]], options: dict[str, Any] | None = None,
                        *, reviewer: str | None = None) -> str | TruncatedDraft:
+            nonlocal generation_interrupted
             opts = {"temperature": 0.0 if reviewer else 0.2, **(options or {})}
             schema = opts.pop("response_schema", None)
             local_review = bool(schema and is_innovation and self.provider == "ollama")
@@ -1146,6 +1158,7 @@ class OllamaAgent:
                 opts["num_predict"] = 1400
                 limits["timeout"] = LOCAL_CHAPTER_REVIEW_SECONDS
             elif local_draft:
+                limits["allow_interrupted_draft"] = True
                 opts["num_predict"] = LOCAL_CHAPTER_DRAFT_TOKENS
                 limits["timeout"] = LOCAL_CHAPTER_DRAFT_SECONDS
             if local_review or local_draft:
@@ -1171,6 +1184,9 @@ class OllamaAgent:
             content = message["content"].strip()
             if not content:
                 raise ModelUnavailable("模型没有返回内容。")
+            if local_draft and resp.get("done") is False:
+                generation_interrupted = True
+                return TruncatedDraft(content, interrupted=True)
             if local_draft and message.get("finish_reason") == "length":
                 return TruncatedDraft(content)
             return content
@@ -1240,6 +1256,8 @@ class OllamaAgent:
             workflow_res.content, context.get("results", []), public_context.get("results", [])
         )
         result = workflow_res.model_dump()
+        if generation_interrupted:
+            result.update(generation_interrupted=True, review_incomplete=True)
         if skill:
             from .personal_claims import unsupported_personal_numbers
             issues = unsupported_personal_numbers(
@@ -1277,6 +1295,8 @@ class OllamaAgent:
                 result["notice"] = f"草稿中的{subject}需要你核对。"
             elif result.get("revision_incomplete"):
                 result["notice"] = "后续修改未完成，上一版草稿仍可核对和编辑。"
+            elif generation_interrupted:
+                result["notice"] = "本地模型起草中断，已保留收到的文字，请核对并补全。"
             elif audit["warnings"]:
                 result["notice"] = "草稿含待核对的关键事实，请查看对应原句后再使用。"
             else:

@@ -4376,7 +4376,7 @@
   const sectionVersionLabels = new Map([
     ["before_restore", "恢复前的正文"], ["before_replacement", "替换前的正文"], ["restore", "已恢复的正文"],
     ["before_chat_replacement", "聊天草稿替换前的正文"], ["ai_generated", "生成草稿"],
-    ["ai_generated_alternative", "备选草稿"], ["user_edit", "手写正文"],
+    ["ai_generated_alternative", "备选草稿"], ["ai_generation_interrupted", "起草中断的残稿"], ["user_edit", "手写正文"],
   ]);
 
   function renderArchivedChapterTask(root, section) {

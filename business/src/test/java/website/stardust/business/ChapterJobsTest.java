@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.web.server.ResponseStatusException;
 import org.sqlite.SQLiteDataSource;
 import org.junit.jupiter.api.io.TempDir;
@@ -204,6 +206,8 @@ class ChapterJobsTest {
         jobs.finish(id, attempt, "ack", "needs_review", payload);
         var restarted = new ChapterJobs(new ProjectDatabase(folder.toString(), mapper), 2);
         restarted.finish(id, attempt, "ack", "needs_review", payload);
+        var lateDraft = payload.deepCopy().put("content", "迟到的残稿").put("generation_interrupted", true);
+        assertConflict(() -> restarted.finish(id, attempt, "late", "completed", lateDraft));
         var job = restarted.get("project", "six", id);
         assertEquals("needs_review", job.get("status").asText());
         assertEquals(1, restarted.quota().get("held"));
@@ -215,6 +219,95 @@ class ChapterJobsTest {
         assertEquals(13, usage.get("total_tokens"));
         assertEquals(13, job.path("result").path("usage").path("grand_total_tokens").asInt());
         assertFalse(job.path("result").has("usage_events"));
+    }
+
+    @Test
+    void interruptedDraftSettlementIsAtomicAndReplayCannotSettleANewerJob() {
+        db.read.update("UPDATE projects SET sections_json=? WHERE id='project'", "{\"six\":\"学生正文\"}");
+        var projectBefore = db.read.queryForMap("SELECT * FROM projects WHERE id='project'");
+        String id = jobs.submit("project", "six", "first", "local").path("id").asText();
+        String attempt = jobs.claim().path("attempt").asText();
+        var draft = db.object("""
+            {"content":"未写完的段落","generation_interrupted":true,"review_incomplete":true,
+             "usage":{"incomplete":true,"grand_total_tokens":9},
+             "usage_events":[{"task_type":"draft","model":"local","prompt_tokens":7,"completion_tokens":2,
+                              "total_tokens":9,"latency_ms":40,"created_at":"2026-12-04T09:00:00+00:00"}]}
+            """);
+        db.read.execute("""
+            CREATE TRIGGER interrupt_settlement BEFORE UPDATE OF receipt ON java_chapter_jobs
+            BEGIN SELECT RAISE(ABORT,'receipt write failed'); END
+            """);
+        assertThrows(org.springframework.dao.DataAccessException.class,
+            () -> jobs.finish(id, attempt, "receipt", "completed", draft));
+        assertEquals("running", jobs.get("project", "six", id).path("status").asText());
+        assertEquals(1, jobs.quota().get("held"));
+        assertEquals(0, db.read.queryForObject("SELECT count(*) FROM section_versions", Integer.class));
+        assertEquals(0, db.read.queryForObject("SELECT count(*) FROM token_usages", Integer.class));
+        db.read.execute("DROP TRIGGER interrupt_settlement");
+
+        jobs.finish(id, attempt, "receipt", "completed", draft);
+        var restarted = new ChapterJobs(new ProjectDatabase(folder.toString(), mapper), 1);
+        var job = restarted.get("project", "six", id);
+        assertEquals("completed", job.path("status").asText());
+        var result = job.path("result");
+        assertEquals(id, result.path("alternative_version_id").asText());
+        assertEquals("user_edit_preserved", result.path("conflict_status").asText());
+        assertEquals("起草中断，残稿已存入历史版本，本次预留已释放", result.path("notice").asText());
+        assertEquals(draft.get("content"), result.get("content"));
+        assertEquals(draft.get("usage"), result.get("usage"));
+        assertFalse(result.has("material_applied"));
+        assertEquals("released", db.read.queryForObject("SELECT state FROM java_chapter_quota WHERE job_id=?", String.class, id));
+        String next = restarted.submit("project", "six", "next", "local").path("id").asText();
+        restarted.finish(id, attempt, "receipt", "completed", draft);
+        assertConflict(() -> restarted.finish(id, attempt, "later", "completed", draft));
+        assertConflict(() -> restarted.finish(id, attempt, "receipt", "completed", draft.deepCopy().put("generation_interrupted", false)));
+        assertEquals("pending", restarted.get("project", "six", next).path("status").asText());
+        assertEquals(1, restarted.quota().get("held"));
+        assertEquals(0, restarted.quota().get("spent"));
+        assertEquals(projectBefore, db.read.queryForMap("SELECT * FROM projects WHERE id='project'"));
+        var version = db.read.queryForMap("SELECT id,source,content FROM section_versions");
+        assertEquals(id, version.get("id"));
+        assertEquals("ai_generation_interrupted", version.get("source"));
+        assertEquals("未写完的段落", version.get("content"));
+        var usage = db.read.queryForMap("SELECT prompt_tokens,completion_tokens,total_tokens FROM token_usages");
+        assertEquals(7, usage.get("prompt_tokens"));
+        assertEquals(2, usage.get("completion_tokens"));
+        assertEquals(9, usage.get("total_tokens"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void interruptionFlagAloneArchivesNonblankTextWithoutEstimatedUsage(boolean requiresInput) {
+        String original = "{\"six\":\"原正文\"}";
+        db.read.update("UPDATE projects SET sections_json=?", original);
+        String id = jobs.submit("project", "six", "click", "local").path("id").asText();
+        String attempt = jobs.claim().path("attempt").asText();
+        var draft = mapper.createObjectNode().put("generation_interrupted", true)
+            .put("requires_student_input", requiresInput).put("content", " ");
+        draft.putObject("usage").put("incomplete", true);
+        var error = assertThrows(ResponseStatusException.class, () -> jobs.finish(id, attempt, "ack", "completed", draft));
+        assertEquals(422, error.getStatusCode().value());
+        assertEquals(1, jobs.quota().get("held"));
+        draft.put("content", "残稿");
+        jobs.finish(id, attempt, "ack", "completed", draft);
+        assertEquals("ai_generation_interrupted", db.read.queryForObject("SELECT source FROM section_versions", String.class));
+        assertEquals(original, db.read.queryForObject("SELECT sections_json FROM projects", String.class));
+        assertEquals(draft.get("usage"), jobs.get("project", "six", id).path("result").get("usage"));
+        assertEquals(0, db.read.queryForObject("SELECT count(*) FROM token_usages", Integer.class));
+        assertEquals(0, jobs.quota().get("spent"));
+        assertEquals(0, jobs.quota().get("held"));
+    }
+
+    @Test
+    void incompleteReviewAloneStillArchivesAnOrdinaryAlternativeAndSpendsTheReservation() {
+        String id = jobs.submit("project", "six", "click", "local").path("id").asText();
+        String attempt = jobs.claim().path("attempt").asText();
+        var result = mapper.createObjectNode().put("content", "待核对稿").put("review_incomplete", true);
+        jobs.finish(id, attempt, "ack", "completed", result);
+        assertEquals("ai_generated_alternative", db.read.queryForObject("SELECT source FROM section_versions", String.class));
+        assertEquals("草稿仍需核对，已保存为备选版本。", jobs.get("project", "six", id).path("result").path("notice").asText());
+        assertEquals(1, jobs.quota().get("spent"));
+        assertEquals(0, jobs.quota().get("held"));
     }
 
     @Test

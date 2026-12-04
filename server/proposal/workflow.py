@@ -150,6 +150,7 @@ class ContextBudgeter:
 @dataclass(frozen=True)
 class TruncatedDraft:
     content: str
+    interrupted: bool = False
 
 
 class DraftOutput(BaseModel):
@@ -198,7 +199,7 @@ class CriticReview(BaseModel):
     overall_score: Optional[float] = Field(ge=0.0, le=100.0, description="评审失败时无分数")
     passed: bool = Field(description="是否达到准入标准")
     review_status: Literal["completed", "failed"] = "completed"
-    error_code: Optional[Literal["invalid_review_output", "review_unavailable", "draft_truncated"]] = None
+    error_code: Optional[Literal["invalid_review_output", "review_unavailable", "draft_truncated", "draft_interrupted"]] = None
     dimensions: List[CriticDimension] = Field(default_factory=list)
     strengths: List[str] = Field(default_factory=list, description="主要亮点")
     weaknesses: List[str] = Field(default_factory=list, description="主要不足与扣分项")
@@ -435,6 +436,10 @@ class AgenticWorkflowEngine:
             try:
                 reply = self.draft_caller(draft_messages, {"temperature": 0.3})
                 truncated = isinstance(reply, TruncatedDraft)
+                if truncated and reply.interrupted and history:
+                    # An interrupted rewrite has no review. Select from the earlier reviewed drafts.
+                    revision_incomplete = True
+                    break
                 draft_text = reply.content if truncated else reply
                 current_draft = self.parse_draft(draft_text, section_id, section_title)
             except (RuntimeError, OSError, TimeoutError):
@@ -452,7 +457,8 @@ class AgenticWorkflowEngine:
             if truncated:
                 current_critic = CriticReview(
                     overall_score=None, passed=False, review_status="failed",
-                    error_code="draft_truncated", weaknesses=["起草达到输出上限，正文需要续写。"],
+                    error_code="draft_interrupted" if reply.interrupted else "draft_truncated",
+                    weaknesses=["本地模型起草中断，收到的文字需要核对。" if reply.interrupted else "起草达到输出上限，正文需要续写。"],
                 )
             else:
                 critic_messages = self._build_critic_prompt(
@@ -549,6 +555,8 @@ class AgenticWorkflowEngine:
             user_hints.append("后续修改未完成，已保留上一版草稿，请核对后继续编辑。")
         if chosen_critic.error_code == "draft_truncated":
             user_hints.append("起草达到输出上限，已保留现有文字。请补全章节后再评审。")
+        elif chosen_critic.error_code == "draft_interrupted":
+            user_hints.append("本地模型起草中断。请核对已收到的文字并补全章节。")
         elif chosen_critic.review_status == "failed":
             user_hints.append("评审未完成，已保留草稿；本次不提供质量分数，请稍后重试评审。")
         if all_missing_facts:
