@@ -1371,15 +1371,18 @@ def test_cloud_leader_photo_registration_retries_and_conflicts(client, monkeypat
 
     monkeypatch.setattr(store, "register_document", register, raising=False)
 
-    def upload(doc_id):
-        return client.post(f"/api/projects/{pid}/documents/from-storage", json={
+    def upload(doc_id, expected=None):
+        headers = {"X-Expected-Leader-Photo": expected} if expected else {}
+        return client.post(f"/api/projects/{pid}/documents/from-storage", headers=headers, json={
             "document_id": doc_id, "original_name": "portrait.png", "kind": "photo", "is_leader": True,
             "storage_path": f"owner/{pid}/{doc_id}.png", "process_now": False,
         })
 
-    assert upload(new).status_code == 200
+    assert upload(new, "none").status_code == 409
+    assert upload(new, old).status_code == 200
     revision = store.get_project(pid)["material_revision"]
-    assert upload(new).status_code == 200
+    assert upload(new, old).status_code == 200
+    assert upload(other, old).status_code == 409
     assert store.get_project(pid)["material_revision"] == revision
 
     def conflict(project_id, *, expected_revision, state):

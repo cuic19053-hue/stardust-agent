@@ -33,6 +33,10 @@ class ProjectFileCleanupPending(OSError):
     """The project was removed and its local files still need cleanup."""
 
 
+class DocumentFileCleanupPending(OSError):
+    """The local document deletion could not finish and may be retried."""
+
+
 class ProjectRemovedError(LookupError):
     """The project was removed while its files were being prepared."""
 
@@ -90,11 +94,17 @@ class Store:
         self._init_db()
         with self.connect() as db:
             pending = db.execute("SELECT project_id FROM pending_project_file_deletions").fetchall()
+            documents = db.execute("SELECT document_id FROM pending_document_deletions").fetchall()
         for row in pending:
             try:
                 self._finish_file_deletion(row["project_id"])
             except ProjectFileCleanupPending:
                 logging.getLogger(__name__).warning("项目附件清理仍需重试")
+        for row in documents:
+            try:
+                self._finish_document_deletion(row["document_id"])
+            except (DocumentFileCleanupPending, sqlite3.OperationalError):
+                logging.getLogger(__name__).warning("材料原件清理仍需重试")
 
     @contextmanager
     def connect(self):
@@ -148,6 +158,9 @@ class Store:
                 );
                 CREATE TABLE IF NOT EXISTS pending_project_file_deletions (
                     project_id TEXT PRIMARY KEY
+                );
+                CREATE TABLE IF NOT EXISTS pending_document_deletions (
+                    document_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE
                 );
                 CREATE TABLE IF NOT EXISTS chunks (
                     id TEXT PRIMARY KEY,
@@ -479,7 +492,7 @@ class Store:
 
     def _update_project(self, project_id: str, fields: dict[str, Any],
                         document_versions: dict[str, int] | None = None, receipt: dict | None = None) -> dict[str, Any] | None:
-        from .materials import MaterialConflict, enabled, prepare_update
+        from .materials import MaterialConflict
         expected = fields.pop("expected_revision", None)
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -500,23 +513,28 @@ class Store:
                 if {row["id"]: row["review_revision"] for row in rows} != document_versions:
                     raise MaterialConflict("通知已变化，请重新预览。")
                 fields["state"] = state_with_amendment(previous["state"], receipt)
-            if enabled(previous) or enabled({**previous, **fields}):
-                fields = prepare_update(previous, fields)
-            allowed = {"title", "level", "discipline", "school", "state", "outline", "sections",
-                       "diagrams", "template_document_id"}
-            fields = {k: v for k, v in fields.items() if k in allowed}
-            if fields:
-                updates, values = [], []
-                for key, value in fields.items():
-                    column = f"{key}_json" if key in {"state", "outline", "sections", "diagrams"} else key
-                    updates.append(f"{column}=?")
-                    values.append(json.dumps(value, ensure_ascii=False) if column.endswith("_json") else value)
-                db.execute(
-                    f"UPDATE projects SET {','.join(updates)}, material_revision=material_revision+1, updated_at=? WHERE id=?",
-                    [*values, utc_now(), project_id],
-                )
-                row = db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
+            self._write_project_fields(db, previous, fields)
+            row = db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
         return self._project_row(row)
+
+    @staticmethod
+    def _write_project_fields(db: sqlite3.Connection, previous: dict, fields: dict) -> None:
+        from .materials import enabled, prepare_update
+        if enabled(previous) or enabled({**previous, **fields}):
+            fields = prepare_update(previous, fields)
+        allowed = {"title", "level", "discipline", "school", "state", "outline", "sections",
+                   "diagrams", "template_document_id"}
+        fields = {k: v for k, v in fields.items() if k in allowed}
+        if fields:
+            updates, values = [], []
+            for key, value in fields.items():
+                column = f"{key}_json" if key in {"state", "outline", "sections", "diagrams"} else key
+                updates.append(f"{column}=?")
+                values.append(json.dumps(value, ensure_ascii=False) if column.endswith("_json") else value)
+            db.execute(
+                f"UPDATE projects SET {','.join(updates)}, material_revision=material_revision+1, updated_at=? WHERE id=?",
+                [*values, utc_now(), previous["id"]],
+            )
 
     def add_document(
         self,
@@ -712,17 +730,48 @@ class Store:
         return [dict(row) for row in reversed(rows)]
 
     def delete_document(self, document_id: str) -> dict[str, Any] | None:
-        doc = self.get_document(document_id)
-        if not doc:
-            return None
+        try:
+            with self.connect() as db:
+                db.execute("""INSERT OR IGNORE INTO pending_document_deletions
+                              SELECT id FROM documents WHERE id=?""", (document_id,))
+            return self._finish_document_deletion(document_id)
+        except sqlite3.OperationalError as exc:
+            raise DocumentFileCleanupPending("材料删除尚未完成") from exc
+
+    def _finish_document_deletion(self, document_id: str) -> dict[str, Any] | None:
+        from .document_selection import document_removal_fields
+        from .materials import enabled
         with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("""SELECT d.* FROM documents d JOIN pending_document_deletions p
+                                ON p.document_id=d.id WHERE d.id=?""", (document_id,)).fetchone()
+            if not row:
+                return None
+            doc = self._document_row(row)
+            project_id = doc["project_id"]
+            project = self._project_row(db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone())
+            fields = document_removal_fields(project, doc)
+            state = fields.get("state", project["state"])
+            sources = dict(state.get("_material_sources", {}))
+            if enabled(project) or document_id in sources:
+                sources.pop(document_id, None)
+                fields["state"] = {**state, "_material_sources": sources}
+            if fields:
+                self._write_project_fields(db, project, fields)
+            else:
+                db.execute("UPDATE projects SET updated_at=? WHERE id=?", (utc_now(), project_id))
             db.execute("DELETE FROM documents WHERE id=?", (document_id,))
-            db.execute(
-                "UPDATE projects SET updated_at=? WHERE id=?",
-                (utc_now(), doc["project_id"]),
-            )
-        from .materials import touch_document
-        touch_document(self, doc, deleted=True)
+            shared = db.execute("SELECT 1 FROM documents WHERE stored_path=? LIMIT 1", (doc["stored_path"],)).fetchone()
+            if not shared:
+                path = Path(doc["stored_path"])
+                folder = self.files_dir / project_id
+                try:
+                    if (folder.parent == self.files_dir and folder.resolve() == folder
+                            and path.parent.resolve().is_relative_to(folder)):
+                        path.unlink(missing_ok=True)
+                except OSError as exc:
+                    # A rollback keeps the document, its references and its pending intent.
+                    raise DocumentFileCleanupPending("材料原件清理尚未完成") from exc
         return doc
 
     def delete_project(self, project_id: str) -> bool:

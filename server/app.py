@@ -48,6 +48,7 @@ if str(SERVER_DIR) not in sys.path:
 
 from proposal import deepseek_fallback, review_standby
 from proposal.agent import DEFINITE_HTTP_REJECTIONS, ModelUnavailable, OllamaAgent, _watch_stream_deadline
+from proposal.document_selection import document_removal_fields
 from proposal.documents import ALLOWED_EXTENSIONS, MAX_UPLOAD_BYTES, Extraction, extract_file
 from proposal.export_api import register_export_api
 from proposal import fact_updates, observability, student_intake_workbench as intake
@@ -67,7 +68,7 @@ from proposal.private_embeddings import (
     CloudPrivateEmbedder, private_embedding_configured, private_embedding_consent, private_embedding_project,
 )
 from utils.skill_cards import build_skill_cards, infer_honor_variant, infer_task_type
-from proposal.storage import (CreditRateLimitError, InsufficientCreditsError, PendingUsageError,
+from proposal.storage import (CreditRateLimitError, DocumentFileCleanupPending, InsufficientCreditsError, PendingUsageError,
                               ProjectFileCleanupPending, ProjectRemovedError, Store, prepare_project_folder)
 from proposal.supabase_store import DocumentRegistrationRejected, SupabaseStore, request_identity
 from proposal.workbench_metering import WorkbenchMeter
@@ -410,6 +411,12 @@ async def project_was_removed(request: Request, exc: ProjectRemovedError):
 @app.exception_handler(ProjectFileCleanupPending)
 async def project_cleanup_pending(request: Request, exc: ProjectFileCleanupPending):
     return JSONResponse({"code": "project_cleanup_pending", "detail": "项目记录已删除，附件清理尚未完成，请重试删除。"},
+                        status_code=503)
+
+
+@app.exception_handler(DocumentFileCleanupPending)
+async def document_cleanup_pending(request: Request, exc: DocumentFileCleanupPending):
+    return JSONResponse({"code": "document_cleanup_pending", "detail": "材料原件清理尚未完成，请重试删除。"},
                         status_code=503)
 
 
@@ -1920,6 +1927,15 @@ async def upload_documents(
     return {"documents": results, "note": "请逐项查看上传结果；已保存的非模板文字须由你核对确认后才能用于检索。"}
 
 
+def _check_leader_photo(project: dict[str, Any], request: Request, registration_id: str | None = None) -> None:
+    expected = request.headers.get("X-Expected-Leader-Photo")
+    current = project["state"].get("leader_photo")
+    if expected is None or (registration_id and current == registration_id):
+        return
+    if expected != (current or "none"):
+        raise MaterialConflict("负责人照片已变更，请核对最新照片后再操作。")
+
+
 def _set_leader_photo(project, document_id):
     state = dict(project["state"])
     if state.get("leader_photo") == document_id:
@@ -1939,26 +1955,30 @@ def _set_leader_photo(project, document_id):
         raise MaterialConflict("项目已变更，请刷新后重试。")
 
 
-def _discard_photo(project_id: str, document_id: str) -> None:
+def _discard_photo(project_id: str, document_id: str) -> bool:
     # Only remove a photo owned by this project. IDs in older project state
     # may refer to missing or unrelated documents.
-    document = store.get_document(document_id)
+    document = store.get_document(document_id, download=False)
     if document and document["project_id"] == project_id and document["kind"] == "photo":
-        store.delete_document(document_id)
-        (store.files_dir / project_id / Path(document["stored_path"]).name).unlink(missing_ok=True)
+        return store.delete_document(document_id) is not None
+    return False
 
 
 @app.post("/api/projects/{project_id}/leader-photo")
 async def upload_leader_photo(
     project_id: str,
+    request: Request,
     file: UploadFile = File(...),
 ) -> dict[str, Any]:
     project = _safe_project(project_id)
+    _check_leader_photo(project, request)
     name = Path(file.filename or "photo.png").name
     ext = Path(name).suffix.lower()
     if ext not in {".png", ".jpg", ".jpeg", ".webp"}:
         raise HTTPException(status_code=415, detail="照片只支持 PNG/JPG/WebP")
     content = await file.read(MAX_UPLOAD_BYTES + 1)
+    if not content:
+        raise HTTPException(status_code=400, detail="照片文件为空，请重新选择。")
     if len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail=f"{name} 超过 50 MB")
     project_folder = prepare_project_folder(store, project_id)
@@ -2006,10 +2026,15 @@ async def upload_leader_photo(
 
 
 @app.delete("/api/projects/{project_id}/leader-photo")
-def delete_leader_photo(project_id: str) -> dict[str, Any]:
+def delete_leader_photo(project_id: str, request: Request) -> dict[str, Any]:
     project = _safe_project(project_id)
+    _check_leader_photo(project, request)
     photo_id = project.get("state", {}).get("leader_photo")
     if photo_id:
+        # Local deletion clears the matching project selection in the same
+        # transaction. Retain it when the original cannot yet be removed.
+        if isinstance(store, Store) and _discard_photo(project_id, photo_id):
+            return {"success": True}
         state = dict(project["state"])
         state.pop("leader_photo", None)
         confirmed = dict(state.get("confirmed_facts", {}))
@@ -2023,10 +2048,12 @@ def delete_leader_photo(project_id: str) -> dict[str, Any]:
 
 
 @app.post("/api/projects/{project_id}/documents/from-storage")
-def register_cloud_upload(project_id: str, payload: StorageDocumentInput) -> dict[str, Any]:
+def register_cloud_upload(project_id: str, payload: StorageDocumentInput, request: Request) -> dict[str, Any]:
     project = _safe_project(project_id)
     if payload.is_leader and payload.kind != "photo":
         raise HTTPException(422, "负责人照片须使用照片类型登记。")
+    if payload.is_leader:
+        _check_leader_photo(project, request, payload.document_id)
     owner = request_identity.get() or {}
     observability.bind(trace_id=observability.correlated("upload", owner.get("user_id", "local"), payload.document_id))
     if not hasattr(store, "register_document"):
@@ -2203,33 +2230,26 @@ def delete_document(document_id: str) -> dict[str, bool]:
     document = store.delete_document(document_id)
     if not document:
         raise HTTPException(status_code=404, detail="材料不存在")
-    path = Path(document["stored_path"])
-    try:
-        path.resolve().relative_to(store.files_dir.resolve())
-        path.unlink(missing_ok=True)
-    except (ValueError, OSError):
-        pass
-    project = store.get_project(document["project_id"])
-    if project and project.get("template_document_id") == document_id:
-        store.set_template_document(document["project_id"], None)
-    if project and project.get("state", {}).get("leader_photo") == document_id:
-        state_data = dict(project["state"])
-        state_data.pop("leader_photo", None)
-        confirmed = dict(state_data.get("confirmed_facts", {}))
-        confirmed.pop("leader_photo", None)
-        state_data["confirmed_facts"] = confirmed
-        store.update_project(document["project_id"], state=state_data)
-    if project and document["kind"] == "official":
-        match = re.search(r"\[来源链接\]\s*(https://\S+)", document["extracted_text"])
-        if match:
-            state_data = dict(project["state"])
-            state_data["official_sources"] = [
-                source
-                for source in state_data.get("official_sources", [])
-                if not isinstance(source, dict) or source.get("url") != match.group(1)
-            ]
-            store.update_project(document["project_id"], state=state_data)
+    if not isinstance(store, Store):
+        _clear_removed_document_references(document)
     return {"deleted": True}
+
+
+def _clear_removed_document_references(document: dict[str, Any]) -> None:
+    project_id = document["project_id"]
+    for _ in range(3):
+        project = store.get_project(project_id)
+        if not project:
+            return
+        fields = document_removal_fields(project, document)
+        if not fields:
+            return
+        try:
+            store.update_project(project_id, expected_revision=project["material_revision"], **fields)
+            return
+        except MaterialConflict:
+            continue
+    raise MaterialConflict("材料已删除，项目同时发生变更，未能同步清理材料引用。")
 
 
 @app.post("/api/projects/{project_id}/chat")
