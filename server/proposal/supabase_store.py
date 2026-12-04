@@ -64,7 +64,7 @@ class SupabaseStore:
         self.files_dir = self.data_dir / "projects"
         self.files_dir.mkdir(parents=True, exist_ok=True)
         from .storage import Store
-        self._job_store = Store(self.data_dir / "jobs_store.db")
+        self._job_store = Store(self.data_dir / "jobs_store.db", require_local_project=False)
 
     @staticmethod
     def _json(value: Any, fallback: Any) -> Any:

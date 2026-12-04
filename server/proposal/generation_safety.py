@@ -9,7 +9,8 @@ import logging
 from typing import Any
 
 from .materials import MaterialConflict
-from .sections import write_section
+from .sections import SectionProjectMissing, write_section
+from .storage import ProjectRemovedError
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,8 @@ def persist_generated_section(store, project, section_id, result, *, section_cha
             revision = write_section(store, project, section_id, content)
         except MaterialConflict:
             alternative = True
+        except SectionProjectMissing as exc:
+            raise ProjectRemovedError("项目已删除") from exc
         except Exception:
             # A transport error can occur after commit. Do not reissue a write
             # or turn the already-finished model call into a regeneration request.
@@ -87,6 +90,8 @@ def persist_generated_section(store, project, section_id, result, *, section_cha
             project["id"], section_id, content, source="ai_generated_alternative" if alternative else "ai_generated",
             review_card=result.get("review_card"),
         )
+    except ProjectRemovedError:
+        raise
     except Exception:
         logger.warning("Could not record the generated chapter in version history")
         if incomplete:

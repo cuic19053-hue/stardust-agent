@@ -2622,6 +2622,8 @@ def restore_section_version(project_id: str, section_id: str, version_id: str,
     if current is not None:
         try:
             store.save_section_version(project_id, section_id, current, source="before_restore")
+        except ProjectRemovedError:
+            raise
         except Exception as exc:
             raise HTTPException(503, "当前正文暂时无法备份，请稍后重试恢复。") from exc
     try:
@@ -2630,6 +2632,8 @@ def restore_section_version(project_id: str, section_id: str, version_id: str,
         raise HTTPException(404, str(exc)) from exc
     try:
         store.save_section_version(project_id, section_id, content, source="restore")
+    except ProjectRemovedError:
+        raise
     except Exception:
         result["notice"] = "正文已恢复，恢复记录暂未写入历史版本。"
     return result

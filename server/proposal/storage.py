@@ -77,7 +77,9 @@ def state_with_amendment(state: dict, receipt: dict) -> dict:
 class Store:
     """Small local SQLite store. Uploaded files are kept outside the repository."""
 
-    def __init__(self, data_dir: str | Path | None = None):
+    def __init__(self, data_dir: str | Path | None = None, *, require_local_project: bool = True):
+        # Only the cloud adapter's job/history cache has projects owned by another database.
+        self.require_local_project = require_local_project
         configured = data_dir or os.environ.get("PROPOSAL_AGENT_DATA_DIR")
         self.data_dir = Path(configured or (Path(__file__).resolve().parents[2] / ".agent-data"))
         self.data_dir = self.data_dir.expanduser().resolve()
@@ -1775,13 +1777,20 @@ class Store:
         with self.connect() as db:
             job_id = new_id()
             now = utc_now()
-            db.execute(
+            row = db.execute(
                 """INSERT INTO generation_jobs
                 (id, project_id, section_id, status, step, attempt, idempotency_key, base_version, result_json, error_message, created_at, updated_at)
-                VALUES (?, ?, ?, 'pending', 'queued', 1, ?, ?, '{}', '', ?, ?)""",
-                (job_id, project_id, section_id, idempotency_key or "", base_version or "", now, now),
-            )
-        return self.get_generation_job(job_id)  # type: ignore[return-value]
+                SELECT ?, ?, ?, 'pending', 'queued', 1, ?, ?, '{}', '', ?, ?
+                WHERE NOT ? OR EXISTS (SELECT 1 FROM projects WHERE id=?)
+                RETURNING *""",
+                (job_id, project_id, section_id, idempotency_key or "", base_version or "", now, now,
+                 self.require_local_project, project_id),
+            ).fetchone()
+            if row is None:
+                raise ProjectRemovedError("项目已删除")
+        job = dict(row)
+        job["result"] = self._decode_json(job.pop("result_json"), {})
+        return job
 
     def get_generation_job(self, job_id: str) -> dict[str, Any] | None:
         with self.connect() as db:
@@ -1882,10 +1891,11 @@ class Store:
         version_id = new_id()
         now = utc_now()
         with self.connect() as db:
-            db.execute(
+            inserted = db.execute(
                 """INSERT INTO section_versions
                 (id, project_id, section_id, source, content, review_card_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                SELECT ?, ?, ?, ?, ?, ?, ?
+                WHERE NOT ? OR EXISTS (SELECT 1 FROM projects WHERE id=?)""",
                 (
                     version_id,
                     project_id,
@@ -1894,8 +1904,12 @@ class Store:
                     content,
                     json.dumps(review_card or {}, ensure_ascii=False),
                     now,
+                    self.require_local_project,
+                    project_id,
                 ),
             )
+            if not inserted.rowcount:
+                raise ProjectRemovedError("项目已删除")
         return {
             "id": version_id,
             "project_id": project_id,

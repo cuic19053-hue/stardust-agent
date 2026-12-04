@@ -90,3 +90,24 @@ def test_deletion_during_extraction_is_not_reported_as_a_saved_upload(tmp_path, 
         response = client.post(f"/api/projects/{pid}/documents", files={"files": ("notes.txt", b"draft")})
     assert response.status_code == 404 and response.json()["detail"] == "项目已删除"
     assert not (store.files_dir / pid).exists()
+
+
+@pytest.mark.parametrize("stage", ["before_restore", "restore"])
+def test_restore_after_deletion_cannot_recreate_version_history(tmp_path, monkeypatch, stage):
+    store = Store(tmp_path)
+    pid = store.create_project("恢复期间删除")["id"]
+    store.update_project(pid, outline=[{"id": "intro", "title": "概述"}], sections={"intro": "当前正文"})
+    earlier = store.save_section_version(pid, "intro", "早期正文")
+    monkeypatch.setattr(app, "store", store)
+    save = store.save_section_version
+
+    def delete_before_version(project_id, sid, content, source):
+        if source == stage:
+            assert store.delete_project(pid)
+        return save(project_id, sid, content, source=source)
+
+    monkeypatch.setattr(store, "save_section_version", delete_before_version)
+    with TestClient(app.app, raise_server_exceptions=False) as client:
+        restored = client.post(f"/api/projects/{pid}/sections/intro/versions/{earlier['id']}/restore")
+    assert restored.status_code == 404
+    assert store.list_section_versions(pid, "intro") == []
