@@ -297,7 +297,8 @@
     resetBatchProgress();
     if ($("#chatRunsDialog")?.open) $("#chatRunsDialog").close();
     $("#chatRunsList")?.replaceChildren();
-    for (const selector of ["#sourceResults", "#knowledgeResults", "#factCandidates", "#intakeCandidates"]) {
+    clearSourcePanel();
+    for (const selector of ["#factCandidates", "#intakeCandidates"]) {
       $(selector)?.replaceChildren();
     }
     for (const selector of ["#knowledgeExternalConsent", "#knowledgeIncludeExamples"]) {
@@ -2950,9 +2951,77 @@
     $("#dynamicFactsGrid").lastElementChild?.querySelector("textarea")?.focus();
   }
 
+  // Paper search, notice search and URL preview share one result list.
+  // Only its latest request owns the list and its loading control.
+  const sourceLookups = new Map();
+  const referenceWrites = new Map();
+
+  function beginSourceLookup(view, target, btn, busyLabel) {
+    sourceLookups.get(target)?.finish();
+    const label = btn.textContent;
+    const lookup = {
+      // The displayed project still owns its results if navigation fails.
+      current: () => sourceLookups.get(target) === lookup && state.project?.id === view.id,
+      finish() {
+        if (sourceLookups.get(target) !== lookup) return;
+        sourceLookups.delete(target);
+        btn.disabled = false;
+        btn.textContent = label;
+      },
+    };
+    sourceLookups.set(target, lookup);
+    btn.disabled = true;
+    btn.textContent = busyLabel;
+    return lookup;
+  }
+
+  function clearSourcePanel() {
+    for (const lookup of sourceLookups.values()) lookup.finish();
+    for (const id of ["paperQuery", "officialQuery", "knowledgeQuery", "officialUrl"]) {
+      const input = $("#" + id);
+      if (input) input.value = "";
+    }
+    for (const id of ["sourceResults", "knowledgeResults", "confirmedSources"]) {
+      $("#" + id)?.replaceChildren();
+    }
+  }
+
+  function referenceKey(source, kind) {
+    const doi = String(source.doi || "").trim().replace(/^https?:\/\/doi\.org\//i, "").toLowerCase();
+    if (kind === "paper" && doi) return "doi:" + doi;
+    if (source.url) return kind === "paper" ? JSON.stringify([source.url.trim(), (source.title || "").trim()])
+      : "url:" + source.url.trim();
+    return JSON.stringify([source.title || "未命名来源", String(source.year || ""), source.authors || [], source.venue || ""]);
+  }
+
+  function savedExternalReference(refs, kind, key) {
+    return refs?.find(item => {
+      if (!item || referenceKey(item, kind) !== key) return false;
+      // A reviewed document can supply a notice link. The student can still
+      // explicitly save that URL as an independent external reference.
+      if (kind !== "official" || ["policy", "school_notice"].includes(item.source_type)) return true;
+      return !item.document_id && Object.keys(item).some(field => !["title", "url", "source_type"].includes(field));
+    });
+  }
+
+  function syncReferenceButtons() {
+    const pending = referenceWrites.get(state.project?.id);
+    const busy = pending?.epoch === chatRecoveryEpoch;
+    for (const btn of $$("#sourceResults button[data-reference-kind]")) {
+      const { referenceKind: kind, referenceKey: key } = btn.dataset;
+      const field = kind === "paper" ? "references" : "official_sources";
+      const saved = savedExternalReference(state.project?.state?.[field], kind, key);
+      btn.disabled = Boolean(saved || busy);
+      if (saved) btn.textContent = "已加入来源";
+      else if (busy && pending.key === key && pending.kind === kind) btn.textContent = "正在确认…";
+      else btn.textContent = "我已核对，加入来源";
+    }
+  }
+
   function renderConfirmedSources() {
     const target = $("#confirmedSources");
     target.replaceChildren();
+    syncReferenceButtons();
     const stateData = state.project?.state || {};
     const all = [
       ...(stateData.references || []).map((item) => ({ ...item, _kind: "paper" })),
@@ -2970,12 +3039,17 @@
       line.className = "source-card";
       const title = document.createElement("h3");
       title.textContent = `${source._kind === "paper" ? "学术文献" : "官方立项通知"}：${source.title || "未命名来源"}`;
-      const link = document.createElement("a");
-      link.href = source.url || (source.doi ? `https://doi.org/${source.doi}` : "#");
-      link.textContent = link.href === "#" ? "缺少链接" : source.url || `DOI: ${source.doi}`;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      line.append(title, link);
+      line.append(title);
+      if (source.url || source.doi) {
+        const link = document.createElement("a");
+        link.href = source.url || `https://doi.org/${source.doi}`;
+        link.textContent = source.url || `DOI: ${source.doi}`;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        line.append(link);
+      } else {
+        line.append("缺少链接");
+      }
       target.append(line);
     }
   }
@@ -3017,10 +3091,13 @@
         : "搜索摘要不是通知全文；请打开原始页面核对年份和适用对象。";
       card.append(warning);
       const add = button("我已核对，加入来源", "button button-small button-primary");
-      add.addEventListener("click", () => confirmSource(source, kind, add, view));
+      add.dataset.referenceKind = kind;
+      add.dataset.referenceKey = referenceKey(source, kind);
+      add.addEventListener("click", () => confirmSource(source, kind, view));
       card.append(add);
       target.append(card);
     }
+    syncReferenceButtons();
   }
 
   async function searchPublicKnowledge() {
@@ -3036,7 +3113,7 @@
     }
     const btn = $("#knowledgeSearchBtn");
     const target = $("#knowledgeResults");
-    btn.disabled = true;
+    const lookup = beginSourceLookup(view, target, btn, "检索中…");
     try {
       const result = await api(`/api/projects/${view.id}/search/knowledge`, {
         method: "POST",
@@ -3047,7 +3124,7 @@
           include_examples: $("#knowledgeIncludeExamples").checked === true,
         }),
       });
-      if (!view.active()) return;
+      if (!lookup.current()) return;
       target.replaceChildren();
       const notice = document.createElement("p");
       notice.className = "source-warning";
@@ -3095,45 +3172,93 @@
         target.append(card);
       }
     } catch (error) {
-      if (view.active()) toast(error.message || "赛道知识检索失败。", true);
+      if (view.active() && lookup.current()) toast(error.message || "赛道知识检索失败。", true);
     } finally {
-      if (view.active()) {
+      if (lookup.current()) {
         $("#knowledgeExternalConsent").checked = false;
         $("#knowledgeIncludeExamples").checked = false;
       }
-      btn.disabled = false;
+      lookup.finish();
     }
   }
 
-  async function confirmSource(source, kind, btn, view) {
-    if (!view.active()) return;
-    btn.disabled = true;
+  async function saveExternalReference(projectUrl, source, kind, key) {
+    const yearValue = typeof source.year === "number"
+      ? source.year
+      : (/^\d{4}$/.test(String(source.year || "")) ? Number(source.year) : null);
+    const receipt = await api(`${projectUrl}/references/confirm`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: source.title || "未命名来源",
+        authors: source.authors || [],
+        year: yearValue,
+        venue: source.venue || "",
+        doi: source.doi || "",
+        url: source.url || "",
+        abstract: source.abstract || source.snippet || "",
+        source_type: kind,
+        published_at: source.published_at || "",
+      }),
+    });
+    const saved = receipt?.confirmed === true && receipt.source_type === kind && Array.isArray(receipt.references)
+      && savedExternalReference(receipt.references, kind, key);
+    if (!saved) throw new Error(receipt?.error || "未收到匹配的来源确认回执。");
+    return saved;
+  }
+
+  async function confirmSource(source, kind, view) {
+    const key = referenceKey(source, kind);
+    const field = kind === "paper" ? "references" : "official_sources";
+    const findSaved = refs => savedExternalReference(refs, kind, key);
+    if (!view.active() || referenceWrites.get(view.id)?.epoch === chatRecoveryEpoch
+        || findSaved(state.project.state?.[field])) return;
+    const write = { epoch: chatRecoveryEpoch, kind, key };
+    referenceWrites.set(view.id, write);
+    syncReferenceButtons();
+    const projectUrl = `/api/projects/${view.id}`;
     try {
-      const yearValue = typeof source.year === "number"
-        ? source.year
-        : (/^\d{4}$/.test(String(source.year || "")) ? Number(source.year) : null);
-      await api(`/api/projects/${view.id}/references/confirm`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: source.title || "未命名来源",
-          authors: source.authors || [],
-          year: yearValue,
-          venue: source.venue || "",
-          doi: source.doi || "",
-          url: source.url || "",
-          abstract: source.abstract || source.snippet || "",
-          source_type: kind === "paper" ? "paper" : "official",
-          published_at: source.published_at || "",
-        }),
-      });
+      // Older servers append papers without a DOI on every POST. Read back
+      // first in case an earlier confirmation committed but its receipt was lost.
+      if (kind === "paper" && !source.doi) {
+        const latest = await api(projectUrl, { cache: "no-store" });
+        if (!view.active()) return;
+        if (latest?.id !== view.id || !latest.state) throw new Error("无法核对项目的已保存来源。");
+        if (findSaved(latest.state.references)) {
+          await loadProject(view.id, { snapshot: latest, refreshList: false });
+          return;
+        }
+      }
+      let confirmed;
+      let failure;
+      try {
+        confirmed = await saveExternalReference(projectUrl, source, kind, key);
+      } catch (error) {
+        if (error.status >= 400 && error.status < 500 && error.status !== 408) throw error;
+        failure = error;
+      }
+      if (write.epoch !== chatRecoveryEpoch || (loadingProjectId || state.project?.id) !== view.id) return;
+      if (confirmed && view.active() && !findSaved(state.project.state[field])) {
+        const rows = state.project.state[field] ||= [];
+        const index = rows.findIndex(item => item && referenceKey(item, kind) === key);
+        if (index === -1) rows.push(confirmed);
+        else rows[index] = confirmed;
+        renderConfirmedSources();
+      }
+      const refreshed = await loadProject(view.id);
       if (!view.active()) return;
-      await loadProject(view.id);
-      if (view.active()) toast("来源已加入项目；仍请核对其是否支持正文中的具体论断。");
+      if (refreshed === false) {
+        toast(confirmed ? "来源已保存，项目刷新失败。" : "保存结果待核对，请重新打开项目查看已保存来源。", true);
+      } else if (findSaved(state.project.state[field])) {
+        toast("来源已加入项目，请核对其是否支持正文中的具体论断。");
+      } else {
+        toast(failure?.message || "项目中尚未读到该来源，请核对后重试。", true);
+      }
     } catch (error) {
-      if (!view.active()) return;
-      toast(error.message, true);
-      btn.disabled = false;
+      if (view.active()) toast(error.message, true);
+    } finally {
+      if (referenceWrites.get(view.id) === write) referenceWrites.delete(view.id);
+      if (state.project?.id === view.id) syncReferenceButtons();
     }
   }
 
@@ -3144,13 +3269,13 @@
     const query = input.value.trim();
     if (query.length < 2) return toast("请输入至少两个字的关键词。", true);
     const btn = kind === "paper" ? $("#paperSearchBtn") : $("#officialSearchBtn");
-    btn.disabled = true;
-    btn.textContent = "搜索中…";
-    $("#sourceResults").replaceChildren();
+    const target = $("#sourceResults");
+    const lookup = beginSourceLookup(view, target, btn, "搜索中…");
+    target.replaceChildren();
     const loading = document.createElement("div");
     loading.className = "source-loading";
     loading.textContent = kind === "paper" ? "正在查 Crossref 论文元数据…" : "正在检索官方域名…";
-    $("#sourceResults").append(loading);
+    target.append(loading);
     try {
       const endpoint = kind === "paper" ? "papers" : "official";
       const result = await api(`/api/projects/${view.id}/search/${endpoint}`, {
@@ -3158,16 +3283,16 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ query }),
       });
-      if (!view.active()) return;
+      if (!lookup.current()) return;
+      if (result?.error || !Array.isArray(result?.results)) throw new Error(result?.error || "未收到检索结果。");
       renderSourceCards(result.results, kind, view);
-      if (result.error) toast(result.error, true);
     } catch (error) {
+      if (!lookup.current()) return;
+      target.textContent = error.message;
       if (!view.active()) return;
       toast(error.message, true);
-      $("#sourceResults").replaceChildren();
     } finally {
-      btn.disabled = false;
-      btn.textContent = kind === "paper" ? "检索学术论文" : "查官方指南";
+      lookup.finish();
     }
   }
 
@@ -3177,16 +3302,16 @@
     const url = $("#officialUrl").value.trim();
     if (!url) return toast("请先粘贴学校或政府官网的 HTTPS 通知链接。", true);
     const btn = $("#officialUrlBtn");
-    btn.disabled = true;
-    btn.textContent = "读取中…";
+    const target = $("#sourceResults");
+    const lookup = beginSourceLookup(view, target, btn, "读取中…");
+    target.textContent = "正在读取官方通知…";
     try {
       const result = await api(`/api/projects/${view.id}/official/preview`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url }),
       });
-      if (!view.active()) return;
-      const target = $("#sourceResults");
+      if (!lookup.current()) return;
       target.replaceChildren();
       const card = document.createElement("div");
       card.className = "source-card";
@@ -3228,14 +3353,15 @@
       card.append(title, link, date, excerpt, warning, add);
       target.append(card);
     } catch (error) {
+      if (!lookup.current()) return;
+      target.textContent = error.message;
       if (!view.active()) return;
       toast(error.message, true);
       if ((error.message || "").includes("积分不足") || (error.message || "").includes("402")) {
         openRechargeDialog();
       }
     } finally {
-      btn.disabled = false;
-      btn.textContent = "直接抓取原文";
+      lookup.finish();
     }
   }
 
