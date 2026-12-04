@@ -1071,8 +1071,18 @@ class SupabaseStore:
              "p_provider_user_id": provider_user_id},
         ))
 
+    def find_workbench_card_redemption(self, user_id: str, code_hash: bytes) -> dict[str, Any]:
+        # The existing capability RPC performs only an owner-scoped lookup
+        # when no ciphertext is supplied.
+        return self._workbench_card_intent(user_id, code_hash, None)
+
     def begin_workbench_card_redemption(
         self, user_id: str, code_hash: bytes, code_ciphertext: bytes
+    ) -> dict[str, Any]:
+        return self._workbench_card_intent(user_id, code_hash, code_ciphertext)
+
+    def _workbench_card_intent(
+        self, user_id: str, code_hash: bytes, code_ciphertext: bytes | None
     ) -> dict[str, Any]:
         identity = self._identity()
         if str(user_id) != identity["user_id"]:
@@ -1083,7 +1093,7 @@ class SupabaseStore:
                 {
                     "p_user_id": user_id,
                     "p_code_hash": "\\x" + code_hash.hex(),
-                    "p_code_ciphertext": "\\x" + code_ciphertext.hex(),
+                    "p_code_ciphertext": None if code_ciphertext is None else "\\x" + code_ciphertext.hex(),
                 },
             )
         )
