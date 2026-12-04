@@ -227,6 +227,12 @@
 
   function clearInterruptedChatMessages() {
     chatRecoveryEpoch++;
+    const cardInput = $("#redeemCodeInput");
+    if (cardInput) cardInput.value = "";
+    const redemption = $("#redeemFeedback");
+    if (redemption) redemption.textContent = "";
+    const redeemButton = $("#submitRedeemBtn");
+    if (redeemButton) redeemButton.disabled = !state.cardRedemptionEnabled;
     pendingProjectDeletes.clear();
     projectUploads.clear();
     $("#toast")?.classList.add("hidden");
@@ -974,30 +980,31 @@
 
   async function handleRedeemCode() {
     const input = $("#redeemCodeInput");
+    const feedback = $("#redeemFeedback");
     const code = input ? input.value.trim() : "";
     if (!code) {
-      toast("请输入有效的兑换卡密", true);
+      feedback.textContent = "请先粘贴卡密。";
       return;
     }
     const btn = $("#submitRedeemBtn");
+    const accountEpoch = chatRecoveryEpoch;
     btn.disabled = true;
+    feedback.textContent = "正在核对卡密…";
     try {
       const res = await api("/api/pay/redeem", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code }),
       });
-      if (res.pending) {
-        toast(res.message || "兑换正在核对，请勿重复提交。", true);
-        return;
-      }
-      toast(res.message || "兑换成功！");
-      if (input) input.value = "";
+      if (accountEpoch !== chatRecoveryEpoch) return;
+      feedback.textContent = res.message || (res.success ? "兑换成功。" : "兑换结果待核对。");
+      if (res.pending || !res.success) return;
+      if (input.value.trim() === code) input.value = "";
       await loadUserBalance();
     } catch (e) {
-      toast(e.message || "兑换失败", true);
+      if (accountEpoch === chatRecoveryEpoch) feedback.textContent = e.message || "兑换失败";
     } finally {
-      btn.disabled = false;
+      if (accountEpoch === chatRecoveryEpoch) btn.disabled = !state.cardRedemptionEnabled;
     }
   }
 

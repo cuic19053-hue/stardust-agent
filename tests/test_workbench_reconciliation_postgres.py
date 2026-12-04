@@ -70,6 +70,27 @@ def test_nonblocking_billing_rpc_preserves_wallet_and_authorization():
           insert into auth.users values ('{UID}'), ('{OTHER}');
           select public.workbench_grant_payment_credits('{UID}','billing-qa-payment',1000000);
         """)
+        sql((ROOT / "supabase/migrations/20261204203827_lookup_card_before_provider_login.sql").read_text())
+
+        def card_intent(owner, ciphertext, *, claimed_owner=None, secret="a" * 64, ok=True):
+            return sql(f"""set role authenticated; set request.jwt.claim.sub='{owner}';
+                select public.workbench_backend_begin_card_redemption(
+                    '{claimed_owner or owner}', sha256('one-card'::bytea), {ciphertext}, '{secret}');""", ok=ok)
+
+        assert json.loads(card_intent(UID, "null")) == {}
+        assert sql("select count(*) from public.workbench_card_redemptions") == "0"
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            claims = list(pool.map(lambda _: json.loads(card_intent(UID, "'cipher'::bytea")), range(2)))
+        assert sorted(row["duplicate"] for row in claims) == [False, True]
+        prior = json.loads(card_intent(UID, "null"))
+        assert prior["duplicate"] and prior["status"] == "pending"
+        assert prior["intent_id"] == claims[0]["intent_id"] == claims[1]["intent_id"]
+        assert "code_ciphertext" not in prior
+        assert json.loads(card_intent(OTHER, "null")) == {}
+        card_intent(OTHER, "null", claimed_owner=UID, ok=False)
+        card_intent(UID, "null", secret="wrong-capability", ok=False)
+        assert sql("select count(*) from public.workbench_card_redemptions") == "1"
+
         reserve("original-request")
         reserve("blocked-request", ok=False)  # Reproduce the previous user-visible lock.
         migration = next((ROOT / "supabase/migrations").glob("*_workbench_nonblocking_reconciliation.sql"))
