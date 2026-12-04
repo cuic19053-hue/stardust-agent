@@ -144,6 +144,8 @@ uv run --no-sync uvicorn server.app:app --host 127.0.0.1 --port 8765
 
 打开本机工作台即可整理材料。需要本机模型时，启动 Ollama，运行 `ollama pull qwen2.5:7b` 和 `ollama pull bge-m3`，再在「模型配置」中选择 Ollama。点击「开始新对话」描述申报目标，上传并核对资料后即可提问。本机模式使用 SQLite，数据保存在 `.agent-data/`。云端使用 Supabase 按账号管理项目。平台模型使用工作台积分，自带 API Key 时按模型服务商规则计费。[本机工作台](http://127.0.0.1:8765) · [模型、存储和服务配置](./server/README.md)
 
+大创创新训练另提供本地 Java 工作台试点，可通过原页面验证章节任务去重、额度和版本保护。[运行与验收](./business/README.md)
+
 在仓库根目录运行下面的命令，可以用本机模型复现上面的提问。脚本使用临时项目，输出实际调用的工具、答复片段和各用例的通过情况。
 
 ```bash

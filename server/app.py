@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import secrets
+import sqlite3
 import sys
 import time
 import urllib.error
@@ -47,6 +48,8 @@ if str(SERVER_DIR) not in sys.path:
 
 from proposal import deepseek_fallback, review_standby
 from proposal.agent import DEFINITE_HTTP_REJECTIONS, ModelUnavailable, OllamaAgent, _watch_stream_deadline
+from proposal.document_selection import document_removal_fields
+from proposal.notice_citations import document_citation
 from proposal.documents import ALLOWED_EXTENSIONS, MAX_UPLOAD_BYTES, Extraction, extract_file
 from proposal.export_api import register_export_api
 from proposal import fact_updates, observability, student_intake_workbench as intake
@@ -66,8 +69,9 @@ from proposal.private_embeddings import (
     CloudPrivateEmbedder, private_embedding_configured, private_embedding_consent, private_embedding_project,
 )
 from utils.skill_cards import build_skill_cards, infer_honor_variant, infer_task_type
-from proposal.storage import CreditRateLimitError, InsufficientCreditsError, PendingUsageError, Store
-from proposal.supabase_store import SupabaseStore, request_identity
+from proposal.storage import (CreditRateLimitError, DocumentFileCleanupPending, InsufficientCreditsError, PendingUsageError,
+                              ProjectFileCleanupPending, ProjectRemovedError, Store, prepare_project_folder)
+from proposal.supabase_store import DocumentRegistrationRejected, SupabaseStore, request_identity
 from proposal.workbench_metering import WorkbenchMeter
 from proposal.workbench_images import generate_image, generate_image_deferred, generate_custom_image
 from proposal.wopally_usage import UsageUnavailable, WopallyUsage
@@ -360,6 +364,12 @@ async def validation_error(request: Request, exc: RequestValidationError):
 
 @app.middleware("http")
 async def require_supabase_session(request: Request, call_next):
+    gateway_token = os.environ.get("STARDUST_LOCAL_GATEWAY_TOKEN")
+    if not CLOUD_MODE and gateway_token:
+        if not secrets.compare_digest(
+            request.headers.get("x-stardust-gateway", "").encode(), gateway_token.encode()
+        ):
+            return JSONResponse({"detail": "请从本地 Java 工作台进入。"}, status_code=403)
     path = request.url.path
     allowed_path = bool(
         request.method == "PATCH" and re.fullmatch(r"/api/documents/[a-f0-9]{32}/confirm", path)
@@ -392,6 +402,23 @@ async def require_supabase_session(request: Request, call_next):
         else:
             response.headers["Cache-Control"] = "public, max-age=0, must-revalidate"
     return response
+
+
+@app.exception_handler(ProjectRemovedError)
+async def project_was_removed(request: Request, exc: ProjectRemovedError):
+    return JSONResponse({"detail": "项目已删除"}, status_code=404)
+
+
+@app.exception_handler(ProjectFileCleanupPending)
+async def project_cleanup_pending(request: Request, exc: ProjectFileCleanupPending):
+    return JSONResponse({"code": "project_cleanup_pending", "detail": "项目记录已删除，附件清理尚未完成，请重试删除。"},
+                        status_code=503)
+
+
+@app.exception_handler(DocumentFileCleanupPending)
+async def document_cleanup_pending(request: Request, exc: DocumentFileCleanupPending):
+    return JSONResponse({"code": "document_cleanup_pending", "detail": "材料原件清理尚未完成，请重试删除。"},
+                        status_code=503)
 
 
 @app.exception_handler(MaterialConflict)
@@ -632,6 +659,8 @@ def app_config() -> dict[str, Any]:
     )
     return {
         "cloud_mode": CLOUD_MODE,
+        **({"java_chapters": True, "java_chapter_model": agent.model}
+           if not CLOUD_MODE and os.environ.get("STARDUST_LOCAL_GATEWAY_TOKEN") else {}),
         "supabase_url": SUPABASE_URL if CLOUD_MODE else "",
         "supabase_publishable_key": SUPABASE_PUBLISHABLE_KEY if CLOUD_MODE else "",
         "turnstile_site_key": TURNSTILE_SITE_KEY,
@@ -1784,6 +1813,22 @@ def delete_project(project_id: str) -> dict[str, bool]:
     return {"deleted": store.delete_project(project_id)}
 
 
+def _upload_save_failure(name: str, *, unregistered_file: Path | None = None) -> dict[str, Any]:
+    if unregistered_file is not None:
+        try:
+            unregistered_file.unlink(missing_ok=True)
+        except OSError:
+            logging.getLogger(__name__).warning("无法清理未登记的上传文件")
+    unknown = unregistered_file is None
+    return {
+        "document": {"original_name": name},
+        "error": "保存结果暂不明确，请先查看材料列表，确认后再重试。" if unknown else "文件未保存，请重试。",
+        "save_status": "unknown" if unknown else "failed",
+        "chunk_count": 0,
+        "needs_confirmation": unknown,
+    }
+
+
 @app.post("/api/projects/{project_id}/documents")
 async def upload_documents(
     project_id: str,
@@ -1810,8 +1855,7 @@ async def upload_documents(
             if size > MAX_UPLOAD_BYTES:
                 raise HTTPException(status_code=413, detail=f"{name} 超过 50 MB")
         await upload.seek(0)
-    project_folder = store.files_dir / project_id
-    project_folder.mkdir(parents=True, exist_ok=True)
+    project_folder = prepare_project_folder(store, project_id)
     results = []
     for upload in files:
         name = Path(upload.filename or "upload").name
@@ -1821,6 +1865,10 @@ async def upload_documents(
         try:
             content = await upload.read(MAX_UPLOAD_BYTES + 1)
             stored_path.write_bytes(content)
+        except (OSError, ValueError):
+            results.append(_upload_save_failure(name, unregistered_file=stored_path))
+            continue
+        try:
             document = store.add_document(
                 project_id,
                 name,
@@ -1829,72 +1877,64 @@ async def upload_documents(
                 mimetypes.guess_type(name)[0] or "application/octet-stream",
                 document_id=document_id,
             )
-        except Exception:
-            # Do not remove an original whose registration outcome is unknown.
-            # Return per-file status so successful files are not retried blindly.
-            try:
-                existing = store.get_document(document_id)
-            except Exception:
-                existing = None
-            results.append({
-                "document": _public_document(existing) if existing else {"original_name": name},
-                "error": "保存结果暂不明确，请先查看材料列表，确认后再重试。",
-                "chunk_count": 0,
-                "needs_confirmation": True,
-            })
+        except DocumentRegistrationRejected:
+            results.append(_upload_save_failure(name, unregistered_file=stored_path))
             continue
-        try:
-            extraction = _extract_uploaded_document(name, content, kind)
-            # Templates are used for structure only. Source text and OCR must
-            # remain inaccessible to retrieval until the user confirms them.
-            confirmed = kind == "template"
-            store.update_document_extraction(
-                document_id,
-                extraction.text,
-                extraction.status,
-                extraction.warning,
-                extraction.low_confidence_count,
-                confirmed=confirmed,
-            )
-            chunks = 0
-            if kind == "template":
-                store.set_template_document(project_id, document_id)
-                current_project = store.get_project(project_id)
-                if current_project:
-                    current_state = dict(current_project["state"])
-                    current_state["template_preference"] = "has_template"
-                    current_state["template_answer"] = f"已上传模板：{name}"
-                    store.update_project(project_id, state=current_state)
-            updated = store.get_document(document_id) or document
-            results.append(
-                {
-                    "document": _public_document(updated),
-                    "chunk_count": chunks,
-                    "needs_confirmation": kind != "template",
-                }
-            )
-        except Exception as exc:
+        except Exception:
+            document = None
+        if document is None:
+            # The remote adapter already reconciles failed receipts against all
+            # upload metadata. An empty read can precede a delayed cloud commit.
+            if not isinstance(store, Store):
+                results.append(_upload_save_failure(name))
+                continue
+            # An insert can commit before its receipt is lost. Recover by the
+            # same ID and finish processing without creating a second document.
             try:
-                store.update_document_extraction(
-                    document_id,
-                    "",
-                    "error",
-                    _document_extraction_error(exc),
-                    0,
-                    confirmed=False,
-                )
-                updated = store.get_document(document_id) or document
+                document = store.get_document(document_id, download=False)
             except Exception:
-                updated = document
-            results.append(
-                {
-                    "document": _public_document(updated),
+                results.append(_upload_save_failure(name))
+                continue
+            if document is None:
+                results.append(_upload_save_failure(name, unregistered_file=stored_path))
+                continue
+        try:
+            item = _process_uploaded_document(document, content)["documents"][0]
+        except Exception:
+            # A storage read or write can fail after recognition was saved.
+            # Never overwrite the extracted text just because the receipt was lost.
+            try:
+                current = store.get_document(document_id, download=False)
+            except Exception:
+                current = None
+            if current and current.get("extraction_status") in {"ready", "needs_review", "error"}:
+                item = _document_processing_result(current)["documents"][0]
+            else:
+                item = {
+                    "document": _public_document(current or document),
                     "chunk_count": 0,
                     "needs_confirmation": True,
-                    "error": _document_extraction_error(exc),
+                    "processing_status": "unknown",
+                    "error": "原文件已登记，请刷新材料列表核对识别进度。",
                 }
-            )
-    return {"documents": results, "note": "材料已保存；非模板文字须由你核对确认后才能用于检索。"}
+        results.append(item)
+    if isinstance(store, Store):
+        try:
+            if not store.project_exists(project_id):
+                raise ProjectRemovedError("项目已删除")
+        except (sqlite3.Error, OSError):
+            # The final deletion check is independent of the per-file receipts.
+            logging.getLogger(__name__).warning("上传结束时无法核对项目状态")
+    return {"documents": results, "note": "请逐项查看上传结果；已保存的非模板文字须由你核对确认后才能用于检索。"}
+
+
+def _check_leader_photo(project: dict[str, Any], request: Request, registration_id: str | None = None) -> None:
+    expected = request.headers.get("X-Expected-Leader-Photo")
+    current = project["state"].get("leader_photo")
+    if expected is None or (registration_id and current == registration_id):
+        return
+    if expected != (current or "none"):
+        raise MaterialConflict("负责人照片已变更，请核对最新照片后再操作。")
 
 
 def _set_leader_photo(project, document_id):
@@ -1916,30 +1956,33 @@ def _set_leader_photo(project, document_id):
         raise MaterialConflict("项目已变更，请刷新后重试。")
 
 
-def _discard_photo(project_id: str, document_id: str) -> None:
+def _discard_photo(project_id: str, document_id: str) -> bool:
     # Only remove a photo owned by this project. IDs in older project state
     # may refer to missing or unrelated documents.
-    document = store.get_document(document_id)
+    document = store.get_document(document_id, download=False)
     if document and document["project_id"] == project_id and document["kind"] == "photo":
-        store.delete_document(document_id)
-        (store.files_dir / project_id / Path(document["stored_path"]).name).unlink(missing_ok=True)
+        return store.delete_document(document_id) is not None
+    return False
 
 
 @app.post("/api/projects/{project_id}/leader-photo")
 async def upload_leader_photo(
     project_id: str,
+    request: Request,
     file: UploadFile = File(...),
 ) -> dict[str, Any]:
     project = _safe_project(project_id)
+    _check_leader_photo(project, request)
     name = Path(file.filename or "photo.png").name
     ext = Path(name).suffix.lower()
     if ext not in {".png", ".jpg", ".jpeg", ".webp"}:
         raise HTTPException(status_code=415, detail="照片只支持 PNG/JPG/WebP")
     content = await file.read(MAX_UPLOAD_BYTES + 1)
+    if not content:
+        raise HTTPException(status_code=400, detail="照片文件为空，请重新选择。")
     if len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail=f"{name} 超过 50 MB")
-    project_folder = store.files_dir / project_id
-    project_folder.mkdir(parents=True, exist_ok=True)
+    project_folder = prepare_project_folder(store, project_id)
     document_id = os.urandom(16).hex()
     stored_path = project_folder / f"{document_id}{ext}"
     old_photo_id = project.get("state", {}).get("leader_photo")
@@ -1984,10 +2027,15 @@ async def upload_leader_photo(
 
 
 @app.delete("/api/projects/{project_id}/leader-photo")
-def delete_leader_photo(project_id: str) -> dict[str, Any]:
+def delete_leader_photo(project_id: str, request: Request) -> dict[str, Any]:
     project = _safe_project(project_id)
+    _check_leader_photo(project, request)
     photo_id = project.get("state", {}).get("leader_photo")
     if photo_id:
+        # Local deletion clears the matching project selection in the same
+        # transaction. Retain it when the original cannot yet be removed.
+        if isinstance(store, Store) and _discard_photo(project_id, photo_id):
+            return {"success": True}
         state = dict(project["state"])
         state.pop("leader_photo", None)
         confirmed = dict(state.get("confirmed_facts", {}))
@@ -2001,10 +2049,12 @@ def delete_leader_photo(project_id: str) -> dict[str, Any]:
 
 
 @app.post("/api/projects/{project_id}/documents/from-storage")
-def register_cloud_upload(project_id: str, payload: StorageDocumentInput) -> dict[str, Any]:
+def register_cloud_upload(project_id: str, payload: StorageDocumentInput, request: Request) -> dict[str, Any]:
     project = _safe_project(project_id)
     if payload.is_leader and payload.kind != "photo":
         raise HTTPException(422, "负责人照片须使用照片类型登记。")
+    if payload.is_leader:
+        _check_leader_photo(project, request, payload.document_id)
     owner = request_identity.get() or {}
     observability.bind(trace_id=observability.correlated("upload", owner.get("user_id", "local"), payload.document_id))
     if not hasattr(store, "register_document"):
@@ -2029,20 +2079,18 @@ def register_cloud_upload(project_id: str, payload: StorageDocumentInput) -> dic
                 "documents": [{"document": _public_document(document), "chunk_count": 0}],
                 "note": "原文件已保存，文字识别单独进行；识别失败不会删除原文件。",
             }
-        return _process_cloud_document(document)
-    except MaterialConflict:
+        return _process_uploaded_document(document)
+    except (MaterialConflict, HTTPException):
         raise
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(
-            status_code=422, detail=f"云端材料登记失败：{_document_extraction_error(exc)}",
+            status_code=503, detail="暂时无法核实材料登记结果，请先查看项目材料列表。",
         ) from exc
 
 
-def _cloud_processing_result(document: dict[str, Any]) -> dict[str, Any]:
+def _document_processing_result(document: dict[str, Any]) -> dict[str, Any]:
     item = {"document": _public_document(document), "chunk_count": 0,
             "needs_confirmation": document["kind"] != "template" and not document.get("confirmed")}
     if document.get("extraction_status") == "error":
@@ -2051,28 +2099,29 @@ def _cloud_processing_result(document: dict[str, Any]) -> dict[str, Any]:
     return {"documents": [item], "note": "材料已保存；非模板文字须由你核对确认后才能用于检索。"}
 
 
-def _process_cloud_document(document: dict[str, Any]) -> dict[str, Any]:
+def _process_uploaded_document(document: dict[str, Any], content: bytes | None = None) -> dict[str, Any]:
     """Processing is separate from upload/registration, and can be retried by ID."""
     document_id = document["id"]
     project_id = document["project_id"]
     template = document["kind"] == "template"
     if document.get("confirmed") or document.get("extraction_status") == "ready":
-        return _cloud_processing_result(document)
+        return _document_processing_result(document)
     previous_template = _safe_project(project_id).get("template_document_id") if template else None
 
     owner = request_identity.get() or {}
     observability.bind(project_id=project_id,
                        trace_id=observability.correlated("upload", owner.get("user_id", "local"), document_id))
     try:
-        loaded = store.get_document(document_id)
-        if not loaded:
-            raise HTTPException(404, "材料不存在")
-        path = Path(loaded["stored_path"])
-        if path.stat().st_size > MAX_UPLOAD_BYTES:
-            raise ValueError("单个文件最大支持 50 MB。")
-        file_bytes = path.read_bytes()
-        observability.emit("upload.parsing", stage="extract", status="started", metadata={"file_bytes": len(file_bytes)})
-        extraction = _extract_uploaded_document(document["original_name"], file_bytes, document["kind"])
+        if content is None:
+            loaded = store.get_document(document_id)
+            if not loaded:
+                raise HTTPException(404, "材料不存在")
+            path = Path(loaded["stored_path"])
+            if path.stat().st_size > MAX_UPLOAD_BYTES:
+                raise ValueError("单个文件最大支持 50 MB。")
+            content = path.read_bytes()
+        observability.emit("upload.parsing", stage="extract", status="started", metadata={"file_bytes": len(content)})
+        extraction = _extract_uploaded_document(document["original_name"], content, document["kind"])
     except HTTPException:
         raise
     except Exception as exc:
@@ -2100,11 +2149,12 @@ def _process_cloud_document(document: dict[str, Any]) -> dict[str, Any]:
     store.update_document_extraction(
         document_id, extraction.text, extraction.status, extraction.warning, extraction.low_confidence_count,
         confirmed=template and extraction.status != "error", only_unprocessed=True,
+        expected_revision=document.get("review_revision"),
     )
     current = store.get_document(document_id, download=False)
     if not current:
         raise HTTPException(404, "材料不存在")
-    return _cloud_processing_result(current)
+    return _document_processing_result(current)
 
 
 @app.post("/api/documents/{document_id}/process")
@@ -2115,7 +2165,7 @@ def process_cloud_document(document_id: str) -> dict[str, Any]:
     if not document:
         raise HTTPException(status_code=404, detail="材料不存在")
     _safe_project(document["project_id"])
-    return _process_cloud_document(document)
+    return _process_uploaded_document(document)
 
 
 @app.patch("/api/documents/{document_id}/confirm")
@@ -2133,27 +2183,6 @@ def confirm_document(document_id: str, payload: ConfirmDocument) -> dict[str, An
         raise HTTPException(503, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    if payload.confirmed and document["kind"] == "official":
-        match = re.search(r"\[来源链接\]\s*(https://\S+)", text)
-        if match:
-            project = store.get_project(document["project_id"])
-            state_data = dict(project["state"]) if project else {}
-            sources = list(state_data.get("official_sources", []))
-            if not any(item.get("url") == match.group(1) for item in sources if isinstance(item, dict)):
-                sources.append(
-                    {
-                        "title": document["original_name"].removesuffix(".txt"),
-                        "url": match.group(1),
-                        "source_type": "official",
-                    }
-                )
-            state_data["official_sources"] = sources
-            if project:
-                try:
-                    store.update_project(document["project_id"], state=state_data,
-                                         expected_revision=project["material_revision"])
-                except MaterialConflict:
-                    pass
     return {
         "document": _public_document(reviewed),
         "indexed_chunks": chunks,
@@ -2181,33 +2210,26 @@ def delete_document(document_id: str) -> dict[str, bool]:
     document = store.delete_document(document_id)
     if not document:
         raise HTTPException(status_code=404, detail="材料不存在")
-    path = Path(document["stored_path"])
-    try:
-        path.resolve().relative_to(store.files_dir.resolve())
-        path.unlink(missing_ok=True)
-    except (ValueError, OSError):
-        pass
-    project = store.get_project(document["project_id"])
-    if project and project.get("template_document_id") == document_id:
-        store.set_template_document(document["project_id"], None)
-    if project and project.get("state", {}).get("leader_photo") == document_id:
-        state_data = dict(project["state"])
-        state_data.pop("leader_photo", None)
-        confirmed = dict(state_data.get("confirmed_facts", {}))
-        confirmed.pop("leader_photo", None)
-        state_data["confirmed_facts"] = confirmed
-        store.update_project(document["project_id"], state=state_data)
-    if project and document["kind"] == "official":
-        match = re.search(r"\[来源链接\]\s*(https://\S+)", document["extracted_text"])
-        if match:
-            state_data = dict(project["state"])
-            state_data["official_sources"] = [
-                source
-                for source in state_data.get("official_sources", [])
-                if not isinstance(source, dict) or source.get("url") != match.group(1)
-            ]
-            store.update_project(document["project_id"], state=state_data)
+    if not isinstance(store, Store):
+        _clear_removed_document_references(document)
     return {"deleted": True}
+
+
+def _clear_removed_document_references(document: dict[str, Any]) -> None:
+    project_id = document["project_id"]
+    for _ in range(3):
+        project = store.get_project(project_id)
+        if not project:
+            return
+        fields = document_removal_fields(project, document, notice_links_managed=isinstance(store, SupabaseStore))
+        if not fields:
+            return
+        try:
+            store.update_project(project_id, expected_revision=project["material_revision"], **fields)
+            return
+        except MaterialConflict:
+            continue
+    raise MaterialConflict("材料已删除，项目同时发生变更，未能同步清理材料引用。")
 
 
 @app.post("/api/projects/{project_id}/chat")
@@ -2569,10 +2591,17 @@ def cancel_section_job(project_id: str, section_id: str, job_id: str) -> dict[st
 
 
 @app.get("/api/projects/{project_id}/sections/{section_id}/versions")
-def list_section_versions(project_id: str, section_id: str, limit: int = 10) -> dict[str, Any]:
+def list_section_versions(project_id: str, section_id: str, limit: int = 10, before: str | None = None) -> dict[str, Any]:
     _safe_project(project_id)
-    versions = store.list_section_versions(project_id, section_id, limit=limit)
-    return {"versions": versions}
+    page_size = max(1, min(limit, 100))
+    rows = store.list_section_versions(project_id, section_id, limit=page_size + 1, before=before)
+    versions = rows[:page_size]
+    # A cloud bigint outside JavaScript's safe range must reach the restore URL intact.
+    for version in versions:
+        if isinstance(version["id"], int) and version["id"] >= 2**53:
+            version["id"] = str(version["id"])
+    cursor = str(versions[-1]["id"]) if len(rows) > page_size else None
+    return {"versions": versions, "next_cursor": cursor}
 
 
 @app.post("/api/projects/{project_id}/sections/{section_id}/versions/{version_id}/restore")
@@ -2593,6 +2622,8 @@ def restore_section_version(project_id: str, section_id: str, version_id: str,
     if current is not None:
         try:
             store.save_section_version(project_id, section_id, current, source="before_restore")
+        except ProjectRemovedError:
+            raise
         except Exception as exc:
             raise HTTPException(503, "当前正文暂时无法备份，请稍后重试恢复。") from exc
     try:
@@ -2601,6 +2632,8 @@ def restore_section_version(project_id: str, section_id: str, version_id: str,
         raise HTTPException(404, str(exc)) from exc
     try:
         store.save_section_version(project_id, section_id, content, source="restore")
+    except ProjectRemovedError:
+        raise
     except Exception:
         result["notice"] = "正文已恢复，恢复记录暂未写入历史版本。"
     return result
@@ -2798,8 +2831,7 @@ def generate_project_image(
     mime = "image/jpeg" if content.startswith(bytes([255, 216, 255])) else "image/webp" if content.startswith(b"RIFF") else "image/png"
     ext = ".jpg" if mime == "image/jpeg" else ".webp" if mime == "image/webp" else ".png"
     image_id = os.urandom(16).hex()
-    image_dir = store.files_dir / project_id
-    image_dir.mkdir(parents=True, exist_ok=True)
+    image_dir = prepare_project_folder(store, project_id)
     image_path = image_dir / f"{image_id}{ext}"
     image_path.write_bytes(content)
     preview = str(image_path)
@@ -2873,8 +2905,7 @@ def import_official_source(project_id: str, payload: OfficialURLInput) -> dict[s
     result = tools.fetch_official_notice(payload.url)
     if result.get("error"):
         raise HTTPException(status_code=422, detail=result["error"])
-    project_folder = store.files_dir / project_id
-    project_folder.mkdir(parents=True, exist_ok=True)
+    project_folder = prepare_project_folder(store, project_id)
     document_id = os.urandom(16).hex()
     stored_path = project_folder / f"{document_id}.txt"
     content = (
@@ -2907,6 +2938,17 @@ def import_official_source(project_id: str, payload: OfficialURLInput) -> dict[s
     }
 
 
+def _same_paper(saved: dict, reference: dict) -> bool:
+    if reference["doi"] or saved.get("doi"):
+        return reference["doi"].casefold() == str(saved.get("doi", "")).casefold()
+    if reference["url"] or saved.get("url"):
+        # Several papers can share a proceedings or issue page.
+        return (reference["url"].strip() == (saved.get("url") or "").strip()
+                and reference["title"].strip() == (saved.get("title") or "").strip())
+    return (reference["title"] == saved.get("title") and str(reference.get("year") or "") == str(saved.get("year") or "")
+            and reference["authors"] == (saved.get("authors") or []) and reference["venue"] == (saved.get("venue") or ""))
+
+
 @app.post("/api/projects/{project_id}/references/confirm")
 def confirm_reference(project_id: str, payload: ReferenceConfirm) -> dict[str, Any]:
     project = _safe_project(project_id)
@@ -2933,23 +2975,42 @@ def confirm_reference(project_id: str, payload: ReferenceConfirm) -> dict[str, A
             raise
         except Exception as exc:
             raise HTTPException(status_code=422, detail=f"无法核验该 DOI：{exc}") from exc
-    state = dict(project["state"])
-    if ref["source_type"] in {"official", "policy", "school_notice"}:
+    official = ref["source_type"] in {"official", "policy", "school_notice"}
+    if official:
         from proposal.tools import _official_url
-
         if not _official_url(ref.get("url", "")):
             raise HTTPException(status_code=422, detail="官方通知只接受 edu.cn 或 gov.cn 来源链接。")
-        refs = list(state.get("official_sources", []))
-        if not any(r.get("url") == ref["url"] for r in refs if isinstance(r, dict)):
+    key = "official_sources" if official else "references"
+    for attempt in range(3):
+        state = project["state"]
+        previous = state.get(key, [])
+        refs = list(previous) if isinstance(previous, list) else [previous]
+        for index, saved in enumerate(refs):
+            if not isinstance(saved, dict):
+                continue
+            if official and saved.get("url") == ref["url"]:
+                # An explicit selection must survive revocation of the notice
+                # that originally supplied the same URL.
+                if document_citation(saved, ref["url"]):
+                    refs[index] = ref
+                break
+            if not official and _same_paper(saved, ref):
+                break
+        else:
             refs.append(ref)
-        state["official_sources"] = refs
-    else:
-        refs = list(state.get("references", []))
-        if not any((r.get("doi") and r.get("doi") == ref["doi"]) for r in refs if isinstance(r, dict)):
-            refs.append(ref)
-        state["references"] = refs
-    store.update_project(project_id, state=state)
-    return {"references": refs, "confirmed": True, "source_type": ref["source_type"]}
+        if refs != previous:
+            try:
+                updated = store.update_project(project_id, state={**state, key: refs},
+                                               expected_revision=project["material_revision"])
+            except MaterialConflict:
+                if attempt == 2:
+                    raise
+                project = _safe_project(project_id)
+                continue
+            if not updated:
+                raise HTTPException(404, "项目不存在")
+            refs = updated["state"].get(key, [])
+        return {"references": refs, "confirmed": True, "source_type": ref["source_type"]}
 
 
 @app.put("/api/projects/{project_id}/facts/form")
@@ -3143,7 +3204,8 @@ def confirm_project_fact(project_id: str, payload: FactConfirm) -> dict[str, Any
             payload.key: payload.value.strip(),
         }
     )
-    store.update_project(project_id, state=state)
+    if not store.update_project(project_id, state=state, expected_revision=project["material_revision"]):
+        raise HTTPException(404, "项目不存在")
     return {"confirmed": True, "key": payload.key, "value": payload.value.strip(), "source_quote": payload.source_quote}
 
 

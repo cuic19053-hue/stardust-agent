@@ -64,11 +64,30 @@
       persistEdit(key, draft);
     }
 
-    function detachEditors() {
+    function detachEditors(keepEditor) {
+      let kept;
       for (const [key, draft] of sectionEdits) {
+        if (keepEditor && draft.owner === recoveryOwner() && draft.display?.editor === keepEditor) {
+          kept = draft.display;
+          continue;
+        }
         draft.display = null;
         if (!draft.pending && !needsRecovery(draft)) sectionEdits.delete(key);
       }
+      return kept;
+    }
+
+    function archivedLocalDraft(project, sid) {
+      const owner = recoveryOwner();
+      if (!owner) return null;
+      const key = `${project.id}\0${sid}`;
+      const editing = sectionEdits.get(key);
+      const draft = editing?.owner === owner ? editing : readRecovery(key, owner);
+      const saved = project.sections?.[sid] ?? "";
+      if (!draft?.content.trim() || draft.content === saved) return null;
+      // Reverting to the base after an unconfirmed save is also a local edit.
+      if (draft.content === draft.base && draft.submitted === undefined) return null;
+      return draft.content;
     }
 
     function removeProject(projectId) {
@@ -228,7 +247,7 @@
     return {
       open, record, detachEditors, removeProject, clear, flushDraftEdits, confirmGeneratedSection, applyGeneratedSection,
       isAttached: (key, editor) => sectionEdits.get(key)?.display?.editor === editor,
-      hasUnsaved,
+      hasUnsaved, archivedLocalDraft,
       hasLocalContent: (id, sid) => Boolean(sectionEdits.get(`${id}\0${sid}`)?.content.trim()),
     };
   }

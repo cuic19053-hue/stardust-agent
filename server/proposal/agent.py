@@ -7,11 +7,17 @@ import urllib.error
 import urllib.request
 import urllib.parse
 import hashlib
+import http.client
 import socket
 import threading
 import time
 from contextlib import contextmanager
+from functools import partial
 from typing import Any
+
+import httpx
+from anyio import fail_after
+from anyio.from_thread import start_blocking_portal
 
 from .storage import Store
 from .openai_adapter import build_request, tool_call_id
@@ -22,6 +28,10 @@ from . import deepseek_fallback
 from . import observability as obs
 
 DEFINITE_HTTP_REJECTIONS = {400, 401, 403, 404, 413, 422, 429}
+LOCAL_CHAPTER_REVIEW_SECONDS = 60
+LOCAL_CHAPTER_DRAFT_SECONDS = 180
+# The innovation guide allows up to 2,000 Chinese characters in a literature review.
+LOCAL_CHAPTER_DRAFT_TOKENS = 4096
 LOCAL_MODEL_TIMEOUT_MESSAGE = "模型响应超时，暂未收到完整回复。请先查看对话结果，再决定是否手动重试；系统不会自动重复发送。"
 
 
@@ -166,6 +176,31 @@ class ModelRequestRejected(ModelUnavailable):
     """The provider definitively rejected this request before returning output."""
 
 
+def _connect_refused(error: BaseException) -> bool:
+    # anyio may try several addresses. A mixed set of failures is uncertain.
+    if isinstance(error, BaseExceptionGroup):
+        return all(_connect_refused(item) for item in error.exceptions)
+    if isinstance(error, ConnectionRefusedError):
+        return True
+    # httpcore raises its wrapper from None; it retains the underlying
+    # anyio OSError as its argument even when cause display is suppressed.
+    cause = error.__cause__
+    if cause is None and len(error.args) == 1 and isinstance(error.args[0], BaseException):
+        cause = error.args[0]
+    return cause is not None and _connect_refused(cause)
+
+
+async def _read_local_completion(request: urllib.request.Request, deadline: float) -> bytes:
+    # Cancel the actual socket operation, including connect and response headers.
+    # A socket read timeout alone restarts each time the server sends a byte.
+    with fail_after(max(0, deadline - time.monotonic())):
+        async with httpx.AsyncClient(timeout=None, trust_env=False) as client:
+            async with client.stream("POST", request.full_url,
+                                     headers=dict(request.header_items()), content=request.data) as response:
+                response.raise_for_status()
+                return await response.aread()
+
+
 def _http_model_error(code: int, platform: bool, rejected: bool) -> ModelUnavailable:
     if platform and code in {401, 403}:
         message = (f"平台模型通道暂时拒绝请求（HTTP {code}），不是你的积分不足。"
@@ -260,7 +295,8 @@ class OllamaAgent:
             key_fingerprint=u.get("key_fingerprint", "local"),
         )
 
-    def _post(self, endpoint: str, payload: dict[str, Any], timeout: int = 120) -> dict[str, Any]:
+    def _post(self, endpoint: str, payload: dict[str, Any], timeout: int = 120,
+              *, deadline: float | None = None, allow_interrupted_draft: bool = False) -> dict[str, Any]:
         if self.provider == "openai_compatible":
             return self._post_openai_compatible(payload, timeout)
         start_t = time.perf_counter()
@@ -271,31 +307,60 @@ class OllamaAgent:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                body = json.loads(response.read().decode("utf-8"))
-                latency_ms = int((time.perf_counter() - start_t) * 1000)
-                prompt_tokens = body.get("prompt_eval_count", 0)
-                completion_tokens = body.get("eval_count", 0)
-                body["usage"] = {
-                    "prompt_tokens": prompt_tokens,
-                    "completion_tokens": completion_tokens,
-                    "total_tokens": prompt_tokens + completion_tokens,
-                    "latency_ms": latency_ms,
-                    "key_fingerprint": "local",
-                }
-                if isinstance(body.get("message"), dict) and body.get("done_reason") is not None:
-                    body["message"]["finish_reason"] = body["done_reason"]
-                return body
+            if deadline is None:
+                with urllib.request.urlopen(request, timeout=timeout) as response:
+                    raw = response.read()
+            else:
+                with start_blocking_portal() as portal:
+                    raw = portal.call(_read_local_completion, request, deadline)
+            body = json.loads(raw)
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError
+            if not isinstance(body, dict):
+                raise ModelUnavailable("Ollama 未返回完整结果。")
+            if body.get("done") is False:
+                message = body.get("message")
+                content = message.get("content") if isinstance(message, dict) else None
+                if not allow_interrupted_draft or not isinstance(content, str) or not content.strip():
+                    raise ModelUnavailable("Ollama 未返回完整结果。")
+                # A partial response without counters must not create a zero-token usage event.
+                if all(_token_count(body.get(key), -1) < 0 for key in ("prompt_eval_count", "eval_count")):
+                    body.pop("usage", None)
+                    return body
+            prompt_tokens = _token_count(body.get("prompt_eval_count"))
+            completion_tokens = _token_count(body.get("eval_count"))
+            body["usage"] = {
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": prompt_tokens + completion_tokens,
+                "latency_ms": int((time.perf_counter() - start_t) * 1000),
+                "key_fingerprint": "local",
+            }
+            if isinstance(body.get("message"), dict) and body.get("done_reason") is not None:
+                body["message"]["finish_reason"] = body["done_reason"]
+            return body
+        except urllib.error.HTTPError as exc:
+            with exc:
+                raise _http_model_error(exc.code, False, exc.code in DEFINITE_HTTP_REJECTIONS) from exc
+        except httpx.HTTPStatusError as exc:
+            code = exc.response.status_code
+            raise _http_model_error(code, False, code in DEFINITE_HTTP_REJECTIONS) from exc
+        except httpx.ConnectError as exc:
+            if _connect_refused(exc):
+                raise ModelRequestRejected("本机 Ollama 拒绝连接，请检查服务是否已启动。") from exc
+            raise ModelUnavailable("未能确认本机 Ollama 的连接结果。") from exc
         except urllib.error.URLError as exc:
             if _is_local_timeout(exc):
                 raise ModelUnavailable(LOCAL_MODEL_TIMEOUT_MESSAGE) from exc
+            if isinstance(exc.reason, ConnectionRefusedError):
+                raise ModelRequestRejected("本机 Ollama 拒绝连接，请检查服务是否已启动。") from exc
             raise ModelUnavailable(
                 f"无法连接本机 Ollama（{self.base_url}）。请先启动 Ollama，并确认已下载模型 {self.model}。"
             ) from exc
         except TimeoutError as exc:
             raise ModelUnavailable(LOCAL_MODEL_TIMEOUT_MESSAGE) from exc
-        except json.JSONDecodeError as exc:
-            raise ModelUnavailable(f"Ollama 请求失败：{exc}") from exc
+        except (http.client.HTTPException, httpx.RequestError, OSError, ValueError) as exc:
+            raise ModelUnavailable("Ollama 请求未取得完整回复。") from exc
 
     def _platform_fallback_key(self, model):
         return deepseek_fallback.configured_key(
@@ -923,17 +988,18 @@ class OllamaAgent:
             raise ModelUnavailable("模型没有提出有效章节。")
         return normalized
 
-    def generate_section(self, project_id: str, section_id: str, *, persist: bool = True) -> dict[str, Any]:
+    def generate_section(self, project_id: str, section_id: str, *, persist: bool = True,
+                         local_chapter_job: bool = False) -> dict[str, Any]:
         project = self.store.get_project(project_id)
         if not project:
             raise ValueError("找不到这个项目。")
-        result = self._draft_section(project, section_id)
+        result = self._draft_section(project, section_id, local_chapter_job=local_chapter_job)
         if persist:
             from .generation_safety import persist_generated_section
             persist_generated_section(self.store, project, section_id, result)
         return result
 
-    def _draft_section(self, project: dict[str, Any], section_id: str) -> dict[str, Any]:
+    def _draft_section(self, project: dict[str, Any], section_id: str, *, local_chapter_job: bool) -> dict[str, Any]:
         project_id = project["id"]
         if project["outline"] and not project["state"].get("outline_confirmed"):
             raise ValueError("请先确认或修改申报书目录，再开始生成章节。")
@@ -1076,29 +1142,54 @@ class OllamaAgent:
                 "missing_fields": missing,
                 "notice": "依据不足，已生成待补充清单，没有编造项目事实。",
             }
-        def llm_caller(messages: list[dict[str, str]], options: dict[str, Any] | None = None) -> str:
-            opts = {"temperature": 0.2}
-            if options:
-                opts.update(options)
+        from .workflow import AgenticWorkflowEngine, ProjectBlackboard, TruncatedDraft
+
+        generation_interrupted = False
+
+        def llm_caller(messages: list[dict[str, str]], options: dict[str, Any] | None = None,
+                       *, reviewer: str | None = None) -> str | TruncatedDraft:
+            nonlocal generation_interrupted
+            opts = {"temperature": 0.0 if reviewer else 0.2, **(options or {})}
             schema = opts.pop("response_schema", None)
+            local_review = bool(schema and is_innovation and self.provider == "ollama")
+            local_draft = local_chapter_job and self.provider == "ollama" and not schema
+            limits = {"timeout": 180}
+            if local_review:
+                opts["num_predict"] = 1400
+                limits["timeout"] = LOCAL_CHAPTER_REVIEW_SECONDS
+            elif local_draft:
+                limits["allow_interrupted_draft"] = True
+                opts["num_predict"] = LOCAL_CHAPTER_DRAFT_TOKENS
+                limits["timeout"] = LOCAL_CHAPTER_DRAFT_SECONDS
+            if local_review or local_draft:
+                limits["deadline"] = time.monotonic() + limits["timeout"]
             resp = self._post(
                 "/api/chat",
                 {
-                    "model": self.model,
+                    "model": reviewer or self.model,
                     "messages": messages,
                     "stream": False,
                     "options": opts,
                     **({"format": schema} if schema else {}),
                 },
-                timeout=180,
+                **limits,
             )
-            self._record_usage(project_id, f"workflow:{section_id}", resp)
-            res_content = str(resp.get("message", {}).get("content", "")).strip()
-            if not res_content:
-                raise ModelUnavailable("模型没有生成章节正文，请重试。")
-            return res_content
-
-        from .workflow import AgenticWorkflowEngine, ProjectBlackboard
+            stage = "critic" if reviewer else "workflow"
+            self._record_usage(project_id, f"{stage}:{section_id}", resp, model=reviewer or self.model)
+            message = resp.get("message")
+            if not isinstance(message, dict) or not isinstance(message.get("content"), str):
+                raise ModelUnavailable("模型没有返回正文。")
+            if local_review and message.get("finish_reason") == "length":
+                raise ModelUnavailable("章节评审达到输出上限，请核对已生成的草稿。")
+            content = message["content"].strip()
+            if not content:
+                raise ModelUnavailable("模型没有返回内容。")
+            if local_draft and resp.get("done") is False:
+                generation_interrupted = True
+                return TruncatedDraft(content, interrupted=True)
+            if local_draft and message.get("finish_reason") == "length":
+                return TruncatedDraft(content)
+            return content
 
         from .materials import context_values, enabled as material_enabled, requirement_prompt
         pilot_enabled = material_enabled(project)
@@ -1123,25 +1214,7 @@ class OllamaAgent:
         critic_model = os.environ.get("CRITIC_MODEL", "").strip()
         critic_caller = None
         if critic_model and critic_model != self.model:
-            def _critic_call(messages: list[dict[str, str]], options: dict[str, Any] | None = None) -> str:
-                opts = {"temperature": 0.0}
-                if options:
-                    opts.update(options)
-                schema = opts.pop("response_schema", None)
-                resp = self._post(
-                    "/api/chat",
-                    {
-                        "model": critic_model,
-                        "messages": messages,
-                        "stream": False,
-                        "options": opts,
-                        **({"format": schema} if schema else {}),
-                    },
-                    timeout=180,
-                )
-                self._record_usage(project_id, f"critic:{section_id}", resp, model=critic_model)
-                return str(resp.get("message", {}).get("content", "")).strip()
-            critic_caller = _critic_call
+            critic_caller = partial(llm_caller, reviewer=critic_model)
 
         public_context = self.tools.search_public_knowledge(project_id, title, top_k=6)
         guidance = registry.model_guidance(skill_id)
@@ -1163,7 +1236,7 @@ class OllamaAgent:
             critic_caller=critic_caller,
             max_retries=2,
             pass_threshold=80.0,
-            extended_grounding=pilot_enabled,
+            extended_grounding=local_chapter_job or pilot_enabled,
         )
         workflow_res = engine.run_workflow(
             project_context=state,
@@ -1183,6 +1256,8 @@ class OllamaAgent:
             workflow_res.content, context.get("results", []), public_context.get("results", [])
         )
         result = workflow_res.model_dump()
+        if generation_interrupted:
+            result.update(generation_interrupted=True, review_incomplete=True)
         if skill:
             from .personal_claims import unsupported_personal_numbers
             issues = unsupported_personal_numbers(
@@ -1220,6 +1295,8 @@ class OllamaAgent:
                 result["notice"] = f"草稿中的{subject}需要你核对。"
             elif result.get("revision_incomplete"):
                 result["notice"] = "后续修改未完成，上一版草稿仍可核对和编辑。"
+            elif generation_interrupted:
+                result["notice"] = "本地模型起草中断，已保留收到的文字，请核对并补全。"
             elif audit["warnings"]:
                 result["notice"] = "草稿含待核对的关键事实，请查看对应原句后再使用。"
             else:

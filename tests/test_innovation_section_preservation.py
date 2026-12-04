@@ -90,3 +90,29 @@ def test_material_worker_cannot_replace_with_checklist(project_env, monkeypatch)
     assert response.status_code == 200
     assert response.json()["requires_student_input"]
     assert store.get_project(pid)["sections"]["background"] == "学生已写：校园分类指引需要进一步调研。"
+
+
+@pytest.mark.parametrize("reviewer", ["", "other-local-model"])
+def test_local_review_output_limit_preserves_the_draft(project_env, monkeypatch, reviewer):
+    store, pid, project, agent = project_env
+    monkeypatch.setenv("CRITIC_MODEL", reviewer)
+    store.update_project(pid, state={**project["state"], "confirmed_facts": {"problem": "校园分类指引不清晰"}})
+    calls = []
+
+    def respond(_url, payload, timeout, *, deadline=None):
+        calls.append(payload["model"])
+        if "format" in payload:
+            assert payload["options"]["num_predict"] == 1400
+            assert timeout == 60
+            assert deadline is not None and 0 < deadline - time.monotonic() <= 60
+            return {"message": {"content": "{}", "finish_reason": "length"}}
+        assert "num_predict" not in payload["options"]
+        return {"message": {"content": "拟通过访谈梳理校园分类指引中不清晰的部分。"}}
+
+    monkeypatch.setattr(agent, "_post", respond)
+    result = agent.generate_section(pid, "background")
+    assert calls == [agent.model, reviewer or agent.model]
+    assert result["review_incomplete"]
+    assert store.get_project(pid)["sections"] == project["sections"]
+    version = store.get_section_version(result["alternative_version_id"])
+    assert version["content"] == result["content"]

@@ -15,7 +15,7 @@
         : "";
     }
 
-    async function uploadFilesToCloud(fileList, kind, projectId = state.project.id, isLeader = false, reportProgress = () => {}) {
+    async function uploadFilesToCloud(fileList, kind, projectId = state.project.id, isLeader = false, reportProgress = () => {}, expectedPhoto) {
       if (!state.authClient || !state.authSession?.user?.id) {
         throw new Error("登录状态已失效，请重新登录后上传。");
       }
@@ -33,6 +33,18 @@
         ".jpeg": "image/jpeg",
         ".webp": "image/webp",
       };
+      function documentReceipt(response, id) {
+        const items = response?.documents;
+        if (Array.isArray(items) && items.length === 1 && items[0]?.document?.id === id) return items[0];
+      }
+
+      function registrationRejected(error) {
+        const status = error?.status;
+        // Older servers wrapped uncertain storage/database writes in a 422.
+        if (status === 422 && error.message?.startsWith("云端材料登记失败")) return false;
+        return status >= 400 && status < 500 && status !== 408;
+      }
+
       const documents = [];
       for (const file of fileList) {
         const extension = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
@@ -46,14 +58,14 @@
           documents.push({ error: `文件为空或超过 ${Math.floor(max / 1_000_000)} MB。`, document: { original_name: file.name } });
           continue;
         }
-        let intent;
+        let registrationSent = false;
         let saved;
         try {
           checkAccount();
           const endpoint = state.authConfig?.storage_upload_endpoint;
           if (!endpoint && file.size > 4_000_000)
             throw new Error("大文件通道尚未启用，请联系管理员完成 Cloudflare 配置；不要反复重传。");
-          intent = await cloudUploadIntent(file, isLeader ? "leader-photo" : kind, projectId);
+          const intent = await cloudUploadIntent(file, isLeader ? "leader-photo" : kind, projectId);
           checkAccount();
           if (!intent.uploaded) {
             if (endpoint) {
@@ -77,9 +89,11 @@
           }
           checkAccount();
           reportProgress(`${file.name}：原文件已上传，正在登记…`);
+          registrationSent = true;
           const registered = await api(`/api/projects/${projectId}/documents/from-storage`, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", ...(isLeader && expectedPhoto
+              ? { "X-Expected-Leader-Photo": expectedPhoto } : {}) },
             body: JSON.stringify({
               document_id: intent.documentId,
               original_name: file.name,
@@ -90,23 +104,29 @@
               is_leader: isLeader,
             }),
           });
-          saved = registered.documents?.[0]?.document;
-          if (!saved?.id) throw new Error("未收到材料登记结果。");
+          saved = documentReceipt(registered, intent.documentId)?.document;
+          if (!saved) throw new Error("未收到该材料的登记结果。");
+          if (!saved.original_name) saved = { ...saved, original_name: file.name };
           // An acknowledged material survives parsing errors/timeouts and can be retried by ID.
           try { localStorage.removeItem(intent.key); } catch {}
           checkAccount();
           reportProgress(`${file.name}：原文件已保存，正在提取文字…`);
           const processed = await api(`/api/documents/${saved.id}/process`, { method: "POST" });
-          if (!processed.documents?.some(item => item.document?.id === saved.id))
+          const item = documentReceipt(processed, saved.id);
+          if (!item || (!item.error && !["ready", "needs_review", "error"].includes(item.document.extraction_status)))
             throw new Error("未收到该材料的处理结果。");
-          documents.push(...processed.documents);
+          if (item.document.extraction_status === "error" && !item.error)
+            item.error = item.document.extraction_warning || "识别失败，请重试。";
+          documents.push(item);
         } catch (error) {
-          // A timeout is ambiguous: never delete a successfully uploaded object.
-          // Retain the intent until registration is acknowledged, making reselection idempotent.
-          documents.push({
-            error: saved ? `原文件已保存，识别未完成，可在材料卡片重试。${error.message}` : error.message,
-            document: saved || { original_name: file.name },
-          });
+          const item = { document: saved || { original_name: file.name }, error: error?.message || "未收到上传结果。" };
+          if (saved) {
+            item.processing_status = "unknown";
+            item.error = `原文件已保存，识别进度待确认。${item.error}`;
+          } else if (registrationSent && !registrationRejected(error)) {
+            item.save_status = "unknown";
+          }
+          documents.push(item);
         }
       }
       return { documents };

@@ -48,6 +48,36 @@ jobs:
           print("worker container imports and SVG rendering passed")
           '
 
+  java-workbench:
+    name: Java 工作台构建与跨服务验收
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: business/pom.xml
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.12.15'
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: 构建 Spring Boot 并运行单元测试
+        run: mvn --batch-mode --no-transfer-progress -f business/pom.xml package
+      - name: 运行工作台配置、跨服务和浏览器回归
+        run: |
+          test -s business/target/innovation-business-0.1.0.jar
+          uv sync --locked --extra full --extra worker --group test
+          chrome=$(command -v google-chrome)
+          test -x "$chrome"
+          "$chrome" --version
+          STARDUST_TEST_CHROME="$chrome" uv run --no-sync python -m pytest business/tests -q -rs
+
   docs-and-tests:
     name: 文档一致性与测试
     runs-on: ubuntu-24.04
@@ -316,14 +346,16 @@ jobs:
     name: Required CI
     runs-on: ubuntu-latest
     if: ${{ always() }}
-    needs: [material-worker-container, docs-and-tests, model-quality]
+    needs: [material-worker-container, docs-and-tests, model-quality, java-workbench]
     env:
+      JAVA_RESULT: ${{ needs.java-workbench.result }}
       WORKER_RESULT: ${{ needs.material-worker-container.result }}
       TEST_RESULT: ${{ needs.docs-and-tests.result }}
       QUALITY_RESULT: ${{ needs.model-quality.result }}
     steps:
       - name: Require all validation jobs to pass
         run: |
+          test "$JAVA_RESULT" = success
           test "$WORKER_RESULT" = success
           test "$TEST_RESULT" = success
           test "$QUALITY_RESULT" = success

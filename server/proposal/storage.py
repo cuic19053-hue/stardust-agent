@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
+import shutil
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -13,6 +15,7 @@ from typing import Any
 from .credit_security import workbench_voucher_digest
 from .models_config import DEFAULT_INITIAL_CREDITS
 from .billing_policy import TRIAL_REGISTRATION_CUTOFF, normalize_trial_wallet
+from .notice_citations import notice_citation_state
 
 
 class CreditRateLimitError(RuntimeError):
@@ -25,6 +28,34 @@ class InsufficientCreditsError(ValueError):
 
 class PendingUsageError(ValueError):
     """An earlier upstream charge must be reconciled before another call."""
+
+
+class ProjectFileCleanupPending(OSError):
+    """The project was removed and its local files still need cleanup."""
+
+
+class DocumentFileCleanupPending(OSError):
+    """The local document deletion could not finish and may be retried."""
+
+
+class ProjectRemovedError(LookupError):
+    """The project was removed while its files were being prepared."""
+
+
+def prepare_project_folder(store, project_id: str) -> Path:
+    folder = store.files_dir / project_id
+    if folder.is_dir():
+        return folder
+    if isinstance(store, Store):
+        # Serialize creation with deletion. Late uploads must never recreate a deleted project.
+        with store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM projects WHERE id=?", (project_id,)).fetchone():
+                raise ProjectRemovedError("项目已删除")
+            folder.mkdir(parents=True, exist_ok=True)
+    else:
+        folder.mkdir(parents=True, exist_ok=True)
+    return folder
 
 
 def utc_now() -> str:
@@ -51,7 +82,9 @@ def state_with_amendment(state: dict, receipt: dict) -> dict:
 class Store:
     """Small local SQLite store. Uploaded files are kept outside the repository."""
 
-    def __init__(self, data_dir: str | Path | None = None):
+    def __init__(self, data_dir: str | Path | None = None, *, require_local_project: bool = True):
+        # Only the cloud adapter's job/history cache has projects owned by another database.
+        self.require_local_project = require_local_project
         configured = data_dir or os.environ.get("PROPOSAL_AGENT_DATA_DIR")
         self.data_dir = Path(configured or (Path(__file__).resolve().parents[2] / ".agent-data"))
         self.data_dir = self.data_dir.expanduser().resolve()
@@ -60,6 +93,19 @@ class Store:
         self.files_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.data_dir / "agent.sqlite3"
         self._init_db()
+        with self.connect() as db:
+            pending = db.execute("SELECT project_id FROM pending_project_file_deletions").fetchall()
+            documents = db.execute("SELECT document_id FROM pending_document_deletions").fetchall()
+        for row in pending:
+            try:
+                self._finish_file_deletion(row["project_id"])
+            except ProjectFileCleanupPending:
+                logging.getLogger(__name__).warning("项目附件清理仍需重试")
+        for row in documents:
+            try:
+                self._finish_document_deletion(row["document_id"])
+            except (DocumentFileCleanupPending, sqlite3.OperationalError):
+                logging.getLogger(__name__).warning("材料原件清理仍需重试")
 
     @contextmanager
     def connect(self):
@@ -111,6 +157,12 @@ class Store:
                     review_revision INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS pending_project_file_deletions (
+                    project_id TEXT PRIMARY KEY
+                );
+                CREATE TABLE IF NOT EXISTS pending_document_deletions (
+                    document_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE
+                );
                 CREATE TABLE IF NOT EXISTS chunks (
                     id TEXT PRIMARY KEY,
                     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -124,6 +176,7 @@ class Store:
                     created_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_chunks_project ON chunks(project_id);
+                CREATE INDEX IF NOT EXISTS idx_chunks_document ON chunks(document_id);
                 CREATE TABLE IF NOT EXISTS messages (
                     id TEXT PRIMARY KEY,
                     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -304,6 +357,20 @@ class Store:
                 );
                 CREATE INDEX IF NOT EXISTS idx_section_versions_proj_sec
                     ON section_versions(project_id, section_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_section_versions_history_page
+                    ON section_versions(project_id, section_id, replace(substr(created_at,1,19),' ','T'));
+                CREATE TRIGGER IF NOT EXISTS retain_replaced_section_text
+                AFTER UPDATE OF sections_json ON projects
+                WHEN OLD.sections_json IS NOT NEW.sections_json
+                BEGIN
+                    INSERT INTO section_versions(id,project_id,section_id,source,content,created_at)
+                    SELECT lower(hex(randomblob(16))), OLD.id, prior.key, 'before_replacement', prior.value, OLD.updated_at
+                    FROM json_each(OLD.sections_json) AS prior
+                    LEFT JOIN json_each(NEW.sections_json) AS current ON current.key=prior.key
+                    WHERE prior.type='text' AND trim(prior.value)!='' AND prior.value IS NOT current.value
+                      AND NOT EXISTS (SELECT 1 FROM section_versions AS v
+                                      WHERE v.project_id=OLD.id AND v.section_id=prior.key AND v.content=prior.value);
+                END;
                 """
             )
             usage_columns = {row[1] for row in db.execute("PRAGMA table_info(workbench_usage_events)")}
@@ -359,6 +426,37 @@ class Store:
         with self.connect() as db:
             if "material_revision" not in {r["name"] for r in db.execute("PRAGMA table_info(projects)")}:
                 db.execute("ALTER TABLE projects ADD COLUMN material_revision INTEGER NOT NULL DEFAULT 0")
+            db.execute("""CREATE INDEX IF NOT EXISTS idx_confirmed_official_project
+                          ON documents(project_id, created_at, id)
+                          WHERE kind='official' AND confirmed=1 AND confirmation_origin='user'""")
+            db.execute("CREATE TABLE IF NOT EXISTS local_schema_migrations (name TEXT PRIMARY KEY)")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS invalidate_reviewed_document_chunks
+                          AFTER UPDATE OF extracted_text, confirmed, confirmation_origin, kind, project_id ON documents
+                          WHEN OLD.extracted_text IS NOT NEW.extracted_text OR OLD.confirmed IS NOT NEW.confirmed
+                            OR OLD.confirmation_origin IS NOT NEW.confirmation_origin OR OLD.kind IS NOT NEW.kind
+                            OR OLD.project_id IS NOT NEW.project_id
+                          BEGIN DELETE FROM chunks WHERE document_id=NEW.id; END""")
+            if db.execute("INSERT OR IGNORE INTO local_schema_migrations VALUES ('invalidate_stale_chunks')").rowcount:
+                # Older chunkers folded paragraph whitespace and retained verbatim spans.
+                db.create_function("normalized_passage", 1, lambda text: " ".join(text.split()), deterministic=True)
+                db.execute("""WITH reviewed AS MATERIALIZED (
+                                  SELECT id, project_id, normalized_passage(extracted_text) AS body FROM documents d
+                                  WHERE confirmed=1 AND confirmation_origin='user' AND kind!='template'
+                                    AND EXISTS (SELECT 1 FROM chunks c WHERE c.document_id=d.id)
+                              )
+                              DELETE FROM chunks WHERE NOT EXISTS (
+                                  SELECT 1 FROM documents legacy WHERE legacy.id=chunks.document_id
+                                    AND legacy.project_id=chunks.project_id AND legacy.confirmed=1
+                                    AND legacy.confirmation_origin IS NOT 'user'
+                              ) AND NOT EXISTS (
+                                  SELECT 1 FROM reviewed d WHERE d.id=chunks.document_id AND d.project_id=chunks.project_id
+                                    AND instr(d.body, nullif(normalized_passage(chunks.content), ''))>0
+                              )""")
+            if db.execute("INSERT OR IGNORE INTO local_schema_migrations VALUES ('reviewed_notice_sources')").rowcount:
+                projects = db.execute("""SELECT id FROM projects WHERE state_json LIKE '%"official_sources"%'
+                                         UNION SELECT project_id FROM documents WHERE kind='official' AND confirmed=1""").fetchall()
+                for project in projects:
+                    self._refresh_notice_citations(db, project["id"], "")
 
     @staticmethod
     def _decode_json(value: str, fallback: Any) -> Any:
@@ -387,13 +485,17 @@ class Store:
                 VALUES (?,?,?,?,?,?,?)""",
                 (project_id, title, level, discipline, school, now, now),
             )
-        (self.files_dir / project_id).mkdir(parents=True, exist_ok=True)
+            (self.files_dir / project_id).mkdir(parents=True, exist_ok=True)
         return self.get_project(project_id)
 
     def list_projects(self) -> list[dict[str, Any]]:
         with self.connect() as db:
             rows = db.execute("SELECT * FROM projects ORDER BY updated_at DESC").fetchall()
         return [self._project_row(row) for row in rows]
+
+    def project_exists(self, project_id: str) -> bool:
+        with self.connect() as db:
+            return db.execute("SELECT 1 FROM projects WHERE id=?", (project_id,)).fetchone() is not None
 
     def get_project(self, project_id: str) -> dict[str, Any] | None:
         with self.connect() as db:
@@ -423,7 +525,7 @@ class Store:
 
     def _update_project(self, project_id: str, fields: dict[str, Any],
                         document_versions: dict[str, int] | None = None, receipt: dict | None = None) -> dict[str, Any] | None:
-        from .materials import MaterialConflict, enabled, prepare_update
+        from .materials import MaterialConflict
         expected = fields.pop("expected_revision", None)
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -444,23 +546,46 @@ class Store:
                 if {row["id"]: row["review_revision"] for row in rows} != document_versions:
                     raise MaterialConflict("通知已变化，请重新预览。")
                 fields["state"] = state_with_amendment(previous["state"], receipt)
-            if enabled(previous) or enabled({**previous, **fields}):
-                fields = prepare_update(previous, fields)
-            allowed = {"title", "level", "discipline", "school", "state", "outline", "sections",
-                       "diagrams", "template_document_id"}
-            fields = {k: v for k, v in fields.items() if k in allowed}
-            if fields:
-                updates, values = [], []
-                for key, value in fields.items():
-                    column = f"{key}_json" if key in {"state", "outline", "sections", "diagrams"} else key
-                    updates.append(f"{column}=?")
-                    values.append(json.dumps(value, ensure_ascii=False) if column.endswith("_json") else value)
-                db.execute(
-                    f"UPDATE projects SET {','.join(updates)}, material_revision=material_revision+1, updated_at=? WHERE id=?",
-                    [*values, utc_now(), project_id],
-                )
-                row = db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
+            self._write_project_fields(db, previous, fields)
+            row = db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
         return self._project_row(row)
+
+    @staticmethod
+    def _write_project_fields(db: sqlite3.Connection, previous: dict, fields: dict, *, previous_notice_text=None) -> bool:
+        from .materials import enabled, prepare_update
+        state = fields.get("state", previous["state"])
+        if previous_notice_text is not None or ("state" in fields and
+                (state.get("official_sources") or previous["state"].get("official_sources"))):
+            notices = db.execute("""SELECT id, original_name, extracted_text FROM documents WHERE project_id=?
+                                    AND kind='official' AND confirmed=1 AND confirmation_origin='user'
+                                    ORDER BY created_at, id""", (previous["id"],))
+            reconciled = notice_citation_state(state, notices, previous_notice_text)
+            if reconciled is not state:
+                fields = {**fields, "state": reconciled}
+            if not fields:
+                return False
+        if enabled(previous) or enabled({**previous, **fields}):
+            fields = prepare_update(previous, fields)
+        allowed = {"title", "level", "discipline", "school", "state", "outline", "sections",
+                   "diagrams", "template_document_id"}
+        fields = {k: v for k, v in fields.items() if k in allowed}
+        if fields:
+            updates, values = [], []
+            for key, value in fields.items():
+                column = f"{key}_json" if key in {"state", "outline", "sections", "diagrams"} else key
+                updates.append(f"{column}=?")
+                values.append(json.dumps(value, ensure_ascii=False) if column.endswith("_json") else value)
+            db.execute(
+                f"UPDATE projects SET {','.join(updates)}, material_revision=material_revision+1, updated_at=? WHERE id=?",
+                [*values, utc_now(), previous["id"]],
+            )
+            return True
+        return False
+
+    def _refresh_notice_citations(self, db, project_id, previous_text):
+        row = db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
+        if row:
+            self._write_project_fields(db, self._project_row(row), {}, previous_notice_text=previous_text)
 
     def add_document(
         self,
@@ -530,19 +655,35 @@ class Store:
         low_confidence_count: int = 0,
         confirmed: bool = False,
         confirmed_by_user: bool = False,
-    ) -> None:
+        *,
+        only_unprocessed: bool = False,
+        expected_revision: int | None = None,
+    ) -> bool:
+        condition = " AND confirmed=0 AND extraction_status!='ready'" if only_unprocessed else ""
+        values = [text, status, warning, low_confidence_count, int(confirmed),
+                  "user" if confirmed and confirmed_by_user else "", document_id]
+        if expected_revision is not None:
+            condition += " AND review_revision=?"
+            values.append(expected_revision)
         with self.connect() as db:
-            db.execute(
+            db.execute("BEGIN IMMEDIATE")
+            notice = db.execute("""SELECT project_id, extracted_text FROM documents WHERE id=? AND kind='official'
+                                   AND (confirmed=1 OR ?)""", (document_id, confirmed and confirmed_by_user)).fetchone()
+            changed = db.execute(
                 """UPDATE documents SET extracted_text=?, extraction_status=?,
                 extraction_warning=?, low_confidence_count=?, confirmed=?, confirmation_origin=?,
-                review_revision=review_revision+1 WHERE id=?""",
-                (text, status, warning, low_confidence_count, int(confirmed),
-                 "user" if confirmed and confirmed_by_user else "", document_id),
-            )
+                review_revision=review_revision+1 WHERE id=?""" + condition,
+                values,
+            ).rowcount
+            if changed and notice:
+                self._refresh_notice_citations(db, notice["project_id"], notice["extracted_text"])
+        if not changed:
+            return False
         from .materials import touch_document
         document = self.get_document(document_id)
         if document:
             touch_document(self, document)
+        return True
 
     def set_template_document(self, project_id: str, document_id: str | None) -> None:
         self.update_project(project_id, template_document_id=document_id)
@@ -561,6 +702,8 @@ class Store:
                 (text, status, int(confirmed), "user" if confirmed else "", document_id),
             )
             self._write_document_chunks(db, doc, chunks)
+            if doc["kind"] == "official":
+                self._refresh_notice_citations(db, doc["project_id"], doc["extracted_text"])
             saved = self._document_row(db.execute("SELECT * FROM documents WHERE id=?", (document_id,)).fetchone())
         # Use the latest row for material tracking if another review committed after this transaction.
         current = self.get_document(document_id)
@@ -571,20 +714,20 @@ class Store:
                 pass
         return saved
 
-    def replace_chunks(self, document_id: str, chunks: list[dict[str, Any]], *, expected_text: str | None = None) -> None:
+    def replace_chunks(self, document_id: str, chunks: list[dict[str, Any]], *,
+                       expected_text: str | None = None, expected_revision: int | None = None) -> None:
+        from .materials import MaterialConflict
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            doc = db.execute(
-                "SELECT id,project_id,original_name,extracted_text,confirmed,confirmation_origin,kind FROM documents WHERE id=?",
-                (document_id,),
-            ).fetchone()
+            doc = db.execute("SELECT * FROM documents WHERE id=?", (document_id,)).fetchone()
+            guarded = expected_text is not None or expected_revision is not None
             if not doc:
+                if guarded:
+                    raise MaterialConflict("材料已移除，请重新核对。")
                 return
-            if expected_text is not None and (
-                not doc["confirmed"] or doc["confirmation_origin"] != "user" or doc["kind"] == "template"
-                or doc["extracted_text"] != expected_text
-            ):
-                from .materials import MaterialConflict
+            if guarded and (not doc["confirmed"] or doc["confirmation_origin"] != "user" or doc["kind"] == "template"
+                            or (expected_text is not None and doc["extracted_text"] != expected_text)
+                            or (expected_revision is not None and doc["review_revision"] != expected_revision)):
                 raise MaterialConflict("材料已更改或未确认，请重新核对后索引。")
             self._write_document_chunks(db, doc, chunks)
 
@@ -645,32 +788,80 @@ class Store:
         return [dict(row) for row in reversed(rows)]
 
     def delete_document(self, document_id: str) -> dict[str, Any] | None:
-        doc = self.get_document(document_id)
-        if not doc:
-            return None
+        try:
+            with self.connect() as db:
+                db.execute("""INSERT OR IGNORE INTO pending_document_deletions
+                              SELECT id FROM documents WHERE id=?""", (document_id,))
+            return self._finish_document_deletion(document_id)
+        except sqlite3.OperationalError as exc:
+            raise DocumentFileCleanupPending("材料删除尚未完成") from exc
+
+    def _finish_document_deletion(self, document_id: str) -> dict[str, Any] | None:
+        from .document_selection import document_removal_fields
+        from .materials import enabled
         with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("""SELECT d.* FROM documents d JOIN pending_document_deletions p
+                                ON p.document_id=d.id WHERE d.id=?""", (document_id,)).fetchone()
+            if not row:
+                return None
+            doc = self._document_row(row)
+            project_id = doc["project_id"]
+            project = self._project_row(db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone())
             db.execute("DELETE FROM documents WHERE id=?", (document_id,))
-            db.execute(
-                "UPDATE projects SET updated_at=? WHERE id=?",
-                (utc_now(), doc["project_id"]),
-            )
-        from .materials import touch_document
-        touch_document(self, doc, deleted=True)
+            fields = document_removal_fields(project, doc, notice_links_managed=True)
+            state = fields.get("state", project["state"])
+            sources = dict(state.get("_material_sources", {}))
+            if enabled(project) or document_id in sources:
+                sources.pop(document_id, None)
+                fields["state"] = {**state, "_material_sources": sources}
+            previous_text = doc["extracted_text"] if doc["kind"] == "official" else None
+            if not self._write_project_fields(db, project, fields, previous_notice_text=previous_text):
+                db.execute("UPDATE projects SET updated_at=? WHERE id=?", (utc_now(), project_id))
+            shared = db.execute("SELECT 1 FROM documents WHERE stored_path=? LIMIT 1", (doc["stored_path"],)).fetchone()
+            if not shared:
+                path = Path(doc["stored_path"])
+                folder = self.files_dir / project_id
+                try:
+                    if (folder.parent == self.files_dir and folder.resolve() == folder
+                            and path.parent.resolve().is_relative_to(folder)):
+                        path.unlink(missing_ok=True)
+                except OSError as exc:
+                    # A rollback keeps the document, its references and its pending intent.
+                    raise DocumentFileCleanupPending("材料原件清理尚未完成") from exc
         return doc
 
     def delete_project(self, project_id: str) -> bool:
         with self.connect() as db:
-            row = db.execute("SELECT id FROM projects WHERE id=?", (project_id,)).fetchone()
-            if not row:
+            deleted = db.execute("DELETE FROM projects WHERE id=?", (project_id,)).rowcount
+            if deleted:
+                db.execute("INSERT OR IGNORE INTO pending_project_file_deletions VALUES (?)", (project_id,))
+                db.execute("DELETE FROM section_versions WHERE project_id=?", (project_id,))
+                db.execute("DELETE FROM generation_jobs WHERE project_id=?", (project_id,))
+            elif not db.execute("SELECT 1 FROM pending_project_file_deletions WHERE project_id=?", (project_id,)).fetchone():
                 return False
-            db.execute("DELETE FROM projects WHERE id=?", (project_id,))
-            db.execute("DELETE FROM section_versions WHERE project_id=?", (project_id,))
-            db.execute("DELETE FROM generation_jobs WHERE project_id=?", (project_id,))
-        folder = self.files_dir / project_id
-        if folder.exists():
-            import shutil
-            shutil.rmtree(folder)
+        self._finish_file_deletion(project_id)
         return True
+
+    def _finish_file_deletion(self, project_id: str) -> None:
+        folder = self.files_dir / project_id
+        if not project_id or project_id in {".", ".."} or Path(project_id).name != project_id:
+            raise ProjectFileCleanupPending("项目附件目录无效")
+
+        def ignore_missing_file(function, path, error):
+            # Concurrent retries can remove different children of the same tree.
+            if not isinstance(error, FileNotFoundError):
+                raise error
+
+        try:
+            if folder.is_symlink():
+                folder.unlink(missing_ok=True)
+            else:
+                shutil.rmtree(folder, onexc=ignore_missing_file)
+        except OSError as exc:
+            raise ProjectFileCleanupPending("项目资料清理尚未完成") from exc
+        with self.connect() as db:
+            db.execute("DELETE FROM pending_project_file_deletions WHERE project_id=?", (project_id,))
 
     def record_token_usage(
         self,
@@ -1703,13 +1894,20 @@ class Store:
         with self.connect() as db:
             job_id = new_id()
             now = utc_now()
-            db.execute(
+            row = db.execute(
                 """INSERT INTO generation_jobs
                 (id, project_id, section_id, status, step, attempt, idempotency_key, base_version, result_json, error_message, created_at, updated_at)
-                VALUES (?, ?, ?, 'pending', 'queued', 1, ?, ?, '{}', '', ?, ?)""",
-                (job_id, project_id, section_id, idempotency_key or "", base_version or "", now, now),
-            )
-        return self.get_generation_job(job_id)  # type: ignore[return-value]
+                SELECT ?, ?, ?, 'pending', 'queued', 1, ?, ?, '{}', '', ?, ?
+                WHERE NOT ? OR EXISTS (SELECT 1 FROM projects WHERE id=?)
+                RETURNING *""",
+                (job_id, project_id, section_id, idempotency_key or "", base_version or "", now, now,
+                 self.require_local_project, project_id),
+            ).fetchone()
+            if row is None:
+                raise ProjectRemovedError("项目已删除")
+        job = dict(row)
+        job["result"] = self._decode_json(job.pop("result_json"), {})
+        return job
 
     def get_generation_job(self, job_id: str) -> dict[str, Any] | None:
         with self.connect() as db:
@@ -1810,10 +2008,11 @@ class Store:
         version_id = new_id()
         now = utc_now()
         with self.connect() as db:
-            db.execute(
+            inserted = db.execute(
                 """INSERT INTO section_versions
                 (id, project_id, section_id, source, content, review_card_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                SELECT ?, ?, ?, ?, ?, ?, ?
+                WHERE NOT ? OR EXISTS (SELECT 1 FROM projects WHERE id=?)""",
                 (
                     version_id,
                     project_id,
@@ -1822,8 +2021,12 @@ class Store:
                     content,
                     json.dumps(review_card or {}, ensure_ascii=False),
                     now,
+                    self.require_local_project,
+                    project_id,
                 ),
             )
+            if not inserted.rowcount:
+                raise ProjectRemovedError("项目已删除")
         return {
             "id": version_id,
             "project_id": project_id,
@@ -1834,26 +2037,39 @@ class Store:
             "created_at": now,
         }
 
-    def list_section_versions(self, project_id: str, section_id: str, limit: int = 10) -> list[dict[str, Any]]:
+    def list_section_versions(self, project_id: str, section_id: str, limit: int = 10, *,
+                              before: str | None = None, through_second: str | None = None) -> list[dict[str, Any]]:
+        conditions = ["project_id=?", "section_id=?"]
+        params = [project_id, section_id]
+        if before is not None:
+            conditions.append("""(replace(substr(created_at,1,19),' ','T'),rowid) < (
+                SELECT replace(substr(created_at,1,19),' ','T'),rowid FROM section_versions
+                WHERE project_id=? AND section_id=? AND id=?)""")
+            params.extend((project_id, section_id, before))
+        if through_second is not None:
+            # The last item shown came from the cloud; local rows follow cloud rows at an exact tie.
+            conditions.append("replace(substr(created_at,1,19),' ','T') <= ?")
+            params.append(through_second)
         with self.connect() as db:
+            # Older Java receipts use fractional UTC seconds; Python saves have second precision.
+            # The insertion order resolves their true order within the same second.
             rows = db.execute(
-                """SELECT * FROM section_versions
-                WHERE project_id=? AND section_id=?
-                ORDER BY created_at DESC, rowid DESC LIMIT ?""",
-                (project_id, section_id, max(1, min(limit, 50))),
+                f"""SELECT * FROM section_versions WHERE {' AND '.join(conditions)}
+                ORDER BY replace(substr(created_at,1,19),' ','T') DESC, rowid DESC LIMIT ?""",
+                (*params, max(1, min(limit, 101))),
             ).fetchall()
-        results = []
-        for r in rows:
-            item = dict(r)
-            item["review_card"] = self._decode_json(item.pop("review_card_json", "{}"), {})
-            results.append(item)
-        return results
+        return [self._section_version_row(row) for row in rows]
+
+    def _section_version_row(self, row: sqlite3.Row) -> dict[str, Any]:
+        item = dict(row)
+        created_at = item["created_at"]
+        if len(created_at) == 19 and created_at[10] == " ":
+            # SQLite datetime('now') in legacy material jobs stored a zone-less UTC value.
+            item["created_at"] = created_at.replace(" ", "T") + "+00:00"
+        item["review_card"] = self._decode_json(item.pop("review_card_json", "{}"), {})
+        return item
 
     def get_section_version(self, version_id: str) -> dict[str, Any] | None:
         with self.connect() as db:
             row = db.execute("SELECT * FROM section_versions WHERE id=?", (version_id,)).fetchone()
-        if not row:
-            return None
-        res = dict(row)
-        res["review_card"] = self._decode_json(res.pop("review_card_json", "{}"), {})
-        return res
+        return self._section_version_row(row) if row else None

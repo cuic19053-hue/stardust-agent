@@ -28,6 +28,21 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _cloud_version_id(key: str) -> bool:
+    return re.fullmatch(r"[0-9]{1,19}", key) is not None and int(key) <= 2**63 - 1
+
+
+def _version_second(created_at: str) -> str:
+    instant = datetime.fromisoformat(created_at)
+    if instant.tzinfo is not None:
+        instant = instant.astimezone(timezone.utc)
+    return instant.replace(tzinfo=None).isoformat(timespec="seconds")
+
+
+class DocumentRegistrationRejected(RuntimeError):
+    """The metadata insert was rejected and its uploaded object is eligible for cleanup."""
+
+
 class SupabaseStore:
     """Supabase REST + private Storage adapter, scoped to the request JWT."""
 
@@ -53,7 +68,7 @@ class SupabaseStore:
         self.files_dir = self.data_dir / "projects"
         self.files_dir.mkdir(parents=True, exist_ok=True)
         from .storage import Store
-        self._job_store = Store(self.data_dir / "jobs_store.db")
+        self._job_store = Store(self.data_dir / "jobs_store.db", require_local_project=False)
 
     @staticmethod
     def _json(value: Any, fallback: Any) -> Any:
@@ -409,23 +424,41 @@ class SupabaseStore:
         path = Path(stored_path)
         storage_path = f"{identity['user_id']}/{project_id}/{document_id}{path.suffix.lower()}"
         self._storage("POST", storage_path, path.read_bytes(), content_type or "application/octet-stream")
+        metadata = {
+            "id": document_id, "project_id": project_id, "original_name": Path(original_name).name,
+            "storage_path": storage_path, "kind": kind, "content_type": content_type,
+        }
+
+        def matches_upload(rows):
+            return (isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)
+                    and all(rows[0].get(key) == value for key, value in metadata.items()))
+
         try:
-            rows = self._rest(
-                "documents",
-                "POST",
-                payload={
-                    "id": document_id,
-                    "project_id": project_id,
-                    "original_name": Path(original_name).name,
-                    "storage_path": storage_path,
-                    "kind": kind,
-                    "content_type": content_type,
-                    "created_at": utc_now(),
-                },
-            )
-        except Exception:
-            self._delete_storage([storage_path])
-            raise
+            rows = self._rest("documents", "POST", payload={**metadata, "created_at": utc_now()})
+            if not matches_upload(rows):
+                raise RuntimeError("未收到云端材料登记回执。")
+        except Exception as exc:
+            response = exc.__cause__
+            status = response.code if isinstance(response, urllib.error.HTTPError) else None
+            if status not in {400, 401, 403, 404, 405, 413, 415, 422}:
+                # A constraint conflict can also mean another row already references this unique path.
+                lookup = {"storage_path": f"eq.{storage_path}"} if status == 409 else {"id": f"eq.{document_id}"}
+                try:
+                    rows = self._rest("documents", params={**lookup, "select": "*", "limit": "1"})
+                except Exception:
+                    rows = None
+                if matches_upload(rows):
+                    return self._document_row(rows[0])
+                # An empty read after a timeout can precede the insert's commit.
+                if status != 409 or rows != []:
+                    raise
+
+            try:
+                self._delete_storage([storage_path])
+            except Exception as cleanup_error:
+                # Cleanup can fail independently of the already rejected insert.
+                raise DocumentRegistrationRejected(str(cleanup_error)) from cleanup_error
+            raise DocumentRegistrationRejected(str(exc)) from exc
         return self._document_row(rows[0])
 
     def register_document(
@@ -481,14 +514,8 @@ class SupabaseStore:
         return self._document_row(rows[0], download=download) if rows else None
 
     def list_documents(self, project_id: str, download: bool = False) -> list[dict[str, Any]]:
-        rows = self._rest(
-            "documents",
-            params=[
-                ("select", "*"),
-                ("project_id", f"eq.{project_id}"),
-                ("order", "created_at.asc"),
-            ],
-        )
+        rows = self._project_rows("documents", {"select": "*", "project_id": f"eq.{project_id}",
+                                                "order": "created_at.asc,id.asc"})
         return [self._document_row(row, download=download) for row in rows]
 
     def _project_rows(self, table, params):
@@ -517,6 +544,9 @@ class SupabaseStore:
 
     def confirmed_chunk_ids(self, project_id: str) -> list[str]:
         return [r["id"] for r in self._confirmed_chunks(project_id, "id")]
+
+    def chunks_for_project(self, project_id: str) -> list[dict[str, Any]]:
+        return self.turn_chunks(project_id)
 
     def turn_chunks(self, project_id: str) -> list[dict[str, Any]]:
         results = []
@@ -617,10 +647,13 @@ class SupabaseStore:
         confirmed_by_user: bool = False,
         *,
         only_unprocessed: bool = False,
+        expected_revision: int | None = None,
     ) -> bool:
         params = [("id", f"eq.{document_id}")]
         if only_unprocessed:
             params.extend([("confirmed", "eq.false"), ("extraction_status", "neq.ready")])
+        if expected_revision is not None:
+            params.append(("review_revision", f"eq.{expected_revision}"))
         rows = self._rest(
             "documents",
             "PATCH",
@@ -686,20 +719,24 @@ class SupabaseStore:
                     pass
         return saved
 
-    def replace_chunks(self, document_id: str, chunks: list[dict[str, Any]], *, expected_text: str | None = None) -> None:
-        if not chunks:
-            # Revocation must also work while the document is unconfirmed.
-            self._rest("chunks", "DELETE", params=[("document_id", f"eq.{document_id}")])
-            return
-        if expected_text is None:
+    def replace_chunks(
+        self, document_id: str, chunks: list[dict[str, Any]], *,
+        expected_text: str | None = None, expected_revision: int | None = None,
+    ) -> None:
+        """Publish under the document lock. Pass the pre-index review revision to detect ABA."""
+        if chunks and expected_text is None:
             raise ValueError("云端索引需要提供已确认材料的原始文字。")
+        digest = hashlib.sha256(expected_text.encode("utf-8")).hexdigest() if expected_text is not None else None
+        payload = {
+            "p_document_id": document_id,
+            "p_expected_sha256": digest,
+            "p_chunks": self._review_chunk_rows(chunks),
+        }
+        # Omit the fourth name entirely for callers supported by the original RPC.
+        if not chunks or expected_revision is not None:
+            payload["p_expected_revision"] = expected_revision
         try:
-            self._rest(
-                "rpc/rag_replace_project_chunks", "POST",
-                payload={"p_document_id": document_id,
-                         "p_expected_sha256": hashlib.sha256(expected_text.encode("utf-8")).hexdigest(),
-                         "p_chunks": self._review_chunk_rows(chunks)},
-            )
+            self._rest("rpc/rag_replace_project_chunks", "POST", payload=payload)
         except RuntimeError as exc:
             if isinstance(exc.__cause__, urllib.error.HTTPError) and exc.__cause__.code == 409:
                 from .materials import MaterialConflict
@@ -748,26 +785,6 @@ class SupabaseStore:
                 "p_limit": 30,
             },
         )
-
-    def chunks_for_project(self, project_id: str) -> list[dict[str, Any]]:
-        rows = self._rest(
-            "chunks",
-            params=[
-                ("select", "*,documents!inner(confirmed,kind)"),
-                ("project_id", f"eq.{project_id}"),
-                ("documents.project_id", f"eq.{project_id}"),
-                ("documents.confirmed", "eq.true"),
-                ("documents.confirmation_origin", "eq.user"),
-                ("documents.kind", "neq.template"),
-            ],
-        )
-        results = []
-        for row in rows:
-            item = dict(row)
-            item["embedding"] = self._json(item.pop("embedding_json", None), [])
-            item.pop("documents", None)
-            results.append(item)
-        return results
 
     def add_message(self, project_id: str, role: str, content: str) -> None:
         self._rest(
@@ -1258,26 +1275,77 @@ class SupabaseStore:
         })
         return rows[0]
 
-    def list_section_versions(self, project_id: str, section_id: str, limit: int = 10) -> list[dict[str, Any]]:
-        limit = max(1, min(limit, 100))
-        rows = self._rest("material_revisions", params={
-            "project_id": f"eq.{project_id}", "section_id": f"eq.{section_id}",
-            "order": "id.desc", "limit": str(limit),
-        })
-        # Old instances may still have pre-migration UUID versions on disk.
-        # PostgreSQL enforces ownership for its own rows. Check it explicitly before exposing local ones.
-        legacy = self._job_store.list_section_versions(project_id, section_id, limit)
-        if not legacy or not self.get_project(project_id):
+    def _cloud_section_version_page(
+        self, filters: dict[str, str], limit: int, cursor: tuple[datetime, int] | None,
+    ) -> list[dict[str, Any]]:
+        rows = []
+        # PostgREST may enforce a smaller db-max-rows than our requested limit.
+        while len(rows) < limit:
+            remaining = limit - len(rows)
+            params = {**filters, "order": "created_at.desc,id.desc", "limit": str(remaining)}
+            if cursor is not None:
+                stamp = cursor[0].isoformat()
+                params["or"] = f'(created_at.lt."{stamp}",and(created_at.eq."{stamp}",id.lt.{cursor[1]}))'
+            batch = self._rest("material_revisions", params=params)
+            if not batch:
+                break
+            for row in batch[:remaining]:
+                key = datetime.fromisoformat(row["created_at"]), int(row["id"])
+                if cursor is not None and key >= cursor:
+                    return rows  # The response repeated or crossed the exclusive boundary.
+                rows.append(row)
+                cursor = key
+        return rows
+
+    def list_section_versions(
+        self, project_id: str, section_id: str, limit: int = 10, *, before: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return the next merged history page after its last displayed version ID."""
+        limit = max(1, min(limit, 101))
+        filters = {"project_id": f"eq.{project_id}", "section_id": f"eq.{section_id}"}
+        cloud_cursor = None
+        local_before = through_second = None
+        if before is not None:
+            if _cloud_version_id(before):
+                anchor = self._rest("material_revisions", params={
+                    **filters, "id": f"eq.{before}", "select": "created_at", "limit": "1",
+                })
+                if not anchor:
+                    return []
+                stamp = anchor[0]["created_at"]
+                cloud_cursor = datetime.fromisoformat(stamp), int(before)
+                through_second = _version_second(stamp)
+            else:
+                # SQLite has no owner column; check visibility before resolving a local cursor.
+                if not self.get_project(project_id):
+                    return []
+                with self._job_store.connect() as db:
+                    local = db.execute(
+                        "SELECT created_at FROM section_versions WHERE project_id=? AND section_id=? AND id=?",
+                        (project_id, section_id, before),
+                    ).fetchone()
+                if local is None:
+                    return []
+                local_before = before
+                filters["created_at"] = "lt." + _version_second(local["created_at"]) + "Z"
+
+        legacy = self._job_store.list_section_versions(
+            project_id, section_id, limit, before=local_before, through_second=through_second,
+        )
+        if legacy and local_before is None and not self.get_project(project_id):
+            return []
+        rows = self._cloud_section_version_page(filters, limit, cloud_cursor)
+        if not legacy:
             return rows
-        return sorted([*rows, *legacy], key=lambda item: datetime.fromisoformat(item["created_at"]),
-                      reverse=True)[:limit]
+        # Stable sort keeps cloud first within each UTC second, and preserves both database tie-breakers.
+        return sorted([*rows, *legacy], key=lambda row: _version_second(row["created_at"]), reverse=True)[:limit]
 
     def get_section_version(self, version_id: str) -> dict[str, Any] | None:
         key = str(version_id)
         if re.fullmatch(r"[0-9a-f]{32}", key):
             legacy = self._job_store.get_section_version(key)
             return legacy if legacy and self.get_project(legacy["project_id"]) else None
-        if not re.fullmatch(r"[0-9]{1,19}", key) or int(key) > 2**63 - 1:
+        if not _cloud_version_id(key):
             return None
         rows = self._rest("material_revisions", params={"id": f"eq.{key}", "limit": "1"})
         return rows[0] if rows else None

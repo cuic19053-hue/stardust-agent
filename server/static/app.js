@@ -109,6 +109,7 @@
   let projectLoadRevision = 0;
   let projectListRevision = 0;
   let loadingProjectId = null;
+  const pendingProjectDeletes = new Set();
   // A sent message can finish after a disconnect. Keep it only in the current
   // tab, under its account and project, and never submit it automatically.
   const chatRecoveryStorageKey = "stardust-chat-recovery-v1";
@@ -226,6 +227,9 @@
 
   function clearInterruptedChatMessages() {
     chatRecoveryEpoch++;
+    pendingProjectDeletes.clear();
+    projectUploads.clear();
+    $("#toast")?.classList.add("hidden");
     projectListRevision++;
     state.projectsList = [];
     const search = $("#projectSearchInput");
@@ -244,6 +248,7 @@
     recoveredChatInputs.clear();
     loadedRecoveryOwner = null;
     try { sessionStorage.removeItem(chatRecoveryStorageKey); } catch {}
+    clearChapterRecovery();
     uncertainSectionDrafts.clear();
     sectionEdits.clear();
     outlineDrafts.clear();
@@ -278,6 +283,7 @@
   }
 
   let projectViewVersion = 0;
+  let batchProgressVersion = 0;
 
   function currentProjectView() {
     const id = state.project?.id;
@@ -288,9 +294,11 @@
   function clearProjectResults() {
     window.AmendmentAgents?.clear();
     projectViewVersion++;
+    resetBatchProgress();
     if ($("#chatRunsDialog")?.open) $("#chatRunsDialog").close();
     $("#chatRunsList")?.replaceChildren();
-    for (const selector of ["#sourceResults", "#knowledgeResults", "#factCandidates", "#intakeCandidates"]) {
+    clearSourcePanel();
+    for (const selector of ["#factCandidates", "#intakeCandidates"]) {
       $(selector)?.replaceChildren();
     }
     for (const selector of ["#knowledgeExternalConsent", "#knowledgeIncludeExamples"]) {
@@ -299,6 +307,9 @@
     }
     if ($("#documentPreviewDialog")?.open) $("#documentPreviewDialog").close();
     clearLeaderPhoto();
+    // A native chooser may still deliver a change for the view that opened it.
+    const picker = $("#leaderPhotoInput");
+    if (picker?.type === "file") picker.replaceWith(picker.cloneNode());
   }
 
   function countWords(str) {
@@ -329,14 +340,15 @@
     advisor_name: "指导教师",
   };
 
-  function toast(message, isError = false) {
+  function toast(message, isError = false, action = null) {
     const node = $("#toast");
     if (!node) return;
     node.textContent = message;
     node.classList.toggle("error", isError);
     node.classList.remove("hidden");
     clearTimeout(toast.timer);
-    toast.timer = setTimeout(() => node.classList.add("hidden"), 3800);
+    if (action) node.append(" ", action);
+    else toast.timer = setTimeout(() => node.classList.add("hidden"), 3800);
   }
 
   // Lightweight safe Markdown renderer for Stardust Agent message bubbles
@@ -420,9 +432,10 @@
     const type = response.headers.get("content-type") || "";
     const body = type.includes("application/json") ? await response.json() : await response.text();
     if (!response.ok) {
-      const detail = typeof body === "object" ? body.detail || body.error : body;
+      const detail = typeof body === "object" ? body?.detail || body?.error : body;
       const error = new Error(detail || `请求失败 (${response.status})`);
       error.status = response.status;
+      if (typeof body?.code === "string") error.code = body.code;
       throw error;
     }
     return body;
@@ -1353,7 +1366,7 @@
 
     for (const project of filtered) {
       const item = document.createElement("button");
-      item.className = `project-item ${state.project?.id === project.id ? "active" : ""}`;
+      item.className = `project-item ${(loadingProjectId || state.project?.id) === project.id ? "active" : ""}`;
 
       const body = document.createElement("div");
       body.className = "proj-body";
@@ -1375,19 +1388,9 @@
 
       const delBtn = document.createElement("span");
       delBtn.className = "proj-del-icon";
-      delBtn.innerHTML = "×";
-      delBtn.title = "删除此项目";
-      delBtn.addEventListener("click", async (e) => {
+      delBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        if (!confirm(`确定删除项目“${project.title}”吗？${state.cloudMode ? "历史加密备份可能长期保留已删除的数据。" : ""}`)) return;
-        try {
-          await api(`/api/projects/${project.id}`, { method: "DELETE" });
-          closeDeletedProject(project.id);
-          await refreshProjects();
-          toast("项目已删除。");
-        } catch (err) {
-          toast(err.message, true);
-        }
+        void deleteProject(project);
       });
 
       item.title = `${project.title || "项目"} (${project.state?.skill_name || "申报材料"})`;
@@ -1400,6 +1403,7 @@
       });
       list.append(item);
     }
+    syncProjectDeleteButtons();
   }
 
   async function refreshProjects() {
@@ -1429,6 +1433,7 @@
   }
 
   function showProject() {
+    syncProjectDeleteButtons();
     $("#welcome").classList.add("hidden");
     $("#createPanel").classList.add("hidden");
     $("#workspace").classList.remove("hidden");
@@ -1453,11 +1458,13 @@
   }
 
   function closeDeletedProject(projectId) {
+    projectUploads.delete(projectId);
     loadInterruptedChatMessages();
     interruptedChatMessages.delete(projectId);
     recoveredChatInputs.delete(projectId);
     persistInterruptedChatMessages();
     deletedProjectEpochs.set(projectId, (deletedProjectEpochs.get(projectId) || 0) + 1);
+    clearChapterRecovery(projectId);
     sectionEdits.removeProject(projectId);
     factEdits.removeProject(projectId);
     const keyPrefix = `${projectId}\0`;
@@ -1491,14 +1498,14 @@
     showWelcomeView();
   }
 
-  async function loadProject(projectId, { refreshList = true } = {}) {
+  async function loadProject(projectId, { refreshList = true, snapshot = null } = {}) {
     const revision = ++projectLoadRevision;
     loadingProjectId = projectId;
     try {
       $$(".project-item").forEach(el => {
         el.classList.toggle("active", el.dataset.id === projectId);
       });
-      const project = await api(`/api/projects/${projectId}`);
+      const project = snapshot || await api(`/api/projects/${projectId}`);
       if (revision !== projectLoadRevision) return;
       if (state.project?.id === projectId && project.material_revision < state.project.material_revision) return;
       if (state.project?.id !== projectId) {
@@ -1515,7 +1522,7 @@
         state.privateRagConsentProjectId = null;
         if ($("#privateRagConsent")) $("#privateRagConsent").checked = false;
         $("#privateRagResults")?.replaceChildren();
-        $("#uploadResult").classList.add("hidden");
+        restoreProjectUpload(projectId);
         clearExportArtifacts({ preserveRecovery: true });
         if (mobileLayout?.matches) showMobileWorkspaceView("chat");
       }
@@ -1539,7 +1546,8 @@
       renderFacts();
       renderConfirmedSources();
       renderOutline();
-      renderSections();
+      if (usesJavaChapters()) void discoverActiveChapters();
+      renderSections({ keepFocused: Boolean(snapshot) });
       if (window.MaterialPilot) await window.MaterialPilot.mount({ api, state, toast, reload: loadProject, flushEdits: flushDraftEdits, previewOutline: showOutlineFromTask, isProjectActive: chatProjectIsActive,
         captureView: currentProjectView });
       if (revision !== projectLoadRevision) return;
@@ -1575,6 +1583,7 @@
       if (state.llmConfig.provider === "preset") void loadUserBalance();
     } catch (error) {
       if (revision === projectLoadRevision) toast(error.message, true);
+      return false;
     } finally {
       if (revision === projectLoadRevision) loadingProjectId = null;
     }
@@ -2006,73 +2015,156 @@
     uploadLimitMB, oversizedUploadError, uploadFilesToCloud, cloudUploadIntent, uploadResumable,
   } = window.MaterialUpload.create({ state, api: (...args) => api(...args) });
 
-  async function uploadFiles(fileList, kind = state.uploadKind, fromChat = false) {
+  const projectUploads = new Map();
+
+  function setUploadControls(busy) {
+    state.uploading = busy;
+    for (const selector of ["#chooseFileBtn", "#chatAttachBtn", "#mobileCameraBtn"]) {
+      const control = $(selector);
+      if (control) control.disabled = busy;
+    }
+  }
+
+  function showUploadProgress(message) {
+    const status = $("#uploadResult");
+    status.textContent = message;
+    status.classList.remove("hidden", "error");
+  }
+
+  function restoreProjectUpload(projectId) {
+    const batch = projectUploads.get(projectId);
+    setUploadControls(Boolean(batch?.busy));
+    if (batch?.items) renderUploadResult(batch.items);
+    else if (batch?.busy) showUploadProgress(batch.progress);
+    else {
+      $("#uploadResult").replaceChildren();
+      $("#uploadResult").classList.add("hidden");
+    }
+  }
+
+  function removeUploadReceipt(projectId, documentId) {
+    const batch = projectUploads.get(projectId);
+    if (!batch?.items?.some(item => item.document?.id === documentId)) return;
+    batch.items = batch.items.filter(item => item.document?.id !== documentId);
+    if (!batch.items.length) projectUploads.delete(projectId);
+    if (chatProjectIsActive(projectId)) restoreProjectUpload(projectId);
+  }
+
+  function uploadOutcome(item) {
+    if (item.save_status === "unknown") return "saveUnknown";
+    const saved = typeof item.document?.id === "string" && item.document.id.trim() !== "";
+    if (item.processing_status === "unknown") return saved ? "processingUnknown" : "saveUnknown";
+    if (item.save_status === "failed" || (typeof item.error === "string" && item.error)) return "failed";
+    return saved && !item.error ? "success" : "saveUnknown";
+  }
+
+  function alignUploadReceipts(files, receipts) {
+    const items = files.map(file => ({ document: { original_name: file.name }, save_status: "unknown" }));
+    if (!Array.isArray(receipts)) return items;
+    const names = files.map(file => file.name);
+    const returnedNames = receipts.map(item => item?.document?.original_name);
+    const aligned = receipts.length === files.length && returnedNames.every((name, i) => !name || name === names[i]);
+    let next = 0;
+    for (const receipt of receipts) {
+      if (next >= files.length) break;
+      const name = receipt?.document?.original_name;
+      if (typeof name !== "string" || !name) {
+        next++; // An unreadable entry still occupies one position in the ordered batch.
+        continue;
+      }
+      const index = names.indexOf(name, next);
+      if (index < 0) continue;
+      if (!aligned) {
+        // With fewer receipts for a repeated name, even a valid document ID cannot identify its input file.
+        const copies = names.filter(candidate => candidate === name).length;
+        if (copies > 1 && copies !== returnedNames.filter(candidate => candidate === name).length) continue;
+      }
+      if (uploadOutcome(receipt) !== "saveUnknown") items[index] = receipt;
+      next = index + 1;
+    }
+    return items;
+  }
+
+  function uploadItemLabel(item) {
+    const name = item.document?.original_name || "文件";
+    switch (uploadOutcome(item)) {
+      case "saveUnknown": return `${name} — 保存结果待确认，请先核对材料列表。`;
+      case "processingUnknown": return `${name} — 已保存，识别进度待确认。`;
+      case "failed": {
+        const status = item.document?.id ? "已保存，识别失败" : "上传失败";
+        return `${name} — ${status}${item.error ? "：" + item.error : ""}`;
+      }
+      default: return `${name} — 上传成功`;
+    }
+  }
+
+  async function uploadFiles(fileList, kind = state.uploadKind, fromChat = false, input = $(fromChat ? "#chatFileInput" : "#fileInput")) {
+    // The handlers snapshot the FileList before clearing the originating picker.
+    if (input) input.value = "";
     const view = currentProjectView();
     if (!view.active() || !fileList.length) return;
-    if (state.uploading) return toast("材料正在上传，请稍候。", true);
+    const projectId = view.id;
+    if (projectUploads.get(projectId)?.busy) return toast("材料正在上传，请稍候。", true);
     if (fileList.length > 12) return toast("一次最多上传 12 个文件。", true);
     const sizeError = oversizedUploadError(fileList);
     if (sizeError) {
-      renderUploadResult(Array.from(fileList).filter(file => file.size > uploadLimitMB() * 1_000_000)
-        .map(file => ({ document: { original_name: file.name }, error: sizeError })));
-      $("#fileInput").value = "";
-      $("#chatFileInput").value = "";
+      const items = fileList.filter(file => file.size > uploadLimitMB() * 1_000_000)
+        .map(file => ({ document: { original_name: file.name }, error: sizeError }));
+      projectUploads.set(projectId, { items });
+      renderUploadResult(items);
       return toast(sizeError, true);
     }
-    const projectId = view.id;
-    const form = new FormData();
-    for (const file of fileList) form.append("files", file);
-    const names = fileList.map((file) => file.name);
-    const query = new URLSearchParams({ kind });
-    state.uploading = true;
-    const cameraButton = $("#mobileCameraBtn");
-    if (cameraButton) cameraButton.disabled = true;
-    $("#chooseFileBtn").disabled = true;
-    $("#chatAttachBtn").disabled = true;
-    const status = $("#uploadResult");
-    status.replaceChildren();
-    status.textContent = "正在上传并识别材料，请稍候…";
-    status.classList.remove("hidden", "error");
+
+    const batch = { busy: true, progress: "正在上传并识别材料，请稍候…" };
+    projectUploads.set(projectId, batch);
+    restoreProjectUpload(projectId);
+    if (fromChat) toast(batch.progress);
+    const current = () => projectUploads.get(projectId) === batch && chatProjectIsActive(projectId);
+    const reportProgress = message => {
+      batch.progress = message;
+      if (current()) showUploadProgress(message);
+    };
+    let refreshDocuments = true;
     try {
-      toast(state.cloudMode ? "正在安全上传并识别材料…" : "正在本机识别文件…");
-      const reportProgress = message => { if (view.active()) status.textContent = message; };
+      const form = new FormData();
+      for (const file of fileList) form.append("files", file);
       const result = state.cloudMode
         ? await uploadFilesToCloud(fileList, kind, projectId, false, reportProgress)
-        : await api(`/api/projects/${projectId}/documents?${query}`, { method: "POST", body: form });
-      const failed = (result.documents || []).filter((d) => d.error);
-      const uploaded = (result.documents || []).filter((d) => !d.error);
-      if (!view.active()) return;
-      await loadProject(projectId);
-      if (!view.active()) return;
-      renderUploadResult(result.documents || []);
-      toast(failed.length ? "有文件处理失败，请查看上传结果。" : `上传成功：${uploaded.length} 个文件，可预览并核对文字。`, failed.length > 0);
-      const firstDocument = (result.documents || []).find((item) => item.document?.id);
-      if (firstDocument) void previewDocument(firstDocument.document, true);
-      if (fromChat && uploaded.length) {
-        const labels = { source: "项目信息材料", template: "学校申报模板", official: "学校通知（待核验）", photo: "实验 / 调研照片" };
-        const successfulNames = uploaded.map((item) => item.document?.original_name).filter(Boolean);
-        await sendChat(
-          undefined,
-          `我刚上传了${labels[kind] || "材料"}：${(successfulNames.length ? successfulNames : names).join("、")}。请告诉我下一步怎么处理。`
-        );
-      }
-      if (fromChat && failed.length && view.active()) {
-        appendMessage("assistant", `以下文件未能完成处理：\n${failed.map((item) =>
-          `${item.document?.original_name || "文件"}：${item.error}`
-        ).join("\n")}\n请查看项目材料区的上传结果后重试。`);
-      }
+        : await api(`/api/projects/${projectId}/documents?${new URLSearchParams({ kind })}`, { method: "POST", body: form });
+      batch.items = alignUploadReceipts(fileList, result?.documents);
     } catch (error) {
-      if (!view.active()) return;
-      renderUploadResult(names.map((name) => ({ document: { original_name: name }, error: error.message })));
-      toast(error.message, true);
-      if (fromChat) appendMessage("assistant", `上传没有完成：${error.message}`);
-    } finally {
-      state.uploading = false;
-      if (cameraButton) cameraButton.disabled = false;
-      $("#chooseFileBtn").disabled = false;
-      $("#chatAttachBtn").disabled = false;
-      $("#fileInput").value = "";
-      $("#chatFileInput").value = "";
+      // With no definitive receipt, a server-side write may already have completed.
+      const uncertain = ["TypeError", "AbortError", "SyntaxError"].includes(error.name) || error.status === 408 || error.status >= 500;
+      refreshDocuments = uncertain;
+      batch.items = fileList.map(file => ({
+        document: { original_name: file.name }, error: error.message, save_status: uncertain ? "unknown" : "failed",
+      }));
+    }
+
+    batch.busy = false;
+    if (projectUploads.get(projectId) !== batch) return;
+    if (state.project?.id === projectId) setUploadControls(false);
+    if ((loadingProjectId || state.project?.id) !== projectId) return;
+
+    // A slow or failed read cannot hold the picker or change a per-file receipt.
+    const reloading = refreshDocuments ? loadProject(projectId).catch(() => false) : null;
+    if (current()) renderUploadResult(batch.items);
+    const refreshFailed = (await reloading) === false;
+    if (!current()) return;
+    if (refreshFailed) renderUploadResult(batch.items, true);
+    if (!view.active()) return;
+    const successful = batch.items.filter(item => uploadOutcome(item) === "success");
+    const issues = batch.items.filter(item => uploadOutcome(item) !== "success");
+    if (refreshFailed) toast("已保留上传结果，材料列表刷新失败。", true);
+    else if (issues.length) toast("请查看每个文件的上传结果。", true);
+    else toast(`上传成功：${successful.length} 个文件，可预览并核对文字。`);
+    if (!issues.length && !refreshFailed && successful[0]?.document?.id) void previewDocument(successful[0].document, true);
+
+    if (fromChat && issues.length) appendMessage("assistant", issues.map(uploadItemLabel).join("\n"));
+    if (fromChat && successful.length) {
+      const labels = { source: "项目信息材料", template: "学校申报模板", official: "学校通知（待核验）", photo: "实验 / 调研照片" };
+      const names = successful.map(item => item.document.original_name);
+      await sendChat(undefined, `我刚上传了${labels[kind] || "材料"}：${names.join("、")}。请告诉我下一步怎么处理。`);
     }
   }
 
@@ -2082,29 +2174,40 @@
     return ".docx,.pdf,.txt,.md,.png,.jpg,.jpeg,.webp";
   }
 
-  function renderUploadResult(items) {
+  function renderUploadResult(items, refreshFailed = false) {
     const box = $("#uploadResult");
     box.replaceChildren();
-    const failed = items.filter((item) => item.error);
+    const counts = { success: 0, failed: 0, saveUnknown: 0, processingUnknown: 0 };
+    for (const item of items) counts[uploadOutcome(item)]++;
     const title = document.createElement("strong");
+    const summary = [`${counts.success} 个成功`, `${counts.failed} 个处理失败`];
+    if (counts.saveUnknown) summary.push(`${counts.saveUnknown} 个保存结果待确认`);
+    if (counts.processingUnknown) summary.push(`${counts.processingUnknown} 个识别进度待确认`);
     title.textContent = items.length
-      ? `上传结果：${items.length - failed.length} 个成功，${failed.length} 个处理失败`
+      ? `上传结果：${summary.join("，")}`
       : "未收到上传结果，请重试。";
     box.append(title);
     box.classList.remove("hidden");
-    box.classList.toggle("error", failed.length > 0 || !items.length);
+    box.classList.toggle("error", refreshFailed || counts.success !== items.length || !items.length);
+    if (refreshFailed) {
+      const note = document.createElement("div");
+      note.textContent = "材料列表刷新失败，请重新打开项目查看最新列表。";
+      box.append(note);
+    }
     for (const item of items) {
       const row = document.createElement("div");
       row.className = "upload-result-item";
       const label = document.createElement("span");
       const saved = Boolean(item.document?.id);
-      label.textContent = `${item.document?.original_name || "文件"} — ${
-        item.error ? `${saved ? "已保存，识别失败" : "上传失败"}：${item.error}` : "上传成功"
-      }`;
+      label.textContent = uploadItemLabel(item);
       row.append(label);
       if (saved) {
         const preview = button("预览", "button button-small button-secondary");
-        preview.addEventListener("click", () => void previewDocument(item.document));
+        preview.addEventListener("click", () => {
+          const reviewed = state.documents.find(doc => doc.id === item.document.id
+            && doc.review_revision > item.document.review_revision);
+          void previewDocument(reviewed || item.document, false, reviewed ? null : item.processing_status);
+        });
         row.append(preview);
       }
       box.append(row);
@@ -2139,7 +2242,7 @@
     return response.blob();
   }
 
-  async function previewDocument(doc, justUploaded = false) {
+  async function previewDocument(doc, justUploaded = false, processingStatus = null) {
     const dialog = $("#documentPreviewDialog");
     clearDocumentPreview();
     const version = documentPreviewVersion;
@@ -2148,7 +2251,8 @@
     const extension = doc.original_name.split(".").pop().toLowerCase();
     $("#documentPreviewTitle").textContent = doc.original_name;
     const failed = doc.extraction_status === "error";
-    status.textContent = failed
+    status.textContent = processingStatus === "unknown" || doc.extraction_status === "pending" ? "已保存，识别进度待确认。"
+      : failed
       ? `原文件已保存，但文字识别失败：${doc.extraction_warning || "请重新上传可复制文字的版本，或手动补充文字。"}`
       : `${justUploaded ? "上传成功 · " : ""}${doc.kind === "template" ? "学校模板" : doc.confirmed ? "材料已入库并建立检索" : "材料已保存，识别文字待核对"}。`;
     $("#reviewDocumentBtn").onclick = () => {
@@ -2231,7 +2335,9 @@
       delete correction.submitted;
       persistDocumentCorrection(key, correction);
     }
-    if (doc.confirmed && latest === correction.text && !documentReviews.has(key)) {
+    const pending = documentReviews.get(key);
+    if (doc.confirmed && latest === correction.text && correction.submitted === undefined
+        && (!pending || doc.review_revision > pending.revision)) {
       persistDocumentCorrection(key, null);
       return null;
     }
@@ -2242,6 +2348,9 @@
   function renderDocuments() {
     const view = currentProjectView();
     const list = $("#documentsList");
+    const focused = document.activeElement?.closest("#documentsList textarea.doc-text");
+    const editingId = focused?.closest(".document-card")?.dataset.documentId;
+    const selection = focused && [focused.selectionStart, focused.selectionEnd, focused.selectionDirection];
     list.replaceChildren();
     if (!state.documents.length) return;
     for (const doc of state.documents) {
@@ -2261,6 +2370,7 @@
       const badge = document.createElement("span");
       badge.className = `doc-state ${doc.confirmed ? "confirmed" : ""}`;
       badge.textContent = doc.extraction_status === "error" ? "已保存 · 识别失败"
+        : doc.extraction_status === "pending" ? "已保存，识别进度待确认"
         : doc.kind === "template" ? "已上传 · 模板" : doc.confirmed ? "已上传 · 已入库" : "已上传 · 待核对";
       top.append(type, name, badge);
       card.append(top);
@@ -2307,8 +2417,7 @@
           if (!view.active()) return;
           correction = null;
           persistDocumentCorrection(correctionKey, null);
-          text.value = doc.extracted_text || "";
-          syncConflict();
+          renderDocuments();
         });
         conflict.append(label, latest, keep, use);
       };
@@ -2342,8 +2451,12 @@
         actions.append(retry);
       }
       if (doc.kind !== "template") {
-        const confirmText = async event => {
-          if (!view.active() || documentReviews.has(correctionKey)) return;
+        const reviewButtons = [];
+        const setBusy = busy => {
+          for (const control of reviewButtons) control.disabled = busy;
+        };
+        const confirmText = async () => {
+          if (!view.active() || !state.documents.includes(doc) || documentReviews.has(correctionKey)) return;
           if (hasConflict()) {
             toast("请先选择要保留的文字。", true);
             return;
@@ -2354,10 +2467,13 @@
           }
           const submitted = text.value;
           const revision = correction?.revision ?? doc.review_revision;
-          const request = {};
+          if (!Number.isSafeInteger(revision)) {
+            toast("尚未取得材料版本，请重新打开项目后确认。", true);
+            return;
+          }
+          const request = { revision, setBusy };
           documentReviews.set(correctionKey, request);
-          const control = event?.currentTarget;
-          if (control) control.disabled = true;
+          setBusy(true);
           const previousSubmission = correction?.submitted;
           correction = { text: submitted, revision, submitted };
           persistDocumentCorrection(correctionKey, correction);
@@ -2368,14 +2484,27 @@
               body: JSON.stringify({ confirmed: true, corrected_text: submitted, expected_revision: revision }),
             }, 90000, "材料确认结果待核对，已保留本页文字。");
             if (documentReviews.get(correctionKey) !== request) return;
+            const saved = result?.document;
+            if (saved?.id !== doc.id || !saved.confirmed || saved.extracted_text !== submitted
+                || !Number.isSafeInteger(saved.review_revision) || saved.review_revision <= revision) {
+              throw new Error("材料确认回执与本次提交不符。");
+            }
+            if (!chatProjectIsActive(view.id)) return;
+            const current = state.documents.find(item => item.id === doc.id);
+            // A reopened card may already show this write or a later review from another window.
+            if (!current || current.review_revision >= saved.review_revision) return;
             const latest = documentCorrections.get(correctionKey);
-            if (latest?.text === submitted) persistDocumentCorrection(correctionKey, null);
-            else if (latest && Number.isSafeInteger(result.document?.review_revision))
-              persistDocumentCorrection(correctionKey, { text: latest.text, revision: result.document.review_revision });
-            if (!view.active() && !chatProjectIsActive(view.id)) return;
+            if (latest?.revision === revision && latest.submitted === submitted) {
+              persistDocumentCorrection(correctionKey, latest.text === submitted ? null
+                : { text: latest.text, revision: saved.review_revision });
+            }
             clearExportArtifacts();
             window.MaterialPilot?.invalidateArtifacts?.();
-            await loadProject(view.id, { refreshList: false });
+            const refreshed = await loadProject(view.id, { refreshList: false });
+            if (refreshed === false && chatProjectIsActive(view.id) && state.documents.includes(current)) {
+              Object.assign(current, saved);
+              renderDocuments();
+            }
             if (!view.active()) return;
             toast(result.index_mode === "keyword_fallback" && privateRagConsented()
               ? "材料已确认，可用关键词检索；向量索引暂未建立。"
@@ -2383,37 +2512,42 @@
           } catch (error) {
             if (documentReviews.get(correctionKey) !== request) return;
             const latest = documentCorrections.get(correctionKey);
-            if (latest && error.status >= 400 && error.status < 500) {
+            if (latest?.revision === revision && latest.submitted === submitted && error.status >= 400 && error.status < 500) {
               latest.submitted = previousSubmission;
               persistDocumentCorrection(correctionKey, latest);
             }
-            if (!view.active()) return;
-            if (error.status === 409 || error.status >= 500) await loadProject(view.id, { refreshList: false });
-            if (view.active()) toast(error.message, true);
+            if (!chatProjectIsActive(view.id)) return;
+            if (!error.status || error.status === 409 || error.status >= 500) await loadProject(view.id, { refreshList: false });
+            if (view.active()) toast(error.status ? error.message : "未取得完整的确认回执，请核对卡片上的入库状态和文字。", true);
           } finally {
-            if (documentReviews.get(correctionKey) === request) documentReviews.delete(correctionKey);
-            if (control) control.disabled = false;
+            if (documentReviews.get(correctionKey) === request) {
+              documentReviews.delete(correctionKey);
+              request.setBusy(false);
+            }
           }
         };
         if (!doc.confirmed) {
           const confirmBtn = button("核对并确认入库", "button button-small button-primary");
           confirmBtn.addEventListener("click", confirmText);
+          reviewButtons.push(confirmBtn);
           actions.append(confirmBtn);
         } else {
           if (state.authConfig?.private_embedding_configured) {
             const reindex = button("重新建立向量索引", "button button-small button-secondary");
-            reindex.addEventListener("click", event => {
+            reindex.addEventListener("click", () => {
               if (!privateRagConsented()) {
                 toast("请先阅读并勾选本项目的 Cloudflare 私有检索授权。", true);
                 return;
               }
-              void confirmText(event);
+              void confirmText();
             });
             actions.append(reindex);
+            reviewButtons.push(reindex);
           }
           const save = button("确认修改并重新索引", "button button-small button-primary");
           save.hidden = !correction;
           save.addEventListener("click", confirmText);
+          reviewButtons.push(save);
           const edit = button("修改识别文字", "button button-small button-secondary");
           edit.hidden = Boolean(correction);
           edit.addEventListener("click", () => {
@@ -2424,26 +2558,60 @@
           });
           actions.append(edit, save);
         }
+        const pending = documentReviews.get(correctionKey);
+        if (pending) {
+          pending.setBusy = setBusy;
+          setBusy(true);
+        }
       }
       const remove = button("移除", "button button-small button-quiet");
       remove.addEventListener("click", async () => {
-        if (!view.active() || !confirm(`确定从本项目移除“${doc.original_name}”吗？${state.cloudMode ? "历史加密备份可能长期保留已删除的材料。" : ""}`)) return;
+        if (remove.disabled || !view.active() || !confirm(`确定从本项目移除“${doc.original_name}”吗？${state.cloudMode ? "历史加密备份可能长期保留已删除的材料。" : ""}`)) return;
         const epoch = chatRecoveryEpoch;
+        remove.disabled = true;
         try {
-          await api(`/api/documents/${doc.id}`, { method: "DELETE" });
+          let reconciled = false;
+          try {
+            const receipt = await api(`/api/documents/${doc.id}`, { method: "DELETE" });
+            if (receipt?.deleted !== true) throw new Error("删除结果待核对，请刷新材料列表。");
+          } catch (error) {
+            if (epoch !== chatRecoveryEpoch || !chatProjectIsActive(view.id)) return;
+            if (error.status >= 400 && error.status < 500 && ![404, 408].includes(error.status)) throw error;
+            const refreshed = await loadProject(view.id);
+            if (epoch !== chatRecoveryEpoch || !chatProjectIsActive(view.id)) return;
+            if (refreshed === false || state.documents.some(item => item.id === doc.id)) throw error;
+            reconciled = true;
+          }
           if (epoch !== chatRecoveryEpoch) return;
+          removeUploadReceipt(view.id, doc.id);
           documentReviews.delete(correctionKey);
           persistDocumentCorrection(correctionKey, null);
-          if (!view.active()) return;
-          await loadProject(view.id);
-          if (view.active()) toast("材料和对应索引已删除。");
+          if (!chatProjectIsActive(view.id)) return;
+          state.documents = state.documents.filter(item => item.id !== doc.id);
+          state.project.documents = state.documents;
+          if (state.project.state?.leader_photo === doc.id) {
+            delete state.project.state.leader_photo;
+            void renderLeaderPhoto();
+          }
+          renderDocuments();
+          clearExportArtifacts();
+          window.MaterialPilot?.invalidateArtifacts?.();
+          const refreshed = reconciled || await loadProject(view.id);
+          if (view.active()) toast(refreshed === false ? "材料已删除，项目刷新失败。"
+            : "材料和对应索引已删除。", refreshed === false);
         } catch (error) {
           if (view.active()) toast(error.message, true);
+        } finally {
+          remove.disabled = false;
         }
       });
       actions.append(remove);
       card.append(actions);
       list.append(card);
+      if (selection && doc.id === editingId && !text.readOnly) {
+        text.focus({ preventScroll: true });
+        text.setSelectionRange(...selection);
+      }
     }
   }
 
@@ -2512,7 +2680,7 @@
       });
       summary.append(box);
     }
-    const photoId = state.project?.state?.leader_photo || facts.leader_photo;
+    const photoId = project.state?.leader_photo;
     const photoBox = document.createElement("div");
     photoBox.className = `fact-chip ${photoId ? "" : "missing"} clickable`;
     photoBox.title = photoId ? "负责人照片已上传，点击展开编辑" : "点击上传负责人照片";
@@ -2614,6 +2782,21 @@
   let leaderPhotoBlobUrl = "";
   let leaderPhotoId = null;
   let leaderPhotoRequest = 0;
+  const leaderPhotoWrites = new Map();
+
+  function syncLeaderPhotoControls() {
+    const action = leaderPhotoWrites.get(JSON.stringify([chatRecoveryOwner(), state.project?.id]));
+    const choose = $("#chooseLeaderPhotoBtn");
+    const remove = $("#removeLeaderPhotoBtn");
+    if (choose) {
+      choose.disabled = Boolean(action);
+      choose.textContent = action === "上传" ? "正在上传…" : state.project?.state?.leader_photo ? "更换照片" : "上传照片";
+    }
+    if (remove) {
+      remove.disabled = Boolean(action);
+      remove.textContent = action === "删除" ? "正在删除…" : "删除照片";
+    }
+  }
 
   function clearLeaderPhoto() {
     leaderPhotoRequest++;
@@ -2627,25 +2810,23 @@
   async function renderLeaderPhoto() {
     const preview = $("#leaderPhotoPreview");
     if (!preview) return;
-    const view = currentProjectView();
     const photoId = state.project?.state?.leader_photo;
-    if (photoId && photoId === leaderPhotoId && leaderPhotoBlobUrl) return;
+    syncLeaderPhotoControls();
+    if (photoId && photoId === leaderPhotoId) return;
     clearLeaderPhoto();
     const request = leaderPhotoRequest;
-    const choose = $("#chooseLeaderPhotoBtn");
-    if (choose) choose.textContent = photoId ? "更换照片" : "上传照片";
     const placeholder = document.createElement("span");
     placeholder.className = "photo-placeholder-text";
     placeholder.textContent = photoId ? "正在加载照片…" : "暂无照片";
     preview.append(placeholder);
     if (!photoId) return;
     $("#removeLeaderPhotoBtn")?.classList.remove("hidden");
-    const current = () => request === leaderPhotoRequest && view.active() && state.project?.state?.leader_photo === photoId;
+    leaderPhotoId = photoId;
+    const current = () => request === leaderPhotoRequest && state.project?.state?.leader_photo === photoId;
     const doc = (state.documents || []).find(d => d.id === photoId) || { id: photoId };
     try {
       const blob = await fetchDocumentBlob(doc);
       if (!current()) return;
-      leaderPhotoId = photoId;
       leaderPhotoBlobUrl = URL.createObjectURL(blob);
       const img = document.createElement("img");
       img.src = leaderPhotoBlobUrl;
@@ -2659,62 +2840,91 @@
       };
       preview.replaceChildren(img);
     } catch {
-      if (current()) placeholder.textContent = "照片已登记，预览读取失败";
-    }
-  }
-
-  async function handleLeaderPhotoUpload(file) {
-    const view = currentProjectView();
-    if (!file || !view.active()) return;
-    const sizeError = oversizedUploadError([file]);
-    if (sizeError) return toast(sizeError, true);
-    const ext = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
-    if (![".png", ".jpg", ".jpeg", ".webp"].includes(ext)) {
-      return toast("照片只支持 PNG、JPG 或 WebP 格式。", true);
-    }
-    const btn = $("#chooseLeaderPhotoBtn");
-    if (btn) btn.disabled = true;
-    try {
-      toast("正在上传负责人照片…");
-      if (state.cloudMode) {
-        const result = await uploadFilesToCloud([file], "photo", view.id, true);
-        const failed = result.documents.find(item => item.error);
-        if (failed) throw new Error(failed.error);
-      } else {
-        const form = new FormData();
-        form.append("file", file);
-        await api(`/api/projects/${view.id}/leader-photo`, {
-          method: "POST",
-          body: form,
-        });
+      if (current()) {
+        leaderPhotoId = null; // Allow the next project refresh to retry.
+        placeholder.textContent = "照片已登记，预览读取失败";
       }
-      if (!view.active()) return;
-      await loadProject(view.id);
-      if (view.active()) toast("负责人照片上传成功！");
-    } catch (err) {
-      if (view.active()) toast(`上传失败：${err.message}`, true);
-    } finally {
-      if (btn) btn.disabled = false;
-      const input = $("#leaderPhotoInput");
-      if (input) input.value = "";
     }
   }
 
-  async function handleLeaderPhotoDelete() {
+  async function writeLeaderPhoto(projectId, file, expectedId) {
+    const url = `/api/projects/${projectId}/leader-photo`;
+    const expected = expectedId || "none";
+    const headers = { "X-Expected-Leader-Photo": expected };
+    if (!file) {
+      const receipt = await api(url, { method: "DELETE", headers });
+      if (receipt?.success !== true) throw new Error("未收到删除回执。");
+    } else if (state.cloudMode) {
+      const result = await uploadFilesToCloud([file], "photo", projectId, true, undefined, expected);
+      const item = result.documents?.[0];
+      if (item?.document?.id) return item.error ? `负责人照片已保存。${item.error}` : "";
+      if (item?.error && item.save_status !== "unknown") return `上传失败：${item.error}`;
+      throw new Error(item?.error || "未收到照片登记回执。");
+    } else {
+      const form = new FormData();
+      form.append("file", file);
+      const receipt = await api(url, { method: "POST", headers, body: form });
+      if (receipt?.success !== true || !receipt.document_id) throw new Error("未收到照片登记回执。");
+    }
+    return "";
+  }
+
+  async function changeLeaderPhoto(file = null, expectedId = state.project?.state?.leader_photo || "") {
     const view = currentProjectView();
-    if (!view.active()) return;
-    if (typeof confirm === "function" && !confirm("确定删除已上传的负责人照片吗？")) return;
-    const btn = $("#removeLeaderPhotoBtn");
-    if (btn) btn.disabled = true;
-    try {
-      await api(`/api/projects/${view.id}/leader-photo`, { method: "DELETE" });
+    const owner = chatRecoveryOwner();
+    const key = JSON.stringify([owner, view.id]);
+    if (!owner || !view.active() || leaderPhotoWrites.has(key)) return;
+    if (file) {
+      const sizeError = oversizedUploadError([file]);
+      if (sizeError) return toast(sizeError, true);
+      if (!/\.(png|jpe?g|webp)$/i.test(file.name)) return toast("照片只支持 PNG、JPG 或 WebP 格式。", true);
+      if (!file.size) return toast("照片文件为空，请重新选择。", true);
+    } else if (!expectedId || !confirm("确定删除已上传的负责人照片吗？")) return;
+
+    const action = file ? "上传" : "删除";
+    leaderPhotoWrites.set(key, action);
+    syncLeaderPhotoControls();
+
+    async function update() {
       if (!view.active()) return;
-      await loadProject(view.id);
-      if (view.active()) toast("已删除负责人照片。");
+      const latest = await api(`/api/projects/${view.id}`);
+      if (!view.active()) return;
+      if ((latest.state?.leader_photo || "") !== expectedId) {
+        await loadProject(view.id, { snapshot: latest, refreshList: false });
+        if (view.active()) toast("负责人照片已变更，请核对最新照片后再操作。", true);
+        return;
+      }
+      let warning;
+      try {
+        warning = await writeLeaderPhoto(view.id, file, expectedId);
+      } catch (err) {
+        const rejected = err.status >= 400 && err.status < 500 && err.status !== 408;
+        warning = rejected ? `${action}失败：${err.message}` : `${action}结果待核对：${err.message}`;
+      }
+
+      // Reconcile a reopened project, including a read started before this write finished.
+      if (chatRecoveryOwner() !== owner || (loadingProjectId || state.project?.id) !== view.id) return;
+      const refreshed = await loadProject(view.id);
+      if (!view.active()) return;
+      const notice = warning || (file ? "负责人照片上传成功！" : "已删除负责人照片。");
+      if (refreshed === false) toast(notice + " 项目刷新失败，请重新打开项目核对照片。", true);
+      else toast(notice, Boolean(warning));
+    }
+
+    try {
+      if (navigator.locks) {
+        await navigator.locks.request(`stardust-leader-photo:${key}`, { ifAvailable: true }, lock => {
+          if (lock) return update();
+          if (view.active()) toast("另一窗口正在更新此项目的负责人照片，请稍后再试。", true);
+        });
+      } else {
+        await update();
+      }
     } catch (err) {
-      if (view.active()) toast(`删除失败：${err.message}`, true);
+      if (view.active()) toast(`无法核对项目照片：${err.message}`, true);
     } finally {
-      if (btn) btn.disabled = false;
+      leaderPhotoWrites.delete(key);
+      if (chatRecoveryOwner() === owner && state.project?.id === view.id) syncLeaderPhotoControls();
     }
   }
 
@@ -2741,9 +2951,77 @@
     $("#dynamicFactsGrid").lastElementChild?.querySelector("textarea")?.focus();
   }
 
+  // Paper search, notice search and URL preview share one result list.
+  // Only its latest request owns the list and its loading control.
+  const sourceLookups = new Map();
+  const referenceWrites = new Map();
+
+  function beginSourceLookup(view, target, btn, busyLabel) {
+    sourceLookups.get(target)?.finish();
+    const label = btn.textContent;
+    const lookup = {
+      // The displayed project still owns its results if navigation fails.
+      current: () => sourceLookups.get(target) === lookup && state.project?.id === view.id,
+      finish() {
+        if (sourceLookups.get(target) !== lookup) return;
+        sourceLookups.delete(target);
+        btn.disabled = false;
+        btn.textContent = label;
+      },
+    };
+    sourceLookups.set(target, lookup);
+    btn.disabled = true;
+    btn.textContent = busyLabel;
+    return lookup;
+  }
+
+  function clearSourcePanel() {
+    for (const lookup of sourceLookups.values()) lookup.finish();
+    for (const id of ["paperQuery", "officialQuery", "knowledgeQuery", "officialUrl"]) {
+      const input = $("#" + id);
+      if (input) input.value = "";
+    }
+    for (const id of ["sourceResults", "knowledgeResults", "confirmedSources"]) {
+      $("#" + id)?.replaceChildren();
+    }
+  }
+
+  function referenceKey(source, kind) {
+    const doi = String(source.doi || "").trim().replace(/^https?:\/\/doi\.org\//i, "").toLowerCase();
+    if (kind === "paper" && doi) return "doi:" + doi;
+    if (source.url) return kind === "paper" ? JSON.stringify([source.url.trim(), (source.title || "").trim()])
+      : "url:" + source.url.trim();
+    return JSON.stringify([source.title || "未命名来源", String(source.year || ""), source.authors || [], source.venue || ""]);
+  }
+
+  function savedExternalReference(refs, kind, key) {
+    return refs?.find(item => {
+      if (!item || referenceKey(item, kind) !== key) return false;
+      // A reviewed document can supply a notice link. The student can still
+      // explicitly save that URL as an independent external reference.
+      if (kind !== "official" || ["policy", "school_notice"].includes(item.source_type)) return true;
+      return !item.document_id && Object.keys(item).some(field => !["title", "url", "source_type"].includes(field));
+    });
+  }
+
+  function syncReferenceButtons() {
+    const pending = referenceWrites.get(state.project?.id);
+    const busy = pending?.epoch === chatRecoveryEpoch;
+    for (const btn of $$("#sourceResults button[data-reference-kind]")) {
+      const { referenceKind: kind, referenceKey: key } = btn.dataset;
+      const field = kind === "paper" ? "references" : "official_sources";
+      const saved = savedExternalReference(state.project?.state?.[field], kind, key);
+      btn.disabled = Boolean(saved || busy);
+      if (saved) btn.textContent = "已加入来源";
+      else if (busy && pending.key === key && pending.kind === kind) btn.textContent = "正在确认…";
+      else btn.textContent = "我已核对，加入来源";
+    }
+  }
+
   function renderConfirmedSources() {
     const target = $("#confirmedSources");
     target.replaceChildren();
+    syncReferenceButtons();
     const stateData = state.project?.state || {};
     const all = [
       ...(stateData.references || []).map((item) => ({ ...item, _kind: "paper" })),
@@ -2761,12 +3039,17 @@
       line.className = "source-card";
       const title = document.createElement("h3");
       title.textContent = `${source._kind === "paper" ? "学术文献" : "官方立项通知"}：${source.title || "未命名来源"}`;
-      const link = document.createElement("a");
-      link.href = source.url || (source.doi ? `https://doi.org/${source.doi}` : "#");
-      link.textContent = link.href === "#" ? "缺少链接" : source.url || `DOI: ${source.doi}`;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      line.append(title, link);
+      line.append(title);
+      if (source.url || source.doi) {
+        const link = document.createElement("a");
+        link.href = source.url || `https://doi.org/${source.doi}`;
+        link.textContent = source.url || `DOI: ${source.doi}`;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        line.append(link);
+      } else {
+        line.append("缺少链接");
+      }
       target.append(line);
     }
   }
@@ -2808,10 +3091,13 @@
         : "搜索摘要不是通知全文；请打开原始页面核对年份和适用对象。";
       card.append(warning);
       const add = button("我已核对，加入来源", "button button-small button-primary");
-      add.addEventListener("click", () => confirmSource(source, kind, add, view));
+      add.dataset.referenceKind = kind;
+      add.dataset.referenceKey = referenceKey(source, kind);
+      add.addEventListener("click", () => confirmSource(source, kind, view));
       card.append(add);
       target.append(card);
     }
+    syncReferenceButtons();
   }
 
   async function searchPublicKnowledge() {
@@ -2827,7 +3113,7 @@
     }
     const btn = $("#knowledgeSearchBtn");
     const target = $("#knowledgeResults");
-    btn.disabled = true;
+    const lookup = beginSourceLookup(view, target, btn, "检索中…");
     try {
       const result = await api(`/api/projects/${view.id}/search/knowledge`, {
         method: "POST",
@@ -2838,7 +3124,7 @@
           include_examples: $("#knowledgeIncludeExamples").checked === true,
         }),
       });
-      if (!view.active()) return;
+      if (!lookup.current()) return;
       target.replaceChildren();
       const notice = document.createElement("p");
       notice.className = "source-warning";
@@ -2886,45 +3172,93 @@
         target.append(card);
       }
     } catch (error) {
-      if (view.active()) toast(error.message || "赛道知识检索失败。", true);
+      if (view.active() && lookup.current()) toast(error.message || "赛道知识检索失败。", true);
     } finally {
-      if (view.active()) {
+      if (lookup.current()) {
         $("#knowledgeExternalConsent").checked = false;
         $("#knowledgeIncludeExamples").checked = false;
       }
-      btn.disabled = false;
+      lookup.finish();
     }
   }
 
-  async function confirmSource(source, kind, btn, view) {
-    if (!view.active()) return;
-    btn.disabled = true;
+  async function saveExternalReference(projectUrl, source, kind, key) {
+    const yearValue = typeof source.year === "number"
+      ? source.year
+      : (/^\d{4}$/.test(String(source.year || "")) ? Number(source.year) : null);
+    const receipt = await api(`${projectUrl}/references/confirm`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: source.title || "未命名来源",
+        authors: source.authors || [],
+        year: yearValue,
+        venue: source.venue || "",
+        doi: source.doi || "",
+        url: source.url || "",
+        abstract: source.abstract || source.snippet || "",
+        source_type: kind,
+        published_at: source.published_at || "",
+      }),
+    });
+    const saved = receipt?.confirmed === true && receipt.source_type === kind && Array.isArray(receipt.references)
+      && savedExternalReference(receipt.references, kind, key);
+    if (!saved) throw new Error(receipt?.error || "未收到匹配的来源确认回执。");
+    return saved;
+  }
+
+  async function confirmSource(source, kind, view) {
+    const key = referenceKey(source, kind);
+    const field = kind === "paper" ? "references" : "official_sources";
+    const findSaved = refs => savedExternalReference(refs, kind, key);
+    if (!view.active() || referenceWrites.get(view.id)?.epoch === chatRecoveryEpoch
+        || findSaved(state.project.state?.[field])) return;
+    const write = { epoch: chatRecoveryEpoch, kind, key };
+    referenceWrites.set(view.id, write);
+    syncReferenceButtons();
+    const projectUrl = `/api/projects/${view.id}`;
     try {
-      const yearValue = typeof source.year === "number"
-        ? source.year
-        : (/^\d{4}$/.test(String(source.year || "")) ? Number(source.year) : null);
-      await api(`/api/projects/${view.id}/references/confirm`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: source.title || "未命名来源",
-          authors: source.authors || [],
-          year: yearValue,
-          venue: source.venue || "",
-          doi: source.doi || "",
-          url: source.url || "",
-          abstract: source.abstract || source.snippet || "",
-          source_type: kind === "paper" ? "paper" : "official",
-          published_at: source.published_at || "",
-        }),
-      });
+      // Older servers append papers without a DOI on every POST. Read back
+      // first in case an earlier confirmation committed but its receipt was lost.
+      if (kind === "paper" && !source.doi) {
+        const latest = await api(projectUrl, { cache: "no-store" });
+        if (!view.active()) return;
+        if (latest?.id !== view.id || !latest.state) throw new Error("无法核对项目的已保存来源。");
+        if (findSaved(latest.state.references)) {
+          await loadProject(view.id, { snapshot: latest, refreshList: false });
+          return;
+        }
+      }
+      let confirmed;
+      let failure;
+      try {
+        confirmed = await saveExternalReference(projectUrl, source, kind, key);
+      } catch (error) {
+        if (error.status >= 400 && error.status < 500 && error.status !== 408) throw error;
+        failure = error;
+      }
+      if (write.epoch !== chatRecoveryEpoch || (loadingProjectId || state.project?.id) !== view.id) return;
+      if (confirmed && view.active() && !findSaved(state.project.state[field])) {
+        const rows = state.project.state[field] ||= [];
+        const index = rows.findIndex(item => item && referenceKey(item, kind) === key);
+        if (index === -1) rows.push(confirmed);
+        else rows[index] = confirmed;
+        renderConfirmedSources();
+      }
+      const refreshed = await loadProject(view.id);
       if (!view.active()) return;
-      await loadProject(view.id);
-      if (view.active()) toast("来源已加入项目；仍请核对其是否支持正文中的具体论断。");
+      if (refreshed === false) {
+        toast(confirmed ? "来源已保存，项目刷新失败。" : "保存结果待核对，请重新打开项目查看已保存来源。", true);
+      } else if (findSaved(state.project.state[field])) {
+        toast("来源已加入项目，请核对其是否支持正文中的具体论断。");
+      } else {
+        toast(failure?.message || "项目中尚未读到该来源，请核对后重试。", true);
+      }
     } catch (error) {
-      if (!view.active()) return;
-      toast(error.message, true);
-      btn.disabled = false;
+      if (view.active()) toast(error.message, true);
+    } finally {
+      if (referenceWrites.get(view.id) === write) referenceWrites.delete(view.id);
+      if (state.project?.id === view.id) syncReferenceButtons();
     }
   }
 
@@ -2935,13 +3269,13 @@
     const query = input.value.trim();
     if (query.length < 2) return toast("请输入至少两个字的关键词。", true);
     const btn = kind === "paper" ? $("#paperSearchBtn") : $("#officialSearchBtn");
-    btn.disabled = true;
-    btn.textContent = "搜索中…";
-    $("#sourceResults").replaceChildren();
+    const target = $("#sourceResults");
+    const lookup = beginSourceLookup(view, target, btn, "搜索中…");
+    target.replaceChildren();
     const loading = document.createElement("div");
     loading.className = "source-loading";
     loading.textContent = kind === "paper" ? "正在查 Crossref 论文元数据…" : "正在检索官方域名…";
-    $("#sourceResults").append(loading);
+    target.append(loading);
     try {
       const endpoint = kind === "paper" ? "papers" : "official";
       const result = await api(`/api/projects/${view.id}/search/${endpoint}`, {
@@ -2949,16 +3283,16 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ query }),
       });
-      if (!view.active()) return;
+      if (!lookup.current()) return;
+      if (result?.error || !Array.isArray(result?.results)) throw new Error(result?.error || "未收到检索结果。");
       renderSourceCards(result.results, kind, view);
-      if (result.error) toast(result.error, true);
     } catch (error) {
+      if (!lookup.current()) return;
+      target.textContent = error.message;
       if (!view.active()) return;
       toast(error.message, true);
-      $("#sourceResults").replaceChildren();
     } finally {
-      btn.disabled = false;
-      btn.textContent = kind === "paper" ? "检索学术论文" : "查官方指南";
+      lookup.finish();
     }
   }
 
@@ -2968,16 +3302,16 @@
     const url = $("#officialUrl").value.trim();
     if (!url) return toast("请先粘贴学校或政府官网的 HTTPS 通知链接。", true);
     const btn = $("#officialUrlBtn");
-    btn.disabled = true;
-    btn.textContent = "读取中…";
+    const target = $("#sourceResults");
+    const lookup = beginSourceLookup(view, target, btn, "读取中…");
+    target.textContent = "正在读取官方通知…";
     try {
       const result = await api(`/api/projects/${view.id}/official/preview`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url }),
       });
-      if (!view.active()) return;
-      const target = $("#sourceResults");
+      if (!lookup.current()) return;
       target.replaceChildren();
       const card = document.createElement("div");
       card.className = "source-card";
@@ -3019,14 +3353,15 @@
       card.append(title, link, date, excerpt, warning, add);
       target.append(card);
     } catch (error) {
+      if (!lookup.current()) return;
+      target.textContent = error.message;
       if (!view.active()) return;
       toast(error.message, true);
       if ((error.message || "").includes("积分不足") || (error.message || "").includes("402")) {
         openRechargeDialog();
       }
     } finally {
-      btn.disabled = false;
-      btn.textContent = "直接抓取原文";
+      lookup.finish();
     }
   }
 
@@ -3510,6 +3845,27 @@
   const generateOutline = () => suggestOutline(true);
   const recommendOutline = () => suggestOutline(false);
 
+  function archivedDraftPreview(view, title, content) {
+    const preview = document.createElement("details");
+    preview.className = "section-versions";
+    const summary = document.createElement("summary");
+    summary.textContent = `查看「${title}」的本页未保存稿`;
+    const text = document.createElement("pre");
+    text.textContent = content;
+    const copy = button("复制本页手稿", "button button-small button-quiet");
+    copy.addEventListener("click", async () => {
+      if (!view.active() || !copy.isConnected) return;
+      try {
+        await navigator.clipboard.writeText(content);
+        if (view.active()) toast("已复制本页手稿。");
+      } catch {
+        if (view.active()) toast("复制失败，请选中手稿文字后手动复制。", true);
+      }
+    });
+    preview.append(summary, text, copy);
+    return preview;
+  }
+
   function renderOutline() {
     syncOutlineGenerateLabel();
     const list = $("#outlineList");
@@ -3618,21 +3974,25 @@
       list.append(comparison);
     }
     const inEditor = new Set(state.outline.map(row => row.id));
-    const archived = (state.project?.state?._archived_outline || []).filter(row => !inEditor.has(row.id));
+    const archived = state.project?.state?._archived_outline || [];
     if (archived.length) {
       const history = document.createElement("details");
       const label = document.createElement("summary");
       label.textContent = "已移出的章节";
       history.append(label);
       for (const row of archived) {
-        const restore = button(`恢复「${row.title}」`, "button button-small button-secondary");
-        restore.disabled = full;
-        restore.addEventListener("click", () => {
-          if (!restore.disabled && view.active()) change([...state.outline, { ...row }]);
-        });
-        history.append(restore);
+        if (!inEditor.has(row.id)) {
+          const restore = button(`恢复「${row.title}」`, "button button-small button-secondary");
+          restore.disabled = full;
+          restore.addEventListener("click", () => {
+            if (!restore.disabled && view.active()) change([...state.outline, { ...row }]);
+          });
+          history.append(restore);
+        }
+        const content = sectionEdits.archivedLocalDraft(state.project, row.id);
+        if (content !== null) history.append(archivedDraftPreview(view, row.title, content));
       }
-      list.append(history);
+      if (history.children.length > 1) list.append(history);
     }
     $("#outlineActions").classList.remove("hidden");
     $("#saveOutlineBtn").disabled = !state.outline.length || Boolean(conflict || draft?.saving);
@@ -3692,6 +4052,7 @@
       if (result.archived_outline) state.project.state._archived_outline = result.archived_outline;
       if (result.material_revision !== undefined) state.project.material_revision = result.material_revision;
       restoreOutlineEditor(state.project);
+      if (usesJavaChapters()) void discoverActiveChapters();
       renderSections();
       if (window.MaterialPilot?.active()) void window.MaterialPilot.refresh().catch(() => {});
       toast(draft.rows === rows ? "目录已确认。现在可以逐章生成或编辑。" : "已保存提交时的目录，本页还有新修改待保存。");
@@ -3751,6 +4112,322 @@
     }
   }
 
+  function usesJavaChapters() {
+    return state.javaChapters && state.project && (state.project.state?.skill_id ?? "innovation-research") === "innovation-research";
+  }
+
+  let chapterQuotaRequest = 0;
+  async function refreshChapterQuota() {
+    const request = ++chapterQuotaRequest;
+    const badge = $("#javaChapterQuota");
+    const active = usesJavaChapters();
+    badge?.classList.toggle("hidden", !active);
+    if (!active || !badge) return;
+    try {
+      const { limit, held, spent } = await api("/api/innovation/quota");
+      if (request !== chapterQuotaRequest) return;
+      badge.textContent = `本地生成剩余 ${Math.max(0, limit - held - spent)} 次 · 预留 ${held} 次`;
+    } catch {
+      if (request === chapterQuotaRequest) badge.textContent = "本地生成额度暂不可用";
+    }
+  }
+
+  const chapterRecovery = window.DraftRecovery.create("stardust-chapter:", chatRecoveryOwner);
+  const chapterAttempts = new Map();
+  const chapterControls = new Map();
+
+  function pendingChapter(chapter) {
+    return chapterAttempts.get(chapter) || chapterRecovery.read(chapter);
+  }
+
+  function chapterPath(projectId, sectionId) {
+    return `/api/projects/${projectId}/sections/${sectionId}`;
+  }
+
+  function pendingJavaChapter(projectId, sectionId) {
+    return state.javaChapters && chapterTask(chapterPath(projectId, sectionId));
+  }
+
+  function archivedChapterSections() {
+    if (!usesJavaChapters()) return [];
+    const active = new Set(state.project.outline.map(section => section.id));
+    return (state.project.state?._archived_outline || []).filter(section => !active.has(section.id));
+  }
+
+  function hasPendingSection(projectId, sectionId) {
+    return pendingJavaChapter(projectId, sectionId) || hasPendingMaterialJob(projectId, "section", sectionId);
+  }
+
+  let chapterDiscovery = null;
+  function chapterDiscoveryLabel() {
+    if (!usesJavaChapters()) return "";
+    if (chapterDiscovery?.project !== state.project) return "查询已有章节任务";
+    if (chapterDiscovery.status === "loading") return "正在查询已有章节任务…";
+    return chapterDiscovery.status === "failed" ? "重试查询已有章节任务" : "";
+  }
+
+  function syncChapterDiscoveryControls() {
+    for (const sync of chapterControls.values()) sync();
+    syncBatchGenerateLabel();
+  }
+
+  function archivedJobsForView() {
+    if (chapterDiscovery && chapterDiscovery.project === state.project && chapterDiscovery.outline === state.project.outline)
+      return chapterDiscovery.archivedJobs;
+    return null;
+  }
+
+  function chapterTask(chapter) {
+    const archived = archivedJobsForView();
+    return archived?.has(chapter) ? archived.get(chapter) : pendingChapter(chapter);
+  }
+
+  function discoverActiveChapters(refresh = false) {
+    const project = state.project;
+    if (!usesJavaChapters() || !chatProjectIsActive(project.id)) return Promise.resolve(null);
+    const outline = project.outline;
+    const previous = archivedJobsForView();
+    if (previous && !refresh && chapterDiscovery.status === "loading") return chapterDiscovery.promise;
+
+    const view = currentProjectView();
+    // Archived controls operate on current holds. Keep the editor's original receipt available on restore.
+    const archivedJobs = previous || new Map(archivedChapterSections().map(s => [chapterPath(project.id, s.id), null]));
+    const before = new Map(archivedJobs);
+    const lookup = { project, outline, archivedJobs, status: "loading", changed: new Set() };
+    chapterDiscovery = lookup;
+    const current = () => chapterDiscovery === lookup && state.project === project && project.outline === outline && view.active();
+    lookup.promise = (async () => {
+      try {
+        const { jobs } = await observeMaterialRequest(`/api/projects/${project.id}/chapter-jobs/active`,
+          { cache: "no-store" }, 15000, SECTION_STATUS_NOTICE);
+        if (!current()) return null;
+        if (!Array.isArray(jobs) || !jobs.every(job => /^j[0-9a-f]{32}$/.test(job?.id)
+            && typeof job.section_id === "string" && ["pending", "running", "needs_review"].includes(job.status)))
+          throw new Error("章节任务列表不完整");
+        const listed = new Map(jobs.map(job => [chapterPath(project.id, job.section_id), job]));
+        for (const [chapter, prior] of before) {
+          const job = listed.get(chapter);
+          // A read of the prior job can refine its status, but cannot supersede a different active ID.
+          if (job && prior?.job === job.id && (archivedJobs.get(chapter) !== prior || prior.status === job.status)) continue;
+          archivedJobs.set(chapter, job ? { job: job.id, status: job.status, needsReview: job.status === "needs_review" } : null);
+        }
+        for (const [chapter, job] of listed) {
+          const saved = pendingChapter(chapter);
+          // A newer local observation wins, including a job consumed while this GET was in flight.
+          if (lookup.changed.has(chapter) || (saved?.job && saved.job !== job.id)
+              || chapterSubmissions.has(saved?.key)) continue;
+          rememberChapter(chapter, { ...saved, key: saved?.key || job.id, job: job.id, status: job.status, needsReview: job.status === "needs_review" });
+        }
+        lookup.status = "ready";
+        return new Set([...lookup.changed, ...listed.keys()]);
+      } catch {
+        if (current()) {
+          lookup.status = "failed";
+          toast("暂时无法查询已有章节任务，请重试查询后再生成。", true);
+        }
+        return null;
+      } finally {
+        if (chapterDiscovery === lookup) {
+          if (lookup.status === "loading") lookup.status = "failed";
+          syncChapterDiscoveryControls();
+        }
+      }
+    })();
+    syncChapterDiscoveryControls();
+    return lookup.promise;
+  }
+
+  async function checkChapterAction(sectionIds, newGeneration) {
+    const project = state.project;
+    const view = currentProjectView();
+    const checking = Boolean(chapterDiscoveryLabel());
+    const observed = await discoverActiveChapters();
+    if (!observed || checking || state.project !== project || !view.active()) return null;
+    if (!newGeneration || sectionIds.some(id => observed.has(chapterPath(project.id, id)))) return observed;
+    // A job can finish after the editors were loaded but before it appears in any active list.
+    try {
+      const latest = await observeMaterialRequest(`/api/projects/${project.id}`, { cache: "no-store" }, 15000, SECTION_STATUS_NOTICE);
+      if (!view.active() || state.project !== project) return null;
+      if (latest.material_revision < project.material_revision) return null;
+      if (sameOutline(latest.outline, project.outline)
+          && sectionIds.every(id => (latest.sections[id] || "") === (project.sections[id] || ""))) return observed;
+      await loadProject(project.id, { refreshList: false, snapshot: latest });
+      if (view.active()) toast("章节已在其他窗口更新，请核对最新正文后再决定是否生成。");
+    } catch {
+      if (view.active()) toast("暂时无法核对最新正文，请稍后重试。", true);
+    }
+    return null;
+  }
+
+  function clearChapterRecovery(projectId) {
+    if (!projectId || chapterDiscovery?.project.id === projectId) chapterDiscovery = null;
+    const prefix = projectId ? `/api/projects/${projectId}/sections/` : "";
+    for (const chapter of chapterAttempts.keys()) {
+      if (chapter.startsWith(prefix)) chapterAttempts.delete(chapter);
+    }
+    chapterRecovery.clear(prefix);
+  }
+
+  function rememberChapter(chapter, attempt) {
+    if (chapterDiscovery?.status === "loading") chapterDiscovery.changed.add(chapter);
+    if (attempt) chapterAttempts.set(chapter, attempt);
+    else chapterAttempts.delete(chapter);
+    chapterRecovery.write(chapter, attempt);
+    chapterControls.get(chapter)?.();
+    syncBatchGenerateLabel();
+  }
+
+  const chapterSubmissions = new Map();
+  function submitChapter(chapter, attempt, replay) {
+    const { key } = attempt;
+    if (!chapterSubmissions.has(key)) {
+      const options = { method: "POST", headers: { "Idempotency-Key": key } };
+      if (replay) {
+        // This explicitly confirmed retry must not depend on the newly selected provider.
+        options.headers["Content-Type"] = "application/json";
+        options.body = JSON.stringify({ llm_config: { provider: "ollama", model: attempt.model || "" } });
+      }
+      const response = observeMaterialRequest(chapter + (replay ? "/jobs" : "/generate"), options, 20000, SECTION_WAIT_NOTICE)
+        .then(body => {
+          const id = replay ? body?.id : body?.job_id;
+          if (!/^j[0-9a-f]{32}$/.test(id)) throw new Error(SECTION_STATUS_NOTICE);
+          return id;
+        }).finally(() => chapterSubmissions.delete(key));
+      chapterSubmissions.set(key, response);
+    }
+    return chapterSubmissions.get(key);
+  }
+
+  function readChapterJob(chapter, job) {
+    return observeMaterialRequest(chapter + "/jobs/" + job, { cache: "no-store" }, 15000, SECTION_STATUS_NOTICE);
+  }
+
+  function recordChapterStatus(chapter, jobId, next) {
+    const archived = archivedJobsForView();
+    if (archived?.get(chapter)?.job === jobId) archived.set(chapter, next);
+    const original = pendingChapter(chapter);
+    if (original?.job === jobId) {
+      rememberChapter(chapter, next && { ...original, status: next.status, needsReview: next.needsReview });
+    } else {
+      chapterControls.get(chapter)?.();
+      syncBatchGenerateLabel();
+    }
+  }
+
+  async function inspectArchivedChapter(chapter, attempt, current) {
+    const archived = archivedJobsForView();
+    if (!current() || !attempt?.job || archived?.get(chapter) !== attempt) return;
+    // A later read, a release conflict or a replacement job supersedes this response.
+    const reading = { ...attempt };
+    archived.set(chapter, reading);
+    const ownsRead = () => current() && archivedJobsForView()?.get(chapter) === reading;
+    try {
+      const job = await readChapterJob(chapter, attempt.job);
+      if (!ownsRead()) return;
+      if (job.id !== attempt.job) throw new Error(SECTION_STATUS_NOTICE);
+      if (["pending", "running", "needs_review"].includes(job.status)) {
+        recordChapterStatus(chapter, job.id, { ...attempt, status: job.status, needsReview: job.status === "needs_review" });
+      } else if (["completed", "failed", "cancelled"].includes(job.status)) {
+        recordChapterStatus(chapter, job.id, null);
+        return job.status === "completed" ? "任务已完成，可从申报大纲的「已移出的章节」恢复该章，查看历史版本。"
+          : job.status === "cancelled" ? "任务已关闭，预留已释放。" : "任务已失败，预留已释放。";
+      } else {
+        throw new Error(SECTION_STATUS_NOTICE);
+      }
+    } catch (error) {
+      if (ownsRead()) throw error;
+    } finally {
+      if (current()) void refreshChapterQuota();
+    }
+  }
+
+  function bindChapterRelease(release, chapter, getTitle, current, closed, changed) {
+    release.addEventListener("click", async () => {
+      const archived = archivedJobsForView()?.has(chapter);
+      const attempt = chapterTask(chapter);
+      if (!current() || release.disabled || !attempt?.needsReview || !attempt.job) return;
+      if (!confirm(`关闭《${getTitle()}》的这一次任务并释放预留的 1 次额度吗？任务可能仍在执行。关闭后，即使已经生成结果，后续送达的回执也不会被采纳。\n任务编号：${attempt.job}`)) return;
+      release.disabled = true;
+      const epoch = chatRecoveryEpoch;
+      const owner = chatRecoveryOwner();
+      const ownsJob = () => current() && chapterTask(chapter)?.job === attempt.job;
+      const mayRecord = visible => (visible || archived) && epoch === chatRecoveryEpoch && owner === chatRecoveryOwner();
+      const recheckArchive = () => {
+        if (archived && archivedJobsForView()?.has(chapter)) void discoverActiveChapters(true);
+      };
+      try {
+        const receipt = await observeMaterialRequest(chapter + "/jobs/" + attempt.job + "/cancel?release_uncertain=true",
+          { method: "POST" }, 15000, SECTION_STATUS_NOTICE);
+        if (!receipt?.cancelled || receipt.job?.id !== attempt.job || receipt.job.status !== "cancelled")
+          throw new Error("未收到该任务的关闭回执");
+        const visible = ownsJob();
+        if (!mayRecord(visible)) return;
+        recordChapterStatus(chapter, attempt.job, null);
+        recheckArchive();
+        if (!visible) return;
+        closed?.();
+        toast("已关闭本次任务并释放预留。");
+      } catch (error) {
+        const visible = ownsJob();
+        if (!mayRecord(visible)) return;
+        if (error.status === 409) {
+          recordChapterStatus(chapter, attempt.job, { ...attempt, needsReview: false, status: undefined });
+          recheckArchive();
+          if (visible) changed?.();
+        }
+        if (visible) toast(`请查看上次生成任务，核对最新状态。${error.message}`, true);
+      } finally {
+        release.disabled = false;
+        void refreshChapterQuota();
+      }
+    });
+  }
+
+  async function generateWorkbenchChapter(projectId, sectionId, { recovery, current, progress, replay = false }) {
+    const chapter = chapterPath(projectId, sectionId);
+    if (!recovery && !usesJavaChapters()) {
+      return observeMaterialRequest(chapter + "/generate", { method: "POST" }, 180000, SECTION_WAIT_NOTICE);
+    }
+    const saved = pendingChapter(chapter);
+    // A button rendered as a lookup stays bound to that attempt across asynchronous saves.
+    if (recovery && recovery.key !== saved?.key) return null;
+    const attempt = saved || { key: crypto.randomUUID(), model: state.llmConfig.model };
+    const ownsAttempt = () => pendingChapter(chapter)?.key === attempt.key;
+    if (!attempt.job) {
+      if (saved && !replay && !chapterSubmissions.has(saved.key)) return null;
+      rememberChapter(chapter, attempt);
+      try {
+        const job = await submitChapter(chapter, attempt, replay);
+        if (!ownsAttempt()) return null;
+        attempt.job = job;
+        rememberChapter(chapter, attempt);
+      } catch (error) {
+        if (!saved && ownsAttempt() && [400, 402, 404, 413, 422].includes(error.status)) rememberChapter(chapter, null);
+        if (error.status === 402) void refreshChapterQuota();
+        throw error;
+      }
+    }
+    void refreshChapterQuota();
+    for (let poll = 0; poll < 150; poll++) {
+      if (!current() || !ownsAttempt()) return null;
+      const job = await readChapterJob(chapter, attempt.job);
+      if (!current() || !ownsAttempt()) return null;
+      if (job.status === "completed") {
+        rememberChapter(chapter, null);
+        void refreshChapterQuota();
+        return job.result;
+      }
+      if (["failed", "cancelled", "needs_review"].includes(job.status)) {
+        rememberChapter(chapter, job.status === "needs_review" ? { ...attempt, needsReview: true } : null);
+        void refreshChapterQuota();
+        throw new Error(job.error_message || "章节任务未完成");
+      }
+      progress?.(job.status === "pending" ? "已排队" : "模型生成中");
+      await new Promise(resolve => setTimeout(resolve, 1500));
+    }
+    throw new Error(SECTION_WAIT_NOTICE);
+  }
+
   const SECTION_WAIT_NOTICE = "等待时间过长，当前章节可能仍在后台处理，结果和费用状态尚未确认。请先刷新项目、查看任务和费用，再决定是否重新生成；系统不会自动重复提交。";
   const SECTION_STATUS_NOTICE = "暂时无法获取后台任务状态，任务可能仍在进行；请先查看任务和费用，不要重复生成。";
 
@@ -3776,8 +4453,21 @@
     const button = $("#batchGenerateSectionsBtn");
     if (!button || state.batchGenerating) return;
     const project = state.project;
-    const pending = project?.outline?.some(section => hasPendingMaterialJob(project.id, "section", section.id));
-    button.textContent = pending ? "查看待确认的章节任务" : "⚡ 批量生成所有章节";
+    const pending = project?.outline?.some(section => hasPendingSection(project.id, section.id))
+      || archivedChapterSections().some(section => pendingJavaChapter(project.id, section.id)?.job);
+    button.textContent = pending ? "查看待确认的章节任务" : chapterDiscoveryLabel() || "⚡ 批量生成所有章节";
+  }
+
+  function resetBatchProgress() {
+    batchProgressVersion++;
+    state.batchGenerating = false;
+    state.batchAbort = false;
+    $("#batchProgressWrapper")?.classList.add("hidden");
+    const text = $("#batchProgressText");
+    if (text) text.textContent = "";
+    const button = $("#batchGenerateSectionsBtn");
+    if (button) button.disabled = false;
+    syncBatchGenerateLabel();
   }
 
   async function startBatchGeneration() {
@@ -3787,28 +4477,55 @@
     }
     if (state.batchGenerating) return;
 
+    const batchView = currentProjectView();
+    const savedOutline = state.project.outline;
+    const archived = archivedChapterSections();
+    const archivedIds = new Set(archived.map(section => section.id));
+    const sections = [...savedOutline, ...archived];
+    const hasTask = section => archivedIds.has(section.id) ? pendingJavaChapter(batchView.id, section.id)?.job
+      : hasPendingSection(batchView.id, section.id);
+    const knownAtClick = sections.filter(hasTask);
+    const needsLookup = usesJavaChapters() && (!knownAtClick.length || knownAtClick.some(section => {
+      const saved = pendingJavaChapter(batchView.id, section.id);
+      return saved && !saved.job && !chapterSubmissions.has(saved.key);
+    }));
+    if (needsLookup) {
+      const observed = await checkChapterAction(sections.map(s => s.id), !knownAtClick.length);
+      if (!observed || !batchView.active() || state.project.outline !== savedOutline || state.batchGenerating) return;
+      // If the GET saw a job, this click can only recover. A concurrent observer may already have consumed it.
+      if (!knownAtClick.length && sections.some(s => observed.has(chapterPath(batchView.id, s.id)))
+          && !sections.some(hasTask)) return;
+    }
+    const progressVersion = ++batchProgressVersion;
     state.batchGenerating = true;
     state.batchAbort = false;
     const projectId = state.project.id;
+    const outline = copyOutline(state.project.outline);
+    const pending = sections.filter(hasTask);
+    const recoveryOnly = pending.length > 0 || knownAtClick.length > 0;
+    const chapters = recoveryOnly ? pending : outline;
     const view = currentProjectView();
     const accountId = state.authSession?.user?.id || null;
     const generationEpoch = chatRecoveryEpoch;
     const deletionEpoch = deletedProjectEpochs.get(projectId) || 0;
-    const isCurrent = () => chatRecoveryEpoch === generationEpoch &&
+    const isCurrent = () => progressVersion === batchProgressVersion && chatRecoveryEpoch === generationEpoch &&
       (state.authSession?.user?.id || null) === accountId &&
-      (deletedProjectEpochs.get(projectId) || 0) === deletionEpoch && view.active();
+      (deletedProjectEpochs.get(projectId) || 0) === deletionEpoch && view.active() && state.project.outline === savedOutline;
+    const archivedOnly = chapters.length > 0 && chapters.every(section => archivedIds.has(section.id));
     try {
-      if ([...document.querySelectorAll(".draft-section textarea")].some(area => {
+      if (!archivedOnly && [...document.querySelectorAll(".draft-section textarea")].some(area => {
         const sid = area.closest(".draft-section")?.id?.slice("draft-sec-".length);
         return sid && area.value !== (state.project.sections?.[sid] || "");
       })) await flushDraftEdits();
     } catch (error) {
-      state.batchGenerating = false;
-      state.batchAbort = false;
       if (isCurrent()) toast(error.message || "请先保存章节编辑，再开始批量生成。", true);
+      if (progressVersion === batchProgressVersion) resetBatchProgress();
       return;
     }
-    if (!isCurrent()) { state.batchGenerating = false; state.batchAbort = false; return; }
+    if (!isCurrent()) {
+      if (progressVersion === batchProgressVersion) resetBatchProgress();
+      return;
+    }
     const chapterId = area => area.closest(".draft-section").id.slice("draft-sec-".length);
     const editorBaselines = new Map([...document.querySelectorAll(".draft-section textarea")]
       .map(area => [chapterId(area), area.value]));
@@ -3819,10 +4536,6 @@
     const fill = $("#batchProgressFill");
     const text = $("#batchProgressText");
     const batchBtn = $("#batchGenerateSectionsBtn");
-    const outline = copyOutline(state.project.outline);
-    const pending = outline.filter(section => hasPendingMaterialJob(projectId, "section", section.id));
-    const recoveryOnly = pending.length > 0;
-    const chapters = recoveryOnly ? pending : outline;
 
     if (wrapper) wrapper.classList.remove("hidden");
     if (batchBtn) {
@@ -3833,6 +4546,7 @@
     let completedCount = 0;
     const total = chapters.length;
     let stopped = "";
+    let archivedNotice = "";
 
     for (let i = 0; i < total; i++) {
       if (state.batchAbort || !isCurrent()) {
@@ -3840,22 +4554,33 @@
         break;
       }
       const section = chapters[i];
-      // Another control may have finished this recovery since batch started.
-      if (recoveryOnly && !hasPendingMaterialJob(projectId, "section", section.id)) continue;
       const base = state.project.sections?.[section.id] || "";
       if (fill) fill.style.width = `${Math.round(((i + 0.1) / total) * 100)}%`;
       if (text) text.textContent = `${recoveryOnly ? "正在查询" : "正在生成"} [${i + 1}/${total}]：${section.title}…`;
 
       try {
-        const worker = await shouldUseMaterialJob(projectId, "section", section.id);
+        const recovery = pendingJavaChapter(projectId, section.id);
+        if (archivedIds.has(section.id)) {
+          const notice = await inspectArchivedChapter(chapterPath(projectId, section.id), recovery, isCurrent);
+          if (notice) archivedNotice = section.title + "：" + notice;
+          continue;
+        }
+        if (recoveryOnly && recovery && !recovery.job && !chapterSubmissions.has(recovery.key)) {
+          stopped = "有章节只保留了请求编号，请到该章查看或按原编号重试";
+          continue;
+        }
+        const worker = !recovery && await shouldUseMaterialJob(projectId, "section", section.id);
         if (state.batchAbort || !isCurrent()) {
           stopped = state.batchAbort ? "已停止后续章节" : "已切换项目，停止后续章节";
           break;
         }
+        // A single-chapter lookup may finish while the batch saves edits or checks the worker.
+        if (recoveryOnly && !hasPendingSection(projectId, section.id)) continue;
         const result = worker ? await window.MaterialPilot.section(section.id, null)
-          : await observeMaterialRequest(`/api/projects/${projectId}/sections/${section.id}/generate`,
-              { method: "POST" }, 180000, SECTION_WAIT_NOTICE);
+          : await generateWorkbenchChapter(projectId, section.id, { recovery, current: () => isCurrent() && !state.batchAbort });
         if (!isCurrent()) { stopped = "已切换项目，停止后续章节"; break; }
+        if (!result && state.batchAbort) { stopped = "已停止后续章节"; break; }
+        if (!result && recoveryOnly && !hasPendingSection(projectId, section.id)) continue;
         if (result?.status === "processing") {
           stopped = "当前章节仍在后台处理，请先查看任务状态；已停止后续章节，未重复提交";
           break;
@@ -3884,6 +4609,7 @@
           break;
         }
         if (result.requires_student_input) {
+          if (result.material_applied) applyGeneratedSection(section.id, result.content, result.material_revision);
           stopped = (result.notice || "当前章节需要补充信息") + "；已停止后续章节";
           break;
         }
@@ -3904,22 +4630,26 @@
         completedCount++;
       } catch (err) {
         console.warn(`生成章节 ${section.title} 失败:`, err);
-        stopped = "当前章节结果或费用状态尚未确认，请先查看；已停止后续章节，未自动重试";
+        stopped = usesJavaChapters() && (err.status === 402 || pendingJavaChapter(projectId, section.id)?.needsReview)
+          ? err.message + "；已停止后续章节"
+          : "当前章节结果或费用状态尚未确认，请先查看；已停止后续章节，未自动重试";
         break;
       }
     }
 
+    if (!isCurrent()) {
+      if (progressVersion === batchProgressVersion) resetBatchProgress();
+      return;
+    }
     if (fill && !stopped) fill.style.width = "100%";
     const done = recoveryOnly ? "章节任务查询完成" : "批量生成结束";
-    if (text) text.textContent = `${stopped || done}，共完成 ${completedCount}/${total} 章节。`;
-    if (isCurrent()) {
-      if (!editorsChanged()) renderSections();
-      updateDraftStats();
-      toast(stopped || `${done}，共更新 ${completedCount} 个章节。`, Boolean(stopped));
-    }
+    if (text) text.textContent = stopped || archivedNotice || (archivedOnly ? done : `${done}，共完成 ${completedCount}/${total} 章节。`);
+    if (!archivedOnly && !editorsChanged()) renderSections();
+    updateDraftStats();
+    toast(stopped || archivedNotice || (archivedOnly ? done : `${done}，共更新 ${completedCount} 个章节。`), Boolean(stopped));
 
     setTimeout(() => {
-      if (wrapper) wrapper.classList.add("hidden");
+      if (progressVersion === batchProgressVersion) wrapper?.classList.add("hidden");
     }, 2800);
 
     state.batchGenerating = false;
@@ -3974,21 +4704,78 @@
   }
 
   const sectionVersionLabels = new Map([
-    ["before_restore", "恢复前的正文"], ["restore", "已恢复的正文"],
+    ["before_restore", "恢复前的正文"], ["before_replacement", "替换前的正文"], ["restore", "已恢复的正文"],
     ["before_chat_replacement", "聊天草稿替换前的正文"], ["ai_generated", "生成草稿"],
-    ["ai_generated_alternative", "备选草稿"], ["user_edit", "手写正文"],
+    ["ai_generated_alternative", "备选草稿"], ["ai_generation_interrupted", "起草中断的残稿"], ["user_edit", "手写正文"],
   ]);
 
-  function renderSections() {
+  function renderArchivedChapterTask(root, section) {
+    const view = currentProjectView();
+    const chapter = chapterPath(view.id, section.id);
+    const row = document.createElement("div");
+    row.className = "draft-section-head";
+    const title = document.createElement("strong");
+    title.textContent = `已移出目录 · ${section.title}`;
+    const status = document.createElement("span");
+    status.className = "section-status-pill";
+    const actions = document.createElement("div");
+    actions.className = "draft-section-actions";
+    const lookup = button("查看任务状态");
+    const release = button("关闭任务并释放预留", "button button-small button-quiet");
+    actions.append(lookup, release);
+    row.append(title, status, actions);
+
+    const current = () => view.active() && chapterControls.get(chapter) === sync;
+    function sync() {
+      const attempt = archivedJobsForView()?.get(chapter);
+      if (!attempt?.job) {
+        row.remove();
+        return;
+      }
+      if (!row.parentNode) root.append(row);
+      const label = attempt.needsReview ? "结果待核对" : attempt.status === "running" ? "模型生成中"
+        : attempt.status === "pending" ? "已排队" : "状态待查询";
+      status.textContent = attempt.status ? label + "，次数已预留" : label;
+      lookup.title = `查询原任务 ${attempt.job}`;
+      release.classList.toggle("hidden", !attempt.needsReview);
+    }
+    lookup.addEventListener("click", async () => {
+      if (!current() || lookup.disabled || release.disabled) return;
+      lookup.disabled = true;
+      try {
+        const notice = await inspectArchivedChapter(chapter, archivedJobsForView()?.get(chapter), current);
+        if (current() && notice) toast(notice);
+      } catch (error) {
+        if (current()) toast(error.message || SECTION_STATUS_NOTICE, true);
+      } finally {
+        lookup.disabled = false;
+      }
+    });
+    bindChapterRelease(release, chapter, () => section.title, current);
+    chapterControls.set(chapter, sync);
+    sync();
+  }
+
+  function renderSections({ keepFocused = false } = {}) {
+    void refreshChapterQuota();
     syncBatchGenerateLabel();
     const root = $("#draftSections");
-    sectionEdits.detachEditors();
-    root.replaceChildren();
+    chapterControls.clear();
+    const focused = keepFocused ? document.activeElement : null;
+    const focusedRow = focused?.closest?.(".draft-section");
+    const keepRow = focusedRow?.parentNode === root && state.project.outline.some(s => focusedRow.id === `draft-sec-${s.id}`);
+    const kept = sectionEdits.detachEditors(keepRow ? focused : null);
+    let before = kept ? focusedRow : null;
+    // Leave the focused textarea attached throughout. Moving it interrupts native IME composition.
+    if (kept) {
+      for (const child of [...root.children]) if (child !== focusedRow) child.remove();
+    } else root.replaceChildren();
     if (mobileLayout?.matches) {
       allSectionsFolded = false;
       $("#toggleAllSectionsBtn").textContent = "折叠全部";
     }
     updateDraftStats();
+    for (const section of archivedChapterSections()) renderArchivedChapterTask(root, section);
     if (!state.project?.outline?.length) {
       const note = document.createElement("div");
       note.className = "empty-note";
@@ -3996,7 +4783,12 @@
       root.append(note);
       return;
     }
-    for (const section of state.project.outline) {
+    for (let section of state.project.outline) {
+      if (kept && focusedRow.id === `draft-sec-${section.id}`) {
+        kept.refresh(section);
+        before = null;
+        continue;
+      }
       const boundProjectId = state.project?.id;
       const uncertainKey = `${boundProjectId}\0${section.id}`;
       const wrapper = document.createElement("div");
@@ -4035,12 +4827,29 @@
       const copy = button("📋 复制", "button button-small button-quiet");
       copy.title = "复制本章节草稿正文到剪贴板";
 
-      const generationLabel = () => hasPendingMaterialJob(boundProjectId, "section", section.id)
-        ? "查看上次生成任务" : "生成草稿";
-      const generate = button(generationLabel(), "button button-small button-secondary");
+      const chapter = chapterPath(boundProjectId, section.id);
+      const generate = button("", "button button-small button-secondary");
       const save = button("保存", "button button-small button-primary");
       const history = button("历史版本", "button button-small button-quiet");
       actions.append(copy, generate, save, history);
+      const release = button("关闭任务并释放预留", "button button-small button-quiet");
+      let displayedAttempt;
+      function syncChapterControls() {
+        displayedAttempt = pendingJavaChapter(boundProjectId, section.id);
+        release.classList.toggle("hidden", !displayedAttempt?.needsReview);
+        if (generate.disabled) return;
+        generate.textContent = displayedAttempt || hasPendingMaterialJob(boundProjectId, "section", section.id)
+          ? "查看上次生成任务" : chapterDiscoveryLabel() || "生成草稿";
+        if (displayedAttempt?.needsReview) {
+          statusPill.className = "section-status-pill unsaved";
+          statusPill.textContent = "● 结果待核对，次数已预留";
+        }
+      }
+      syncChapterControls();
+      if (state.javaChapters) {
+        chapterControls.set(chapter, syncChapterControls);
+        actions.append(release);
+      }
       head.append(titleGroup, actions);
 
       const bodyWrapper = document.createElement("div");
@@ -4128,7 +4937,16 @@
         sectionEdits.record(uncertainKey, editor.value, resolveConflict);
         paintDraft();
       }
-      draft.display = { editor, paint: paintDraft };
+      function refreshFocusedEditor(latestSection) {
+        section = latestSection;
+        title.textContent = section.title;
+        if (editor.value !== draft.content) sectionEdits.record(uncertainKey, editor.value);
+        sectionEdits.open(uncertainKey, state.project.sections?.[section.id] || "");
+        paintDraft();
+        if (state.javaChapters) chapterControls.set(chapter, syncChapterControls);
+        syncChapterControls();
+      }
+      draft.display = { editor, paint: paintDraft, refresh: refreshFocusedEditor };
       if (draft.base !== draft.content || draft.base !== draft.remote || draft.submitted !== undefined) paintDraft();
 
       function renderUncertainDrafts() {
@@ -4160,19 +4978,29 @@
         uncertainBox.classList.toggle("hidden", !drafts.length);
       }
       renderUncertainDrafts();
-      history.addEventListener("click", async () => {
-        if (!versionsBox.classList.contains("hidden")) {
-          versionsBox.classList.add("hidden");
-          return;
-        }
-        if (!currentEditor()) return;
-        const view = currentProjectView();
-        const versionsUrl = `/api/projects/${encodeURIComponent(view.id)}/sections/${encodeURIComponent(section.id)}/versions`;
-        history.disabled = true;
+      const versionsUrl = `/api/projects/${encodeURIComponent(boundProjectId)}/sections/${encodeURIComponent(section.id)}/versions`;
+      const moreVersions = button("查看更早版本", "button button-small button-quiet");
+      let historyView = null;
+      let beforeVersion = null;
+      history.setAttribute("aria-expanded", "false");
+
+      function closeHistory() {
+        historyView = null;
+        versionsBox.classList.add("hidden");
+        versionsBox.replaceChildren();
+        history.setAttribute("aria-expanded", "false");
+      }
+
+      async function loadHistoryPage() {
+        const view = historyView;
+        const active = () => view === historyView && view.active() && currentEditor();
+        if (!view || !active() || moreVersions.disabled) return;
+        moreVersions.disabled = true;
+        moreVersions.textContent = "正在读取…";
         try {
-          const data = await api(versionsUrl);
-          if (!currentEditor()) return;
-          versionsBox.replaceChildren();
+          const data = await api(beforeVersion ? `${versionsUrl}?before=${encodeURIComponent(beforeVersion)}` : versionsUrl);
+          if (!active()) return;
+          const rows = [];
           for (const version of data.versions || []) {
             if (typeof version.content !== "string") continue;
             const row = document.createElement("div");
@@ -4184,12 +5012,12 @@
             text.textContent = version.content || "（正文为空）";
             const use = button("放入编辑器", "button button-small button-secondary");
             use.addEventListener("click", () => {
-              if (!currentEditor()) return;
+              if (!active()) return;
               if (editor.value !== (state.project?.sections?.[section.id] || "") &&
                   !confirm("当前编辑内容还未保存，确定用历史版本替换编辑框内容吗？")) return;
               editor.value = version.content;
               recordInput();
-              versionsBox.classList.add("hidden");
+              closeHistory();
               updateDraftStats();
               toast("已放入编辑器，保存后生效。");
             });
@@ -4197,13 +5025,13 @@
             if (version.id != null) {
               const restore = button("恢复并保存", "button button-small button-secondary");
               restore.addEventListener("click", async () => {
-                if (!currentEditor() || restore.disabled) return;
+                if (!active() || restore.disabled) return;
                 const dirty = editor.value !== (state.project.sections?.[section.id] || "");
                 if (dirty && !confirm("恢复前会先保存你正在编辑的正文，可在历史版本中找回。继续恢复吗？")) return;
                 restore.disabled = true;
                 try {
                   await flushDraftEdits([{ area: editor, section: wrapper }]);
-                  if (!currentEditor()) return;
+                  if (!active()) return;
                   clearExportArtifacts();
                   window.MaterialPilot?.invalidateArtifacts?.();
                   const restored = await api(`${versionsUrl}/${encodeURIComponent(version.id)}/restore`, {
@@ -4224,15 +5052,34 @@
               });
               row.append(restore);
             }
-            versionsBox.append(row);
+            rows.push(row);
           }
+          versionsBox.removeChild(moreVersions);
+          versionsBox.append(...rows);
+          beforeVersion = data.next_cursor ?? null;
+          moreVersions.textContent = "查看更早版本";
+          if (beforeVersion) versionsBox.append(moreVersions);
           if (!versionsBox.children.length) versionsBox.textContent = "暂无历史版本。";
-          versionsBox.classList.remove("hidden");
         } catch (error) {
-          if (currentEditor()) toast(`读取历史版本失败：${error.message}`, true);
+          if (active()) {
+            moreVersions.textContent = beforeVersion ? "查看更早版本" : "重试读取历史版本";
+            toast(`读取历史版本失败：${error.message}`, true);
+          }
         } finally {
-          history.disabled = false;
+          if (active()) moreVersions.disabled = false;
         }
+      }
+      moreVersions.addEventListener("click", loadHistoryPage);
+      history.addEventListener("click", () => {
+        if (historyView) return closeHistory();
+        if (!currentEditor()) return;
+        historyView = currentProjectView();
+        beforeVersion = null;
+        moreVersions.disabled = false;
+        versionsBox.replaceChildren(moreVersions);
+        versionsBox.classList.remove("hidden");
+        history.setAttribute("aria-expanded", "true");
+        return loadHistoryPage();
       });
 
       function updatePreview() {
@@ -4300,9 +5147,27 @@
         }
       });
 
+      bindChapterRelease(release, chapter, () => section.title, currentEditor, paintDraft, () => {
+        statusPill.textContent = "● 任务状态已变化，请查看上次结果";
+      });
+
       generate.addEventListener("click", async () => {
+        let recovery = displayedAttempt;
+        let replay = false;
         const generationProjectId = state.project?.id;
         if (!currentEditor()) return;
+        if (usesJavaChapters() && !recovery?.job && !chapterSubmissions.has(recovery?.key)) {
+          const observed = await checkChapterAction([section.id], !recovery);
+          if (!observed || !currentEditor() || generate.disabled) return;
+          const saved = pendingJavaChapter(generationProjectId, section.id);
+          if (recovery && recovery.key !== saved?.key) return;
+          if (!saved && observed.has(chapter)) return;
+          recovery = saved;
+          if (recovery && !recovery.job && !chapterSubmissions.has(recovery.key)) {
+            replay = confirm("尚未取得上次任务编号。按原请求编号重试会取回已登记的任务；如上次请求未送达，将开始生成并预留一次。继续吗？");
+            if (!replay) return;
+          }
+        }
         clearExportArtifacts();
         window.MaterialPilot?.invalidateArtifacts?.();
         const view = currentProjectView();
@@ -4323,12 +5188,13 @@
             if (!mayRetainResult() || !currentEditor()) return;
           }
           const editorAtStart = editor.value;
-          const worker = await shouldUseMaterialJob(generationProjectId, "section", section.id);
+          const worker = !recovery && await shouldUseMaterialJob(generationProjectId, "section", section.id);
           if (!mayRetainResult() || !currentEditor()) return;
           let result = worker ? await window.MaterialPilot.section(section.id, editor)
-            : await observeMaterialRequest(`/api/projects/${generationProjectId}/sections/${section.id}/generate`,
-                { method: "POST" }, 180000, SECTION_WAIT_NOTICE);
-          if (!mayRetainResult()) return;
+            : await generateWorkbenchChapter(generationProjectId, section.id, {
+                recovery, replay, current: currentEditor, progress: label => { statusPill.textContent = label; },
+              });
+          if (!result || !mayRetainResult()) return;
           if (result && result.status === "processing" && result.job_id) {
             statusPill.textContent = "✦ 后台生成中…";
             let completed = false;
@@ -4362,7 +5228,7 @@
             rememberSectionCandidate(uncertainKey, result.content);
           if (!view.active()) return;
 
-          if (result?.requires_student_input && editor.value.trim()) {
+          if (result?.requires_student_input && !result.material_applied && editor.value.trim()) {
             const changed = editor.value !== (state.project?.sections?.[section.id] || "");
             statusPill.className = `section-status-pill ${changed ? "unsaved" : "saved"}`;
             statusPill.textContent = changed ? "● 未保存" : "✓ 已保存";
@@ -4439,7 +5305,7 @@
           }
         } finally {
           generate.disabled = false;
-          generate.textContent = generationLabel();
+          syncChapterControls();
           syncBatchGenerateLabel();
           wrapper.classList.remove("generating");
         }
@@ -4474,7 +5340,8 @@
 
       bodyWrapper.append(toolbar, editor, previewBox, versionsBox, uncertainBox, sources, conflictBox);
       wrapper.append(head, bodyWrapper);
-      root.append(wrapper);
+      if (before) before.before(wrapper);
+      else root.append(wrapper);
     }
   }
 
@@ -5475,17 +6342,83 @@
     if (!dialog.open) dialog.showModal();
   }
 
-  async function deleteCurrentProject() {
-    if (!state.project || !confirm(`确定删除“${state.project.title}”及其材料吗？${state.cloudMode ? "历史加密备份可能长期保留已删除的数据。" : "删除后无法恢复。"}`)) return;
-    const projectId = state.project.id;
-    try {
-      await api(`/api/projects/${projectId}`, { method: "DELETE" });
-      closeDeletedProject(projectId);
-      await refreshProjects();
-      toast("项目和关联材料已从本机删除。");
-    } catch (error) {
-      toast(error.message, true);
+  function syncProjectDeleteButtons() {
+    const current = $("#deleteProjectBtn");
+    current.disabled = pendingProjectDeletes.has(state.project?.id);
+    current.textContent = current.disabled ? "正在删除…" : "删除档案";
+    for (const icon of $$(".proj-del-icon")) {
+      const pending = pendingProjectDeletes.has(icon.parentElement.dataset.id);
+      icon.textContent = pending ? "…" : "×";
+      icon.title = pending ? "正在删除此项目" : "删除此项目";
     }
+  }
+
+  async function requestProjectDeletion(url, epoch) {
+    try {
+      const receipt = await observeMaterialRequest(url, { method: "DELETE" }, 15000, "删除请求超时");
+      return { deleted: receipt?.deleted !== false };
+    } catch (error) {
+      if (epoch !== chatRecoveryEpoch) throw error;
+      if (error.status === 503 && error.code === "project_cleanup_pending") {
+        return { cleanupNotice: error.message };
+      }
+      if (error.status && error.status < 500 && ![404, 408].includes(error.status)) throw error;
+      // A lost receipt can follow a committed delete. Verify the original ID before discarding its drafts.
+      try {
+        await observeMaterialRequest(url, { cache: "no-store" }, 15000, "查询项目超时");
+      } catch (lookupError) {
+        if (lookupError.status === 404) return { observedAbsent: true };
+        throw new Error("暂时无法确认删除结果，请稍后刷新项目列表并重试。");
+      }
+      throw new Error("项目仍存在，请稍后重试删除。");
+    }
+  }
+
+  async function deleteProject(project, cleanupOnly = false) {
+    if (!project || pendingProjectDeletes.has(project.id)) return;
+    const { id, title } = project;
+    if (!cleanupOnly && !confirm(`确定删除“${title}”及其材料吗？${state.cloudMode ? "历史加密备份可能长期保留已删除的数据。" : "删除后无法恢复。"}`)) return;
+    const epoch = chatRecoveryEpoch;
+    function offerCleanupRetry(message) {
+      const retry = button("重试清理附件");
+      retry.onclick = () => {
+        if (epoch !== chatRecoveryEpoch) return;
+        retry.disabled = true;
+        void deleteProject({ id, title }, true);
+      };
+      toast(`“${title}”：${message}`, true, retry);
+    }
+    pendingProjectDeletes.add(id);
+    syncProjectDeleteButtons();
+    try {
+      const outcome = await requestProjectDeletion(`/api/projects/${id}`, epoch);
+      if (epoch !== chatRecoveryEpoch) return;
+      if (!cleanupOnly) {
+        closeDeletedProject(id);
+        try { if (localStorage.getItem(activeProjectKey) === id) localStorage.removeItem(activeProjectKey); } catch {}
+        state.projectsList = state.projectsList.filter(item => item.id !== id);
+        renderProjectList(state.projectsList, $("#projectSearchInput")?.value || "");
+        void refreshProjects();
+        void refreshChapterQuota();
+      }
+      if (outcome.cleanupNotice) offerCleanupRetry(outcome.cleanupNotice);
+      else if (cleanupOnly && outcome.observedAbsent) offerCleanupRetry("项目已不存在。");
+      else if (cleanupOnly && outcome.deleted) toast(`“${title}”的附件已清理。`);
+      else toast(`“${title}”${outcome.deleted ? "已删除" : "已不存在"}。`);
+    } catch (error) {
+      if (epoch !== chatRecoveryEpoch) return;
+      if (cleanupOnly) offerCleanupRetry(error.message);
+      else toast(`“${title}”：${error.message}`, true);
+    } finally {
+      if (epoch === chatRecoveryEpoch) {
+        pendingProjectDeletes.delete(id);
+        syncProjectDeleteButtons();
+      }
+    }
+  }
+
+  function deleteCurrentProject() {
+    return deleteProject(state.project);
   }
 
   function toggleChatColumn() {
@@ -5613,8 +6546,7 @@
     const cameraInput = $("#mobileCameraInput");
     $("#mobileCameraBtn").addEventListener("click", () => cameraInput.click());
     cameraInput.addEventListener("change", () => {
-      void uploadFiles([...cameraInput.files]);
-      cameraInput.value = "";
+      void uploadFiles([...cameraInput.files], state.uploadKind, false, cameraInput);
     });
   }
 
@@ -5758,7 +6690,7 @@
     $("#dropZone").addEventListener("drop", (event) => {
       event.preventDefault();
       event.currentTarget.classList.remove("dragover");
-      uploadFiles([...event.dataTransfer.files]);
+      uploadFiles([...event.dataTransfer.files], state.uploadKind, false, null);
     });
     $("#editFactsBtn").addEventListener("click", () => {
       $("#factsEditor").classList.toggle("hidden");
@@ -5773,11 +6705,21 @@
     factsEditor.addEventListener("change", onFactInput);
     $("#addFactBtn").addEventListener("click", addCustomFact);
     $("#saveFactsBtn").addEventListener("click", saveFacts);
-    $("#chooseLeaderPhotoBtn")?.addEventListener("click", () => $("#leaderPhotoInput")?.click());
-    $("#leaderPhotoInput")?.addEventListener("change", (e) => {
-      if (e.target.files?.[0]) handleLeaderPhotoUpload(e.target.files[0]);
+    $("#chooseLeaderPhotoBtn")?.addEventListener("click", () => {
+      if (!currentProjectView().active()) return;
+      const picker = $("#leaderPhotoInput");
+      picker.dataset.photoId = state.project?.state?.leader_photo || "";
+      picker.click();
     });
-    $("#removeLeaderPhotoBtn")?.addEventListener("click", handleLeaderPhotoDelete);
+    factsEditor.addEventListener("change", ({ target }) => {
+      if (target.id !== "leaderPhotoInput") return;
+      const file = target.files?.[0];
+      const expectedId = target.dataset.photoId;
+      delete target.dataset.photoId;
+      target.value = "";
+      if (file) void changeLeaderPhoto(file, expectedId);
+    });
+    $("#removeLeaderPhotoBtn")?.addEventListener("click", () => void changeLeaderPhoto());
     $("#previewFactUpdate").addEventListener("click", previewFactUpdate);
     $("#proposeIntakeBtn").addEventListener("click", proposeIntake);
     $("#proposeFactsBtn").addEventListener("click", proposeFacts);
@@ -6010,6 +6952,7 @@
     void loadSkills().catch(() => console.warn("赛道目录暂不可用，可稍后重试"));
     void loadPresetModelsAndPlans();
     const config = await api("/api/config");
+    state.javaChapters = Boolean(config.java_chapters);
     $("#privateRagSettings")?.classList.toggle("hidden", !config.private_embedding_configured);
     $("#deleteCloudModelConfigBtn")?.classList.toggle("hidden", !config.cloud_mode);
     $("#syncCloudModelConfigBtn")?.classList.toggle("hidden", !config.cloud_mode);
@@ -6035,7 +6978,7 @@
     }
     if (!config.preset_enabled && state.llmConfig.provider === "preset") {
       storeLlmConfig({ provider: config.cloud_mode ? "openai_compatible" : "ollama",
-        model: config.cloud_mode ? "" : "qwen2.5:7b", base_url: "", api_key: "" });
+        model: config.cloud_mode ? "" : (config.java_chapter_model || "qwen2.5:7b"), base_url: "", api_key: "" });
     }
     if (!config.preset_enabled) {
       $("#providerPreset")?.closest(".model-provider-option")?.classList.add("hidden");
@@ -6064,6 +7007,7 @@
     });
   });
   document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && usesJavaChapters()) void discoverActiveChapters();
     if (!document.hidden && state.authSession?.access_token) void loadUserBalance();
   });
 })();

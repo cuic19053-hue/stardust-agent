@@ -70,6 +70,8 @@ assert app.material_enabled(project) == expected
 app.store.get_project = lambda _id: project
 app.store.list_documents = lambda *_args: []
 app.store.chunks_for_project = lambda *_args: []
+app.store.document_headers = lambda *_args: []
+app.store.confirmed_chunk_ids = lambda *_args: []
 app.store.messages = lambda *_args, **_kwargs: []
 class Queue:
     cloud = False

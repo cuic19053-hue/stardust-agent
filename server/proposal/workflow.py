@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -146,6 +147,12 @@ class ContextBudgeter:
         }
 
 
+@dataclass(frozen=True)
+class TruncatedDraft:
+    content: str
+    interrupted: bool = False
+
+
 class DraftOutput(BaseModel):
     """撰写 Agent 的结构化输出规范。"""
     section_id: str
@@ -192,7 +199,7 @@ class CriticReview(BaseModel):
     overall_score: Optional[float] = Field(ge=0.0, le=100.0, description="评审失败时无分数")
     passed: bool = Field(description="是否达到准入标准")
     review_status: Literal["completed", "failed"] = "completed"
-    error_code: Optional[Literal["invalid_review_output", "review_unavailable"]] = None
+    error_code: Optional[Literal["invalid_review_output", "review_unavailable", "draft_truncated", "draft_interrupted"]] = None
     dimensions: List[CriticDimension] = Field(default_factory=list)
     strengths: List[str] = Field(default_factory=list, description="主要亮点")
     weaknesses: List[str] = Field(default_factory=list, description="主要不足与扣分项")
@@ -295,7 +302,7 @@ class AgenticWorkflowEngine:
 
     def __init__(
         self,
-        draft_caller: Callable[[List[Dict[str, str]], Optional[Dict[str, Any]]], str],
+        draft_caller: Callable[[List[Dict[str, str]], Optional[Dict[str, Any]]], str | TruncatedDraft],
         critic_caller: Optional[Callable[[List[Dict[str, str]], Optional[Dict[str, Any]]], str]] = None,
         max_retries: int = 2,
         pass_threshold: float = 80.0,
@@ -324,12 +331,15 @@ class AgenticWorkflowEngine:
             try:
                 data = json.loads(content)
                 if isinstance(data, dict) and "content" in data:
-                    content = str(data["content"]).strip()
+                    content = data["content"].strip() if isinstance(data["content"], str) else ""
                     missing_facts = [str(x) for x in data.get("missing_facts", [])]
                     todos = [str(x) for x in data.get("todos", [])]
             except Exception:
                 pass
 
+        if not content:
+            from .agent import ModelUnavailable
+            raise ModelUnavailable("模型没有生成章节正文。")
         extracted_missing = re.findall(r"(?:【待补充[：:](.*?)】|待补充[：:]([^\n]+))", content)
         for group in extracted_missing:
             item = (group[0] or group[1]).strip()
@@ -424,7 +434,14 @@ class AgenticWorkflowEngine:
                 iteration=iteration,
             )
             try:
-                draft_text = self.draft_caller(draft_messages, {"temperature": 0.3})
+                reply = self.draft_caller(draft_messages, {"temperature": 0.3})
+                truncated = isinstance(reply, TruncatedDraft)
+                if truncated and reply.interrupted and history:
+                    # An interrupted rewrite has no review. Select from the earlier reviewed drafts.
+                    revision_incomplete = True
+                    break
+                draft_text = reply.content if truncated else reply
+                current_draft = self.parse_draft(draft_text, section_id, section_title)
             except (RuntimeError, OSError, TimeoutError):
                 if not history:
                     raise  # No draft exists yet; preserve the original failure.
@@ -432,33 +449,38 @@ class AgenticWorkflowEngine:
                 # Do not retry automatically or expose upstream exception text.
                 revision_incomplete = True
                 break
-            current_draft = self.parse_draft(draft_text, section_id, section_title)
             for mf in current_draft.missing_facts:
                 if mf not in all_missing_facts:
                     all_missing_facts.append(mf)
 
             # 2. Critic 阶段（使用严师 critic_caller）
-            critic_messages = self._build_critic_prompt(
-                section_title=section_title,
-                skill_guidance=skill_guidance,
-                draft_content=current_draft.content,
-                project_context=project_context,
-                blackboard=bb,
-                evidence_results=evidence_results if self.extended_grounding else None,
-            )
-            try:
-                critic_text = self.critic_caller(critic_messages, {
-                    "temperature": 0.0,
-                    "response_schema": CriticResponse.model_json_schema(),
-                })
-                current_critic = self.parse_critic(critic_text)
-            except (RuntimeError, OSError, TimeoutError):
-                # 不回显上游原始异常，避免其中的密钥、URL或正文进入前端。
+            if truncated:
                 current_critic = CriticReview(
                     overall_score=None, passed=False, review_status="failed",
-                    error_code="review_unavailable",
-                    weaknesses=["评审服务暂不可用；草稿已保留，评审未完成。"],
+                    error_code="draft_interrupted" if reply.interrupted else "draft_truncated",
+                    weaknesses=["本地模型起草中断，收到的文字需要核对。" if reply.interrupted else "起草达到输出上限，正文需要续写。"],
                 )
+            else:
+                critic_messages = self._build_critic_prompt(
+                    section_title=section_title,
+                    skill_guidance=skill_guidance,
+                    draft_content=current_draft.content,
+                    project_context=project_context,
+                    blackboard=bb,
+                    evidence_results=evidence_results if self.extended_grounding else None,
+                )
+                try:
+                    critic_text = self.critic_caller(critic_messages, {
+                        "temperature": 0.0,
+                        "response_schema": CriticResponse.model_json_schema(),
+                    })
+                    current_critic = self.parse_critic(critic_text)
+                except (RuntimeError, OSError, TimeoutError):
+                    current_critic = CriticReview(
+                        overall_score=None, passed=False, review_status="failed",
+                        error_code="review_unavailable",
+                        weaknesses=["评审服务暂不可用；草稿已保留，评审未完成。"],
+                    )
             for act in current_critic.user_action_required:
                 if act not in all_user_actions:
                     all_user_actions.append(act)
@@ -531,7 +553,11 @@ class AgenticWorkflowEngine:
             user_hints.append("后续版本的检查未完成，已保留较早检查完成的草稿；分数和评语对应保留版本。")
         elif revision_incomplete:
             user_hints.append("后续修改未完成，已保留上一版草稿，请核对后继续编辑。")
-        if chosen_critic.review_status == "failed":
+        if chosen_critic.error_code == "draft_truncated":
+            user_hints.append("起草达到输出上限，已保留现有文字。请补全章节后再评审。")
+        elif chosen_critic.error_code == "draft_interrupted":
+            user_hints.append("本地模型起草中断。请核对已收到的文字并补全章节。")
+        elif chosen_critic.review_status == "failed":
             user_hints.append("评审未完成，已保留草稿；本次不提供质量分数，请稍后重试评审。")
         if all_missing_facts:
             user_hints.append(

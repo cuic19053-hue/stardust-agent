@@ -20,7 +20,7 @@ from .retrieval import ProjectRetriever
 from .knowledge import PublicKnowledgeRetriever
 from .skills import model_safe_guidance, registry, valid_fact_key
 from .sections import MAX_MANUAL_SECTION_LENGTH, SectionProjectMissing, save_manual_section
-from .storage import Store, new_id
+from .storage import ProjectRemovedError, Store, new_id, prepare_project_folder
 from .execution_budget import remaining_timeout, read_response
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -159,8 +159,10 @@ class ProposalTools:
         if not safe_name.lower().endswith(".txt"):
             safe_name += ".txt"
         document_id = new_id()
-        project_folder = self.store.files_dir / project_id
-        project_folder.mkdir(parents=True, exist_ok=True)
+        try:
+            project_folder = prepare_project_folder(self.store, project_id)
+        except ProjectRemovedError:
+            return {"error": "找不到这个项目。"}
         path = project_folder / f"{document_id}.txt"
         content = text.strip()
         path.write_text(content, encoding="utf-8")
@@ -582,7 +584,13 @@ class ProposalTools:
         state["confirmed_facts"] = facts
         state["fact_sources"] = fact_sources
         state[key] = facts[key]
-        self.store.update_project(project_id, state=state)
+        from .materials import MaterialConflict
+        try:
+            updated = self.store.update_project(project_id, state=state, expected_revision=project["material_revision"])
+        except MaterialConflict as exc:
+            return {"error": str(exc)}
+        if not updated:
+            return {"error": "找不到这个项目。"}
         return {"success": True, "key": key, "value": facts[key], "source_quote": fact_sources[key]}
 
     def validate_project(self, project_id: str) -> dict[str, Any]:

@@ -175,7 +175,7 @@ class ProjectRetriever:
         return self.index_document_result(document_id, extracted_text)[0]
 
     def index_document_result(self, document_id: str, extracted_text: str) -> tuple[int, str]:
-        document = self.store.get_document(document_id)
+        document = self.store.get_document(document_id, download=False)
         if (not document or not document.get("confirmed") or document.get("kind") == "template"
                 or document.get("confirmation_origin") != "user"):
             return 0, "not_indexed"
@@ -183,7 +183,8 @@ class ProjectRetriever:
             from .materials import MaterialConflict
             raise MaterialConflict("材料在索引前已发生变化，请重新核对。")
         items, mode = self.prepare_document_index(document["project_id"], extracted_text)
-        self.store.replace_chunks(document_id, items, expected_text=extracted_text)
+        self.store.replace_chunks(document_id, items, expected_text=extracted_text,
+                                  expected_revision=document["review_revision"])
         return len(items), mode
 
     def prepare_document_index(self, project_id: str, extracted_text: str) -> tuple[list[dict[str, Any]], str]:

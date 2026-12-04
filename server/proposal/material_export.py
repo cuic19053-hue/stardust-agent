@@ -18,6 +18,7 @@ from utils.docx_common import harden_table
 from .markdown_tables import is_header_separator, pipe_cells
 from .material_figures import has_current_text_confirmation
 from .materials import material_view
+from .notice_citations import official_citation_lines
 from .sections import visible_section_text
 
 STYLE = {
@@ -379,6 +380,13 @@ def export_material(store, project_id: str, folder: Path) -> dict[str, Any]:
         if figure["id"] not in inserted:
             warnings.append(f"图表 {figure['id']} 尚未关联有效章节，保留在附录")
             insert_figure(document, figure)
+    citations = list(official_citation_lines(project["state"].get("official_sources", [])))
+    if citations:
+        heading = _text(body_container, "政策与学校通知来源", heading=True)
+        if "Heading 1" in document.styles:
+            heading.style = document.styles["Heading 1"]
+        for line in citations:
+            body_container.add_paragraph().add_run(line)
     if any(re.search(r"待补充|待验证|\{\{", str(v)) for v in project["sections"].values()):
         warnings.append("正文仍包含待补充或待验证内容")
     if view["stale"]:

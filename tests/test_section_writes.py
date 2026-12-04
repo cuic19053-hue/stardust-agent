@@ -161,12 +161,87 @@ def test_generation_acknowledgement_lost_after_commit_preserves_the_model_result
 
 def test_local_version_history_orders_timestamps_that_share_a_second(chapter, monkeypatch):
     from proposal import storage
-    monkeypatch.setattr(storage, "utc_now", lambda: "2026-11-27T00:00:00+00:00")
+    # Historical Java receipts and Python saves use different UTC formats.
+    times = iter(("2026-11-26T23:59:59.999999999Z", "2026-11-27T00:00:00.215Z", "2026-11-27T00:00:00+00:00"))
+    monkeypatch.setattr(storage, "utc_now", lambda: next(times))
     store, _, p = chapter
     for text in ("旧稿", "恢复前的手稿", "最新正文"):
         store.save_section_version(p["id"], "project_info", text)
     versions = store.list_section_versions(p["id"], "project_info", limit=2)
     assert [v["content"] for v in versions] == ["最新正文", "恢复前的手稿"]
+
+
+def test_history_pages_reach_old_drafts_after_a_concurrent_save(chapter, monkeypatch):
+    from proposal import storage
+    store, _, project = chapter
+    pid = project["id"]
+    monkeypatch.setattr(storage, "utc_now", lambda: "2026-12-04T12:00:00+00:00")
+    saved = [store.save_section_version(pid, "project_info", f"手稿 {i}") for i in range(20)]
+    url = f"/api/projects/{pid}/sections/project_info/versions"
+    with TestClient(app.app) as client:
+        page = client.get(url).raise_for_status().json()
+        assert [v["id"] for v in page["versions"]] == [v["id"] for v in reversed(saved[10:])]
+        cursor = page["next_cursor"]
+        assert cursor == saved[10]["id"]
+        store.save_section_version(pid, "project_info", "从别的页面写入")
+        older = client.get(url, params={"before": cursor}).raise_for_status().json()
+        assert [v["id"] for v in older["versions"]] == [v["id"] for v in reversed(saved[:10])]
+        assert older["next_cursor"] is None
+        sibling = store.save_section_version(pid, "method", "其他章节")
+        assert client.get(url, params={"before": sibling["id"]}).json() == {"versions": [], "next_cursor": None}
+        restored = client.post(f"{url}/{older['versions'][-1]['id']}/restore").raise_for_status().json()
+        assert restored["content"] == saved[0]["content"]
+
+
+def test_material_worker_legacy_utc_dates_share_the_history_cursor_order(chapter, monkeypatch):
+    from proposal import storage
+    store, _, project = chapter
+    timestamps = iter(("2026-12-04T08:00:00+00:00", "2026-12-04 21:00:00", "2026-12-04T21:00:00.123Z"))
+    monkeypatch.setattr(storage, "utc_now", lambda: next(timestamps))
+    oldest, worker, newest = [
+        store.save_section_version(project["id"], "method", text) for text in ("早稿", "后台生成", "手写修订")
+    ]
+    rows = store.list_section_versions(project["id"], "method", before=newest["id"])
+    assert [row["id"] for row in rows] == [worker["id"], oldest["id"]]
+    assert rows[0]["created_at"] == store.get_section_version(worker["id"])["created_at"] == "2026-12-04T21:00:00+00:00"
+    assert store.list_section_versions(project["id"], "method", before=worker["id"])[0]["id"] == oldest["id"]
+
+
+def test_cloud_version_ids_survive_browser_number_precision(chapter, monkeypatch):
+    store, _, project = chapter
+    high = 2**53 + 1
+    monkeypatch.setattr(store, "list_section_versions", lambda *a, **kw: [
+        {"id": high, "content": "较新"}, {"id": high - 1, "content": "较早"},
+    ])
+    with TestClient(app.app) as client:
+        url = f"/api/projects/{project['id']}/sections/project_info/versions"
+        page = client.get(url, params={"limit": 1}).raise_for_status().json()
+    assert page == {"versions": [{"id": str(high), "content": "较新"}], "next_cursor": str(high)}
+
+
+def test_previous_manuscripts_remain_restorable_after_edits_and_clear(chapter):
+    store, _, project = chapter
+    url = f"/api/projects/{project['id']}/sections/project_info"
+    with TestClient(app.app) as client:
+        for content in ("新手稿", "最后一稿", "最后一稿", ""):
+            client.put(url, json={"content": content}).raise_for_status()
+        history = client.get(url + "/versions").raise_for_status().json()["versions"]
+        assert [v["content"] for v in history] == ["最后一稿", "新手稿", "学生原文"]
+        restored = client.post(f"{url}/versions/{history[-1]['id']}/restore").raise_for_status().json()
+        assert restored["content"] == "学生原文"
+        assert store.get_project(project["id"])["sections"]["method"] == "旧方法"
+
+
+def test_overwriting_a_chapter_rolls_back_when_history_cannot_be_stored(chapter):
+    import sqlite3
+    store, _, project = chapter
+    with store.connect() as db:
+        db.execute("""CREATE TRIGGER unavailable BEFORE INSERT ON section_versions
+                      BEGIN SELECT RAISE(ABORT, 'history unavailable'); END""")
+    with pytest.raises(sqlite3.IntegrityError):
+        store.update_project(project["id"], sections={**project["sections"], "method": "新方法"})
+    actual = store.get_project(project["id"])
+    assert actual["sections"] == project["sections"] and actual["material_revision"] == project["material_revision"]
 
 
 def test_http_length_error_names_the_limit_without_echoing_the_draft(chapter):

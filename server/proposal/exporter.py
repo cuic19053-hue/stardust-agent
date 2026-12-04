@@ -25,8 +25,9 @@ from docx.shared import Cm, Pt
 from utils.docx_common import harden_table
 
 from .markdown_tables import is_header_separator, pipe_cells
+from .notice_citations import official_citation_lines
 from .sections import visible_section_text
-from .storage import Store
+from .storage import ProjectRemovedError, Store, prepare_project_folder
 
 LABEL_FIELDS = {
     # Personal values are copied only from explicitly confirmed project facts.
@@ -904,13 +905,8 @@ def _append_draft(
     official_sources = project["state"].get("official_sources", [])
     if official_sources:
         _add_heading(document, "政策与学校通知来源", level=1)
-        for index, source in enumerate(official_sources, 1):
-            if isinstance(source, dict):
-                published = source.get("published_at") or source.get("year") or "发布日期待核"
-                document.add_paragraph(
-                    f"[{index}] {source.get('title', '官方通知')} — "
-                    f"{published} — {source.get('url', '')} （请核对通知年份和适用范围）"
-                )
+        for line in official_citation_lines(official_sources):
+            document.add_paragraph(line)
     elif include_all and research_project:
         _add_heading(document, "参考文献", level=1)
         document.add_paragraph("待补充：请确认并补充真实、相关且已阅读的参考文献。")
@@ -1161,8 +1157,21 @@ def export_project(store: Store, project_id: str, output_path: str | Path) -> di
         warnings.append("以下已保存章节附在模板后，请核对原表栏位：" + "、".join(unmapped))
     _append_draft(document, project, include_all=not used_template, already_filled=filled_sections)
     out = Path(output_path).expanduser().resolve()
-    out.parent.mkdir(parents=True, exist_ok=True)
-    document.save(str(out))
+    local_project_output = isinstance(store, Store) and out.parent == store.files_dir / project_id
+    try:
+        if local_project_output:
+            prepare_project_folder(store, project_id)
+        else:
+            out.parent.mkdir(parents=True, exist_ok=True)
+        document.save(str(out))
+    except (ProjectRemovedError, FileNotFoundError):
+        if not local_project_output or store.get_project(project_id) is not None:
+            raise
+        return {"success": False, "error": "找不到这个项目。"}
+    # On POSIX an open file can finish writing after deletion unlinked it.
+    if local_project_output and store.get_project(project_id) is None:
+        out.unlink(missing_ok=True)
+        return {"success": False, "error": "找不到这个项目。"}
     return {
         "success": True,
         "source_fingerprint": source_fingerprint,
