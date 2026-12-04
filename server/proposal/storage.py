@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
+import shutil
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -25,6 +27,30 @@ class InsufficientCreditsError(ValueError):
 
 class PendingUsageError(ValueError):
     """An earlier upstream charge must be reconciled before another call."""
+
+
+class ProjectFileCleanupPending(OSError):
+    """The project was removed and its local files still need cleanup."""
+
+
+class ProjectRemovedError(LookupError):
+    """The project was removed while its files were being prepared."""
+
+
+def prepare_project_folder(store, project_id: str) -> Path:
+    folder = store.files_dir / project_id
+    if folder.is_dir():
+        return folder
+    if isinstance(store, Store):
+        # Serialize creation with deletion. Late uploads must never recreate a deleted project.
+        with store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM projects WHERE id=?", (project_id,)).fetchone():
+                raise ProjectRemovedError("项目已删除")
+            folder.mkdir(parents=True, exist_ok=True)
+    else:
+        folder.mkdir(parents=True, exist_ok=True)
+    return folder
 
 
 def utc_now() -> str:
@@ -60,6 +86,13 @@ class Store:
         self.files_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.data_dir / "agent.sqlite3"
         self._init_db()
+        with self.connect() as db:
+            pending = db.execute("SELECT project_id FROM pending_project_file_deletions").fetchall()
+        for row in pending:
+            try:
+                self._finish_file_deletion(row["project_id"])
+            except ProjectFileCleanupPending:
+                logging.getLogger(__name__).warning("项目附件清理仍需重试")
 
     @contextmanager
     def connect(self):
@@ -110,6 +143,9 @@ class Store:
                     confirmation_origin TEXT NOT NULL DEFAULT '',
                     review_revision INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS pending_project_file_deletions (
+                    project_id TEXT PRIMARY KEY
                 );
                 CREATE TABLE IF NOT EXISTS chunks (
                     id TEXT PRIMARY KEY,
@@ -401,13 +437,17 @@ class Store:
                 VALUES (?,?,?,?,?,?,?)""",
                 (project_id, title, level, discipline, school, now, now),
             )
-        (self.files_dir / project_id).mkdir(parents=True, exist_ok=True)
+            (self.files_dir / project_id).mkdir(parents=True, exist_ok=True)
         return self.get_project(project_id)
 
     def list_projects(self) -> list[dict[str, Any]]:
         with self.connect() as db:
             rows = db.execute("SELECT * FROM projects ORDER BY updated_at DESC").fetchall()
         return [self._project_row(row) for row in rows]
+
+    def project_exists(self, project_id: str) -> bool:
+        with self.connect() as db:
+            return db.execute("SELECT 1 FROM projects WHERE id=?", (project_id,)).fetchone() is not None
 
     def get_project(self, project_id: str) -> dict[str, Any] | None:
         with self.connect() as db:
@@ -674,17 +714,35 @@ class Store:
 
     def delete_project(self, project_id: str) -> bool:
         with self.connect() as db:
-            row = db.execute("SELECT id FROM projects WHERE id=?", (project_id,)).fetchone()
-            if not row:
+            deleted = db.execute("DELETE FROM projects WHERE id=?", (project_id,)).rowcount
+            if deleted:
+                db.execute("INSERT OR IGNORE INTO pending_project_file_deletions VALUES (?)", (project_id,))
+                db.execute("DELETE FROM section_versions WHERE project_id=?", (project_id,))
+                db.execute("DELETE FROM generation_jobs WHERE project_id=?", (project_id,))
+            elif not db.execute("SELECT 1 FROM pending_project_file_deletions WHERE project_id=?", (project_id,)).fetchone():
                 return False
-            db.execute("DELETE FROM projects WHERE id=?", (project_id,))
-            db.execute("DELETE FROM section_versions WHERE project_id=?", (project_id,))
-            db.execute("DELETE FROM generation_jobs WHERE project_id=?", (project_id,))
-        folder = self.files_dir / project_id
-        if folder.exists():
-            import shutil
-            shutil.rmtree(folder)
+        self._finish_file_deletion(project_id)
         return True
+
+    def _finish_file_deletion(self, project_id: str) -> None:
+        folder = self.files_dir / project_id
+        if not project_id or project_id in {".", ".."} or Path(project_id).name != project_id:
+            raise ProjectFileCleanupPending("项目附件目录无效")
+
+        def ignore_missing_file(function, path, error):
+            # Concurrent retries can remove different children of the same tree.
+            if not isinstance(error, FileNotFoundError):
+                raise error
+
+        try:
+            if folder.is_symlink():
+                folder.unlink(missing_ok=True)
+            else:
+                shutil.rmtree(folder, onexc=ignore_missing_file)
+        except OSError as exc:
+            raise ProjectFileCleanupPending("项目资料清理尚未完成") from exc
+        with self.connect() as db:
+            db.execute("DELETE FROM pending_project_file_deletions WHERE project_id=?", (project_id,))
 
     def record_token_usage(
         self,

@@ -66,7 +66,8 @@ from proposal.private_embeddings import (
     CloudPrivateEmbedder, private_embedding_configured, private_embedding_consent, private_embedding_project,
 )
 from utils.skill_cards import build_skill_cards, infer_honor_variant, infer_task_type
-from proposal.storage import CreditRateLimitError, InsufficientCreditsError, PendingUsageError, Store
+from proposal.storage import (CreditRateLimitError, InsufficientCreditsError, PendingUsageError,
+                              ProjectFileCleanupPending, ProjectRemovedError, Store, prepare_project_folder)
 from proposal.supabase_store import SupabaseStore, request_identity
 from proposal.workbench_metering import WorkbenchMeter
 from proposal.workbench_images import generate_image, generate_image_deferred, generate_custom_image
@@ -398,6 +399,17 @@ async def require_supabase_session(request: Request, call_next):
         else:
             response.headers["Cache-Control"] = "public, max-age=0, must-revalidate"
     return response
+
+
+@app.exception_handler(ProjectRemovedError)
+async def project_was_removed(request: Request, exc: ProjectRemovedError):
+    return JSONResponse({"detail": "项目已删除"}, status_code=404)
+
+
+@app.exception_handler(ProjectFileCleanupPending)
+async def project_cleanup_pending(request: Request, exc: ProjectFileCleanupPending):
+    return JSONResponse({"code": "project_cleanup_pending", "detail": "项目记录已删除，附件清理尚未完成，请重试删除。"},
+                        status_code=503)
 
 
 @app.exception_handler(MaterialConflict)
@@ -1818,8 +1830,7 @@ async def upload_documents(
             if size > MAX_UPLOAD_BYTES:
                 raise HTTPException(status_code=413, detail=f"{name} 超过 50 MB")
         await upload.seek(0)
-    project_folder = store.files_dir / project_id
-    project_folder.mkdir(parents=True, exist_ok=True)
+    project_folder = prepare_project_folder(store, project_id)
     results = []
     for upload in files:
         name = Path(upload.filename or "upload").name
@@ -1838,6 +1849,8 @@ async def upload_documents(
                 document_id=document_id,
             )
         except Exception:
+            if isinstance(store, Store) and not store.project_exists(project_id):
+                raise ProjectRemovedError("项目已删除")
             # Do not remove an original whose registration outcome is unknown.
             # Return per-file status so successful files are not retried blindly.
             try:
@@ -1902,6 +1915,8 @@ async def upload_documents(
                     "error": _document_extraction_error(exc),
                 }
             )
+    if isinstance(store, Store) and not store.project_exists(project_id):
+        raise ProjectRemovedError("项目已删除")
     return {"documents": results, "note": "材料已保存；非模板文字须由你核对确认后才能用于检索。"}
 
 
@@ -1946,8 +1961,7 @@ async def upload_leader_photo(
     content = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail=f"{name} 超过 50 MB")
-    project_folder = store.files_dir / project_id
-    project_folder.mkdir(parents=True, exist_ok=True)
+    project_folder = prepare_project_folder(store, project_id)
     document_id = os.urandom(16).hex()
     stored_path = project_folder / f"{document_id}{ext}"
     old_photo_id = project.get("state", {}).get("leader_photo")
@@ -2813,8 +2827,7 @@ def generate_project_image(
     mime = "image/jpeg" if content.startswith(bytes([255, 216, 255])) else "image/webp" if content.startswith(b"RIFF") else "image/png"
     ext = ".jpg" if mime == "image/jpeg" else ".webp" if mime == "image/webp" else ".png"
     image_id = os.urandom(16).hex()
-    image_dir = store.files_dir / project_id
-    image_dir.mkdir(parents=True, exist_ok=True)
+    image_dir = prepare_project_folder(store, project_id)
     image_path = image_dir / f"{image_id}{ext}"
     image_path.write_bytes(content)
     preview = str(image_path)
@@ -2888,8 +2901,7 @@ def import_official_source(project_id: str, payload: OfficialURLInput) -> dict[s
     result = tools.fetch_official_notice(payload.url)
     if result.get("error"):
         raise HTTPException(status_code=422, detail=result["error"])
-    project_folder = store.files_dir / project_id
-    project_folder.mkdir(parents=True, exist_ok=True)
+    project_folder = prepare_project_folder(store, project_id)
     document_id = os.urandom(16).hex()
     stored_path = project_folder / f"{document_id}.txt"
     content = (
