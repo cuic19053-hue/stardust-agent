@@ -11,6 +11,7 @@ import socket
 import threading
 import time
 from contextlib import contextmanager
+from functools import partial
 from typing import Any
 
 from .storage import Store
@@ -1076,27 +1077,34 @@ class OllamaAgent:
                 "missing_fields": missing,
                 "notice": "依据不足，已生成待补充清单，没有编造项目事实。",
             }
-        def llm_caller(messages: list[dict[str, str]], options: dict[str, Any] | None = None) -> str:
-            opts = {"temperature": 0.2}
-            if options:
-                opts.update(options)
+        def llm_caller(messages: list[dict[str, str]], options: dict[str, Any] | None = None,
+                       *, reviewer: str | None = None) -> str:
+            opts = {"temperature": 0.0 if reviewer else 0.2, **(options or {})}
             schema = opts.pop("response_schema", None)
+            local_review = bool(schema and is_innovation and self.provider == "ollama")
+            if local_review:
+                # Bound the structured review independently of the student’s chapter length.
+                opts["num_predict"] = 1400
             resp = self._post(
                 "/api/chat",
                 {
-                    "model": self.model,
+                    "model": reviewer or self.model,
                     "messages": messages,
                     "stream": False,
                     "options": opts,
                     **({"format": schema} if schema else {}),
                 },
-                timeout=180,
+                timeout=60 if local_review else 180,
             )
-            self._record_usage(project_id, f"workflow:{section_id}", resp)
-            res_content = str(resp.get("message", {}).get("content", "")).strip()
-            if not res_content:
-                raise ModelUnavailable("模型没有生成章节正文，请重试。")
-            return res_content
+            stage = "critic" if reviewer else "workflow"
+            self._record_usage(project_id, f"{stage}:{section_id}", resp, model=reviewer or self.model)
+            message = resp.get("message", {})
+            if local_review and message.get("finish_reason") == "length":
+                raise ModelUnavailable("章节评审达到输出上限，请核对已生成的草稿。")
+            content = str(message.get("content", "")).strip()
+            if not content:
+                raise ModelUnavailable("模型没有返回内容。")
+            return content
 
         from .workflow import AgenticWorkflowEngine, ProjectBlackboard
 
@@ -1123,25 +1131,7 @@ class OllamaAgent:
         critic_model = os.environ.get("CRITIC_MODEL", "").strip()
         critic_caller = None
         if critic_model and critic_model != self.model:
-            def _critic_call(messages: list[dict[str, str]], options: dict[str, Any] | None = None) -> str:
-                opts = {"temperature": 0.0}
-                if options:
-                    opts.update(options)
-                schema = opts.pop("response_schema", None)
-                resp = self._post(
-                    "/api/chat",
-                    {
-                        "model": critic_model,
-                        "messages": messages,
-                        "stream": False,
-                        "options": opts,
-                        **({"format": schema} if schema else {}),
-                    },
-                    timeout=180,
-                )
-                self._record_usage(project_id, f"critic:{section_id}", resp, model=critic_model)
-                return str(resp.get("message", {}).get("content", "")).strip()
-            critic_caller = _critic_call
+            critic_caller = partial(llm_caller, reviewer=critic_model)
 
         public_context = self.tools.search_public_knowledge(project_id, title, top_k=6)
         guidance = registry.model_guidance(skill_id)
