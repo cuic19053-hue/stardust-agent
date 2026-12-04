@@ -96,6 +96,14 @@ def test_java_capability_scope_balances_and_existing_rpc_revokes(hardened_sql):
     assert json.loads(run(as_user(apply())))["applied"] is True
     assert json.loads(run(as_user(apply(key=SUBMIT_SECRET, dedicated=False))))["applied"] is True
     assert run("select count(*) from public.material_jobs") == "1"
+    # A direct scoped command must honor revocation of the dedicated public route.
+    run("revoke execute on function public.material_admit_innovation_job(jsonb,text,bigint) from authenticated;")
+    run(as_user(f"select material_private.innovation_admission('{json.dumps(ARGS)}','{JAVA}',200000);"), ok=False)
+    marked = {**ARGS, "required_micro_cny": 200000}
+    run(as_user(f"select public.material_jobs_api('innovation_submit','{json.dumps(marked)}','{JAVA}');"), ok=False)
+    run("revoke execute on function public.material_apply_innovation_job(jsonb,text) from authenticated;")
+    marked = {"project_id": "p", "id": ARGS["id"], "_innovation_apply": True}
+    run(as_user(f"select public.material_apply('{json.dumps(marked)}','{JAVA}');"), ok=False)
 
 
 def test_drift_blocks_every_ddl_change(hardened_sql):
@@ -106,3 +114,23 @@ def test_drift_blocks_every_ddl_change(hardened_sql):
       'unsupported type','unreviewed upstream change'); end $$;""")
     run(CAPABILITY, ok=False)
     assert run("select to_regclass('material_private.java_submission_capability') is null") == "t"
+
+
+def test_java_apply_keeps_december_revision_history_order(hardened_sql):
+    run = hardened_sql
+    prerequisites(run)
+    run(CAPABILITY)
+    run(f"insert into material_private.java_submission_capability(secret_hash) values (sha256(convert_to('{JAVA}','UTF8')))")
+    run("""update public.projects set state_json='{"outline_confirmed":true}',
+           outline_json='[{"id":"abstract"}]' where id='p'""")
+    revision = int(run("select material_revision from public.projects where id='p'"))
+    args = {**ARGS, "kind": "section", "target": "abstract",
+            "payload": {**ARGS["payload"], "platform": False, "base_revision": revision}}
+    assert json.loads(run(as_user(admit(args, reserve=0))))["status"] == "pending"
+    run("""update public.material_jobs set status='completed',result='{"content":"new"}'""")
+    args = {"project_id": "p", "id": ARGS["id"], "fields": {"sections": {"abstract": "new"}}}
+    apply_section = as_user(f"select public.material_apply_innovation_job('{json.dumps(args)}','{JAVA}');")
+    assert json.loads(run(apply_section))["applied"] is True
+    assert json.loads(run(apply_section))["applied"] is True
+    history = run(as_user("select source from public.material_revisions where project_id='p' order by id"))
+    assert history.splitlines() == ["before_replacement", "ai_generated"]

@@ -201,5 +201,7 @@ def test_generic_edge_payment_response_cannot_claim_zero_charge():
     job = {"payload": {"platform": True}}
     material_worker.MaterialBalanceRejected.check(httpx.Response(402, content=b"edge billing"), job)
     material_worker.MaterialBalanceRejected.check(httpx.Response(409, json={"detail":"积分不足"}), job)
-    with pytest.raises(material_worker.MaterialBalanceRejected):
-        material_worker.MaterialBalanceRejected.check(httpx.Response(402, json={"detail":"积分不足"}), job)
+    material_worker.MaterialBalanceRejected.check(httpx.Response(402, json={"detail": "费用待核对"}), job)
+    for detail in ("积分不足", "积分不足，本次模型请求未发送。"):
+        with pytest.raises(material_worker.MaterialBalanceRejected):
+            material_worker.MaterialBalanceRejected.check(httpx.Response(402, json={"detail": detail}), job)

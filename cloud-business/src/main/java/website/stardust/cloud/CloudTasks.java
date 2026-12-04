@@ -56,7 +56,7 @@ class CloudTasks {
     JsonNode admit(String token, String owner, ObjectNode args) {
         fields(args, "id", "project_id", "kind", "target", "idempotency", "payload", "section_evidence");
         String projectId = match(args, "project_id", ID);
-        text(args, "idempotency", 1, 120);
+        String requestKey = text(args, "idempotency", 1, 120);
         String id = match(args, "id", ID);
         String kind = match(args, "kind", "section|outline|plan|figure|export");
         String target = text(args, "target", 0, 80);
@@ -67,6 +67,15 @@ class CloudTasks {
         require(id.equals(payload.path("job_id").textValue()) &&
             projectId.equals(payload.path("project").path("id").textValue()));
         require(payload.path("project").isObject() && !payload.path("project").has("owner_id"));
+        // Resolve the caller's request key before checking a potentially stale snapshot.
+        ObjectNode lookup = JsonNodeFactory.instance.objectNode().put("project_id", projectId)
+            .put("idempotency", requestKey);
+        JsonNode existing = jobs(token, "find", lookup);
+        if (!existing.isNull()) {
+            if (!existing.path("id").isTextual() || !projectId.equals(existing.path("project_id").textValue()))
+                throw SupabaseClient.unavailable();
+            return existing;
+        }
         match(payload, "input_snapshot", "[a-f0-9]{20}");
         long revision = number(payload, "base_revision", 0);
         require(number(payload.path("project"), "material_revision", 0) == revision);
@@ -107,8 +116,6 @@ class CloudTasks {
             require(!payload.has("config") && !payload.has("config_ciphertext"));
         }
         require(payload.path("platform").isBoolean() && payload.get("platform").booleanValue() == preset);
-        payload.put("paid", modelCall).put("platform", preset).put("owner_id", owner);
-        ((ObjectNode) payload.get("project")).put("owner_id", owner);
         String root = owner + "/" + projectId + "/_material/" + id;
         require((root + ".zip").equals(payload.path("output_path").textValue()));
         if (payload.has("image_path")) require((root + "-image.png").equals(payload.get("image_path").textValue()));
@@ -117,6 +124,8 @@ class CloudTasks {
         require(evidence == null || (preset && kind.equals("section") && evidence.isBoolean()));
         long required = preset ? CloudTasksInference.required(project, kind, target, payload,
             evidence != null && evidence.booleanValue()) : 0;
+        payload.put("owner_id", owner).put("business_runtime", "spring-boot");
+        ((ObjectNode) project).put("owner_id", owner);
         args.put("required_micro_cny", required);
         JsonNode receipt = broker.submit(token, args);
         if (receipt == null || !receipt.isObject()) throw SupabaseClient.unavailable();
@@ -127,22 +136,14 @@ class CloudTasks {
 
     @PostMapping("/result")
     JsonNode result(@RequestHeader("Authorization") String authorization, @RequestBody ObjectNode args) {
-        return resultFor(CloudIdentity.token(authorization), args);
-    }
-
-    private JsonNode resultFor(String token, ObjectNode ids) {
-        fields(ids, "project_id", "id");
-        match(ids, "id", "[a-zA-Z0-9_-]{1,120}");
-        match(ids, "project_id", "[a-zA-Z0-9_-]{1,120}");
-        return jobs(token, "get", ids);
+        return lookup(authorization, "get", args);
     }
 
     @PostMapping("/apply")
     JsonNode apply(@RequestHeader("Authorization") String authorization, @RequestBody ObjectNode args) {
         fields(args, "project_id", "id", "revision", "fields");
-        String token = CloudIdentity.token(authorization);
         ObjectNode ids = args.deepCopy().retain("project_id","id");
-        JsonNode job = resultFor(token, ids);
+        JsonNode job = result(authorization, ids);
         if (!"completed".equals(job.path("status").asText()))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Task cannot be applied");
         JsonNode saved = job.path("result");
@@ -167,7 +168,7 @@ class CloudTasks {
             case "export" -> fields(content);
             default -> throw new ResponseStatusException(HttpStatus.CONFLICT, "Task cannot be applied");
         }
-        return broker.apply(token, args);
+        return broker.apply(CloudIdentity.token(authorization), args);
     }
 
     static JsonNode item(JsonNode items, String id) {

@@ -5,11 +5,13 @@
 !.env.example
 outputs/
 
-# Development-only files.
+# Spring services are packaged independently from the Vercel workbench.
 business/
 cloud-business/
 infra/cloud-business/
 server/java_chapter_worker.py
+
+# Development-only files.
 .agents/
 skills-lock.json
 .venv/

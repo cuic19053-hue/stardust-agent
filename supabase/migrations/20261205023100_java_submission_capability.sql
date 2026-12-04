@@ -12,7 +12,7 @@ begin
     ('material_private.submission_authorized(text)', 'd5cff4302dceb8dd48ea820f4a1c84bc924a572d93f7f4d1aec3e3effd4cd1c9')
   ) v(signature, expected) left join pg_catalog.pg_proc p on p.oid=to_regprocedure(v.signature)
   where encode(sha256(convert_to(p.prosrc,'UTF8')),'hex') is distinct from v.expected
-     or p.prosecdef is distinct from true or not ('search_path=""' = any(p.proconfig))
+     or p.prosecdef is distinct from true or p.proconfig is distinct from array['search_path=""']
  ) then raise exception 'protected material function baseline mismatch'; end if;
 end $guard$;
 
@@ -73,6 +73,9 @@ begin
                          or material_private.java_submission_authorized(p_secret)) then
     raise exception 'submission not authorized' using errcode='42501';
   end if;
+  perform material_private.require_innovation_execute(
+    'public.material_admit_innovation_job(jsonb,text,bigint)', 'public.material_jobs_api(text,jsonb,text)',
+    'material_private.innovation_admission(jsonb,text,bigint)');
   select * into p from public.projects where id=p_args->>'project_id' and owner_id=uid for update;
   if not found then raise exception 'project not owned' using errcode='42501'; end if;
   -- Scope before replay: an old receipt must not bypass the locked project's skill check.
@@ -135,9 +138,6 @@ begin
  -- The scoped command always performs admission, even when called directly.
  -- All insertion, sanitization and legacy commands below retain their original gates.
  if p_action='innovation_submit' then
-  perform material_private.require_innovation_execute(
-    'public.material_admit_innovation_job(jsonb,text,bigint)', 'public.material_jobs_api(text,jsonb,text)',
-    'material_private.innovation_admission(jsonb,text,bigint)');
   admission := material_private.innovation_admission(p_args,p_secret,(p_args->>'required_micro_cny')::bigint);
   if admission is not null then return admission; end if;
   p_action := 'submit';

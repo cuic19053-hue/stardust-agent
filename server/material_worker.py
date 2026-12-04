@@ -101,7 +101,9 @@ class MaterialBalanceRejected(RuntimeError):
             rejection = json.loads(response.content) if len(response.content) <= 512 else None
         except (ValueError, UnicodeError):
             return
-        if isinstance(rejection, dict) and rejection.get("detail") in ("积分不足", "可用积分不足"):
+        if isinstance(rejection, dict) and rejection.get("detail") in (
+            "积分不足", "可用积分不足", "积分不足，本次模型请求未发送。",
+        ):
             raise cls("积分不足，本次模型请求未发送。")
 
 

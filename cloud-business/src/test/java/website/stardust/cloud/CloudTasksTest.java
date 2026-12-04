@@ -104,6 +104,7 @@ class CloudTasksTest {
         assertEquals("j".repeat(32),params.get("p_secret").textValue());
         assertEquals(200_000,params.get("p_required").intValue());
         assertFalse(params.get("p_args").has("required_micro_cny"));
+        assertEquals("spring-boot", params.at("/p_args/payload/business_runtime").textValue());
         assertEquals(5_000_000,params.at("/p_args/payload/project/description").textValue().length());
     }
 
@@ -111,14 +112,33 @@ class CloudTasksTest {
         JsonNode receipt = JSON.objectNode().put("id", ID).put("status","completed");
         when(broker.submit(eq("jwt"),any())).thenReturn(receipt);
         assertEquals(receipt,tasks.admit("jwt",OWNER,submission("method","方法")));
-        verifyNoInteractions(client);
+        var ordered = inOrder(client, broker);
+        ordered.verify(client).rpc(eq("jwt"), eq("material_jobs_api"), any());
+        ordered.verify(broker).submit(eq("jwt"), any());
     }
 
-    @Test void rejectIdentityInjectionBeforeTrustedWrite() {
-        ObjectNode args = submission("method","方法");
-        ((ObjectNode)args.get("payload")).put("owner_id","other");
-        assertThrows(ResponseStatusException.class, () -> tasks.admit("jwt",OWNER,args));
+    @Test void replayUsesSameOwnerScopedFindAsLookupBeforeRevisionOrBalanceChecks() {
+        ObjectNode args = submission("method", "方法").put("idempotency", "second-key");
+        ((ObjectNode) args.get("payload")).put("base_revision", 99);
+        ObjectNode ids = JSON.objectNode().put("project_id", PROJECT).put("idempotency", "second-key");
+        ObjectNode params = JSON.objectNode().put("p_action", "find");
+        params.set("p_args", ids);
+        JsonNode original = JSON.objectNode().put("id", "c".repeat(32)).put("project_id", PROJECT)
+                .put("status", "completed");
+        when(client.rpc("jwt", "material_jobs_api", params)).thenReturn(original);
+
+        assertSame(original, tasks.admit("jwt", OWNER, args));
+        assertSame(original, tasks.lookup("Bearer jwt", "find", ids));
+        verify(client, times(2)).rpc("jwt", "material_jobs_api", params);
         verifyNoInteractions(broker);
+    }
+
+    @ParameterizedTest @ValueSource(strings={"owner_id", "business_runtime"})
+    void rejectServerOwnedPayloadFieldsBeforeLookupOrWrite(String field) {
+        ObjectNode args = submission("method","方法");
+        ((ObjectNode)args.get("payload")).put(field, "spring-boot");
+        assertThrows(ResponseStatusException.class, () -> tasks.admit("jwt",OWNER,args));
+        verifyNoInteractions(client, broker);
     }
 
     @Test void applyUsesImmutableContentAndScopedExistingTransaction() {
