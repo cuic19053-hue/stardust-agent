@@ -109,6 +109,7 @@
   let projectLoadRevision = 0;
   let projectListRevision = 0;
   let loadingProjectId = null;
+  const pendingProjectDeletes = new Set();
   // A sent message can finish after a disconnect. Keep it only in the current
   // tab, under its account and project, and never submit it automatically.
   const chatRecoveryStorageKey = "stardust-chat-recovery-v1";
@@ -226,6 +227,8 @@
 
   function clearInterruptedChatMessages() {
     chatRecoveryEpoch++;
+    pendingProjectDeletes.clear();
+    $("#toast")?.classList.add("hidden");
     projectListRevision++;
     state.projectsList = [];
     const search = $("#projectSearchInput");
@@ -332,14 +335,15 @@
     advisor_name: "指导教师",
   };
 
-  function toast(message, isError = false) {
+  function toast(message, isError = false, action = null) {
     const node = $("#toast");
     if (!node) return;
     node.textContent = message;
     node.classList.toggle("error", isError);
     node.classList.remove("hidden");
     clearTimeout(toast.timer);
-    toast.timer = setTimeout(() => node.classList.add("hidden"), 3800);
+    if (action) node.append(" ", action);
+    else toast.timer = setTimeout(() => node.classList.add("hidden"), 3800);
   }
 
   // Lightweight safe Markdown renderer for Stardust Agent message bubbles
@@ -423,9 +427,10 @@
     const type = response.headers.get("content-type") || "";
     const body = type.includes("application/json") ? await response.json() : await response.text();
     if (!response.ok) {
-      const detail = typeof body === "object" ? body.detail || body.error : body;
+      const detail = typeof body === "object" ? body?.detail || body?.error : body;
       const error = new Error(detail || `请求失败 (${response.status})`);
       error.status = response.status;
+      if (typeof body?.code === "string") error.code = body.code;
       throw error;
     }
     return body;
@@ -1356,7 +1361,7 @@
 
     for (const project of filtered) {
       const item = document.createElement("button");
-      item.className = `project-item ${state.project?.id === project.id ? "active" : ""}`;
+      item.className = `project-item ${(loadingProjectId || state.project?.id) === project.id ? "active" : ""}`;
 
       const body = document.createElement("div");
       body.className = "proj-body";
@@ -1378,19 +1383,9 @@
 
       const delBtn = document.createElement("span");
       delBtn.className = "proj-del-icon";
-      delBtn.innerHTML = "×";
-      delBtn.title = "删除此项目";
-      delBtn.addEventListener("click", async (e) => {
+      delBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        if (!confirm(`确定删除项目“${project.title}”吗？${state.cloudMode ? "历史加密备份可能长期保留已删除的数据。" : ""}`)) return;
-        try {
-          await api(`/api/projects/${project.id}`, { method: "DELETE" });
-          closeDeletedProject(project.id);
-          await refreshProjects();
-          toast("项目已删除。");
-        } catch (err) {
-          toast(err.message, true);
-        }
+        void deleteProject(project);
       });
 
       item.title = `${project.title || "项目"} (${project.state?.skill_name || "申报材料"})`;
@@ -1403,6 +1398,7 @@
       });
       list.append(item);
     }
+    syncProjectDeleteButtons();
   }
 
   async function refreshProjects() {
@@ -1432,6 +1428,7 @@
   }
 
   function showProject() {
+    syncProjectDeleteButtons();
     $("#welcome").classList.add("hidden");
     $("#createPanel").classList.add("hidden");
     $("#workspace").classList.remove("hidden");
@@ -6012,17 +6009,83 @@
     if (!dialog.open) dialog.showModal();
   }
 
-  async function deleteCurrentProject() {
-    if (!state.project || !confirm(`确定删除“${state.project.title}”及其材料吗？${state.cloudMode ? "历史加密备份可能长期保留已删除的数据。" : "删除后无法恢复。"}`)) return;
-    const projectId = state.project.id;
-    try {
-      await api(`/api/projects/${projectId}`, { method: "DELETE" });
-      closeDeletedProject(projectId);
-      await refreshProjects();
-      toast("项目和关联材料已从本机删除。");
-    } catch (error) {
-      toast(error.message, true);
+  function syncProjectDeleteButtons() {
+    const current = $("#deleteProjectBtn");
+    current.disabled = pendingProjectDeletes.has(state.project?.id);
+    current.textContent = current.disabled ? "正在删除…" : "删除档案";
+    for (const icon of $$(".proj-del-icon")) {
+      const pending = pendingProjectDeletes.has(icon.parentElement.dataset.id);
+      icon.textContent = pending ? "…" : "×";
+      icon.title = pending ? "正在删除此项目" : "删除此项目";
     }
+  }
+
+  async function requestProjectDeletion(url, epoch) {
+    try {
+      const receipt = await observeMaterialRequest(url, { method: "DELETE" }, 15000, "删除请求超时");
+      return { deleted: receipt?.deleted !== false };
+    } catch (error) {
+      if (epoch !== chatRecoveryEpoch) throw error;
+      if (error.status === 503 && error.code === "project_cleanup_pending") {
+        return { cleanupNotice: error.message };
+      }
+      if (error.status && error.status < 500 && ![404, 408].includes(error.status)) throw error;
+      // A lost receipt can follow a committed delete. Verify the original ID before discarding its drafts.
+      try {
+        await observeMaterialRequest(url, { cache: "no-store" }, 15000, "查询项目超时");
+      } catch (lookupError) {
+        if (lookupError.status === 404) return { observedAbsent: true };
+        throw new Error("暂时无法确认删除结果，请稍后刷新项目列表并重试。");
+      }
+      throw new Error("项目仍存在，请稍后重试删除。");
+    }
+  }
+
+  async function deleteProject(project, cleanupOnly = false) {
+    if (!project || pendingProjectDeletes.has(project.id)) return;
+    const { id, title } = project;
+    if (!cleanupOnly && !confirm(`确定删除“${title}”及其材料吗？${state.cloudMode ? "历史加密备份可能长期保留已删除的数据。" : "删除后无法恢复。"}`)) return;
+    const epoch = chatRecoveryEpoch;
+    function offerCleanupRetry(message) {
+      const retry = button("重试清理附件");
+      retry.onclick = () => {
+        if (epoch !== chatRecoveryEpoch) return;
+        retry.disabled = true;
+        void deleteProject({ id, title }, true);
+      };
+      toast(`“${title}”：${message}`, true, retry);
+    }
+    pendingProjectDeletes.add(id);
+    syncProjectDeleteButtons();
+    try {
+      const outcome = await requestProjectDeletion(`/api/projects/${id}`, epoch);
+      if (epoch !== chatRecoveryEpoch) return;
+      if (!cleanupOnly) {
+        closeDeletedProject(id);
+        try { if (localStorage.getItem(activeProjectKey) === id) localStorage.removeItem(activeProjectKey); } catch {}
+        state.projectsList = state.projectsList.filter(item => item.id !== id);
+        renderProjectList(state.projectsList, $("#projectSearchInput")?.value || "");
+        void refreshProjects();
+        void refreshChapterQuota();
+      }
+      if (outcome.cleanupNotice) offerCleanupRetry(outcome.cleanupNotice);
+      else if (cleanupOnly && outcome.observedAbsent) offerCleanupRetry("项目已不存在。");
+      else if (cleanupOnly && outcome.deleted) toast(`“${title}”的附件已清理。`);
+      else toast(`“${title}”${outcome.deleted ? "已删除" : "已不存在"}。`);
+    } catch (error) {
+      if (epoch !== chatRecoveryEpoch) return;
+      if (cleanupOnly) offerCleanupRetry(error.message);
+      else toast(`“${title}”：${error.message}`, true);
+    } finally {
+      if (epoch === chatRecoveryEpoch) {
+        pendingProjectDeletes.delete(id);
+        syncProjectDeleteButtons();
+      }
+    }
+  }
+
+  function deleteCurrentProject() {
+    return deleteProject(state.project);
   }
 
   function toggleChatColumn() {
