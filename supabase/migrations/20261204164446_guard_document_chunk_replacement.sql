@@ -69,7 +69,13 @@ reviewed as materialized (
   where d.confirmed and d.confirmation_origin = 'user' and d.kind <> 'template'
     and exists (select 1 from public.chunks c where c.document_id = d.id)
 )
+-- Legacy automatic confirmations remain stored but ineligible for retrieval.
+-- A later user review replaces those rows inside the review transaction.
 delete from public.chunks c where not exists (
+  select 1 from public.documents legacy
+  where legacy.id = c.document_id and legacy.project_id = c.project_id
+    and legacy.confirmed and legacy.confirmation_origin is distinct from 'user'
+) and not exists (
   select 1 from reviewed d cross join whitespace
   where d.id = c.document_id and d.project_id = c.project_id
     and strpos(d.body, nullif(btrim(regexp_replace(c.content collate "C", pattern, ' ', 'g')), '')) > 0

@@ -66,16 +66,23 @@ commit;
 insert into rag_chunk_embeddings select id,'bge-m3','old-model-revision',array_fill(0.25::real,array[1024])::vector from chunks;
 create temp table survivors as
   select c.id,to_jsonb(c) as chunk,to_jsonb(e) as embedding from chunks c join rag_chunk_embeddings e on e.chunk_id=c.id
-  where c.id in ('keep','foreign-valid');
+  where c.id in ('keep','foreign-valid','automatic');
 \ir ../../supabase/migrations/20261204164446_guard_document_chunk_replacement.sql
-select pg_temp.check((select count(*)=2 from chunks) and (select count(*)=2 from rag_chunk_embeddings)
-  and (select count(*)=2 from survivors s join chunks c on c.id=s.id join rag_chunk_embeddings e on e.chunk_id=c.id
-       where to_jsonb(c)=s.chunk and to_jsonb(e)=s.embedding), 'backfill preserves entire valid rows and vectors');
+select pg_temp.check((select count(*)=3 from chunks) and (select count(*)=3 from rag_chunk_embeddings)
+  and (select count(*)=3 from survivors s join chunks c on c.id=s.id join rag_chunk_embeddings e on e.chunk_id=c.id
+       where to_jsonb(c)=s.chunk and to_jsonb(e)=s.embedding), 'backfill preserves reviewed and hidden legacy rows with their vectors');
 select pg_temp.check(not has_function_privilege('anon','rag_replace_project_chunks(text,text,jsonb,bigint)','execute')
   and not has_function_privilege('anon','rag_replace_project_chunks(text,text,jsonb)','execute'), 'RPC grants');
 
 set role authenticated;
 set request.jwt.claim.sub='00000000-0000-0000-0000-000000000001';
+select pg_temp.check(not exists(select from rag_project_search('p', array['auto']) where document_id='auto'),
+                     'preserved automatic confirmation stays unsearchable');
+select rag_apply_document_review('auto',0,'fresh evidence','ready',true,pg_temp.batch('fresh-auto','fresh evidence'));
+select pg_temp.check(not exists(select from chunks where id='automatic')
+  and exists(select from rag_project_search('p', array['fresh']) where id=md5('fresh-auto')),
+  'explicit review replaces the hidden legacy index');
+
 update documents set extraction_warning='metadata only' where id='d';
 select pg_temp.check(exists(select from chunks where id='keep'), 'metadata-only update preserves index');
 update documents set extracted_text='A' where id='d';
@@ -181,5 +188,5 @@ select dblink_disconnect('worker');
 update documents set confirmed=true where id='d';
 reset role;
 select pg_temp.check(not exists(select from chunks where document_id='d')
-  and (select array_agg(chunk_id)=array['foreign-valid'] from rag_chunk_embeddings), 'no resurrection or orphan vectors');
+  and (select count(*)=2 and bool_and(chunk_id in ('foreign-valid', md5('fresh-auto'))) from rag_chunk_embeddings), 'no resurrection or orphan vectors');
 \echo document chunk consistency SQL checks passed

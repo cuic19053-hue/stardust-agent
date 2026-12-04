@@ -75,3 +75,22 @@ def test_upgrade_removes_obsolete_chunks_but_keeps_valid_citations_and_vectors(m
                       VALUES ('obsolete', ?, ?, '已被更正的文字', '片段 2', '访谈.txt', datetime('now'))""", (project, doc))
     for _ in range(2):
         assert Store(store.data_dir).chunks_for_project(project) == original
+
+
+def test_upgrade_keeps_legacy_automatic_chunks_hidden_until_explicit_review(material):
+    store, project, _, _, _ = material
+    doc = store.add_document(project, "旧表.txt", "unused", "source", "text/plain")["id"]
+    store.update_document_extraction(doc, "旧索引", "ready", confirmed=True)
+    store.replace_chunks(doc, [{"content": "旧索引", "source_ref": "表 1", "embedding": [0.4]}])
+    with store.connect() as db:
+        db.execute("DELETE FROM local_schema_migrations WHERE name='invalidate_stale_chunks'")
+        before = dict(db.execute("SELECT * FROM chunks WHERE document_id=?", (doc,)).fetchone())
+    reopened = Store(store.data_dir)
+    with reopened.connect() as db:
+        assert dict(db.execute("SELECT * FROM chunks WHERE document_id=?", (doc,)).fetchone()) == before
+    assert doc not in {c["document_id"] for c in reopened.chunks_for_project(project)}
+    reviewer = reopened.get_document(doc)
+    reopened.apply_document_review(doc, reviewer["review_revision"], "新证据", "ready", True,
+                                   [{"content": "新证据", "source_ref": "新表格"}])
+    assert [(c["content"], c["source_ref"]) for c in reopened.chunks_for_project(project)
+            if c["document_id"] == doc] == [("新证据", "新表格")]

@@ -445,6 +445,10 @@ class Store:
                                     AND EXISTS (SELECT 1 FROM chunks c WHERE c.document_id=d.id)
                               )
                               DELETE FROM chunks WHERE NOT EXISTS (
+                                  SELECT 1 FROM documents legacy WHERE legacy.id=chunks.document_id
+                                    AND legacy.project_id=chunks.project_id AND legacy.confirmed=1
+                                    AND legacy.confirmation_origin IS NOT 'user'
+                              ) AND NOT EXISTS (
                                   SELECT 1 FROM reviewed d WHERE d.id=chunks.document_id AND d.project_id=chunks.project_id
                                     AND instr(d.body, nullif(normalized_passage(chunks.content), ''))>0
                               )""")
