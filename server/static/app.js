@@ -228,6 +228,7 @@
   function clearInterruptedChatMessages() {
     chatRecoveryEpoch++;
     pendingProjectDeletes.clear();
+    projectUploads.clear();
     $("#toast")?.classList.add("hidden");
     projectListRevision++;
     state.projectsList = [];
@@ -1453,6 +1454,7 @@
   }
 
   function closeDeletedProject(projectId) {
+    projectUploads.delete(projectId);
     loadInterruptedChatMessages();
     interruptedChatMessages.delete(projectId);
     recoveredChatInputs.delete(projectId);
@@ -1516,7 +1518,7 @@
         state.privateRagConsentProjectId = null;
         if ($("#privateRagConsent")) $("#privateRagConsent").checked = false;
         $("#privateRagResults")?.replaceChildren();
-        $("#uploadResult").classList.add("hidden");
+        restoreProjectUpload(projectId);
         clearExportArtifacts({ preserveRecovery: true });
         if (mobileLayout?.matches) showMobileWorkspaceView("chat");
       }
@@ -1577,6 +1579,7 @@
       if (state.llmConfig.provider === "preset") void loadUserBalance();
     } catch (error) {
       if (revision === projectLoadRevision) toast(error.message, true);
+      return false;
     } finally {
       if (revision === projectLoadRevision) loadingProjectId = null;
     }
@@ -2008,73 +2011,148 @@
     uploadLimitMB, oversizedUploadError, uploadFilesToCloud, cloudUploadIntent, uploadResumable,
   } = window.MaterialUpload.create({ state, api: (...args) => api(...args) });
 
-  async function uploadFiles(fileList, kind = state.uploadKind, fromChat = false) {
+  const projectUploads = new Map();
+
+  function setUploadControls(busy) {
+    state.uploading = busy;
+    for (const selector of ["#chooseFileBtn", "#chatAttachBtn", "#mobileCameraBtn"]) {
+      const control = $(selector);
+      if (control) control.disabled = busy;
+    }
+  }
+
+  function showUploadProgress(message) {
+    const status = $("#uploadResult");
+    status.textContent = message;
+    status.classList.remove("hidden", "error");
+  }
+
+  function restoreProjectUpload(projectId) {
+    const batch = projectUploads.get(projectId);
+    setUploadControls(Boolean(batch?.busy));
+    if (batch?.items) renderUploadResult(batch.items);
+    else if (batch?.busy) showUploadProgress(batch.progress);
+    else {
+      $("#uploadResult").replaceChildren();
+      $("#uploadResult").classList.add("hidden");
+    }
+  }
+
+  function uploadOutcome(item) {
+    if (item.save_status === "unknown") return "saveUnknown";
+    const saved = typeof item.document?.id === "string" && item.document.id.trim() !== "";
+    if (item.processing_status === "unknown") return saved ? "processingUnknown" : "saveUnknown";
+    if (item.save_status === "failed" || (typeof item.error === "string" && item.error)) return "failed";
+    return saved && !item.error ? "success" : "saveUnknown";
+  }
+
+  function alignUploadReceipts(files, receipts) {
+    const items = files.map(file => ({ document: { original_name: file.name }, save_status: "unknown" }));
+    if (!Array.isArray(receipts)) return items;
+    const names = files.map(file => file.name);
+    const returnedNames = receipts.map(item => item?.document?.original_name);
+    const aligned = receipts.length === files.length && returnedNames.every((name, i) => !name || name === names[i]);
+    let next = 0;
+    for (const receipt of receipts) {
+      if (next >= files.length) break;
+      const name = receipt?.document?.original_name;
+      if (typeof name !== "string" || !name) {
+        next++; // An unreadable entry still occupies one position in the ordered batch.
+        continue;
+      }
+      const index = names.indexOf(name, next);
+      if (index < 0) continue;
+      if (!aligned) {
+        // With fewer receipts for a repeated name, even a valid document ID cannot identify its input file.
+        const copies = names.filter(candidate => candidate === name).length;
+        if (copies > 1 && copies !== returnedNames.filter(candidate => candidate === name).length) continue;
+      }
+      if (uploadOutcome(receipt) !== "saveUnknown") items[index] = receipt;
+      next = index + 1;
+    }
+    return items;
+  }
+
+  function uploadItemLabel(item) {
+    const name = item.document?.original_name || "文件";
+    switch (uploadOutcome(item)) {
+      case "saveUnknown": return `${name} — 保存结果待确认，请先核对材料列表。`;
+      case "processingUnknown": return `${name} — 已保存，识别进度待确认。`;
+      case "failed": {
+        const status = item.document?.id ? "已保存，识别失败" : "上传失败";
+        return `${name} — ${status}${item.error ? "：" + item.error : ""}`;
+      }
+      default: return `${name} — 上传成功`;
+    }
+  }
+
+  async function uploadFiles(fileList, kind = state.uploadKind, fromChat = false, input = $(fromChat ? "#chatFileInput" : "#fileInput")) {
+    // The handlers snapshot the FileList before clearing the originating picker.
+    if (input) input.value = "";
     const view = currentProjectView();
     if (!view.active() || !fileList.length) return;
-    if (state.uploading) return toast("材料正在上传，请稍候。", true);
+    const projectId = view.id;
+    if (projectUploads.get(projectId)?.busy) return toast("材料正在上传，请稍候。", true);
     if (fileList.length > 12) return toast("一次最多上传 12 个文件。", true);
     const sizeError = oversizedUploadError(fileList);
     if (sizeError) {
-      renderUploadResult(Array.from(fileList).filter(file => file.size > uploadLimitMB() * 1_000_000)
-        .map(file => ({ document: { original_name: file.name }, error: sizeError })));
-      $("#fileInput").value = "";
-      $("#chatFileInput").value = "";
+      const items = fileList.filter(file => file.size > uploadLimitMB() * 1_000_000)
+        .map(file => ({ document: { original_name: file.name }, error: sizeError }));
+      projectUploads.set(projectId, { items });
+      renderUploadResult(items);
       return toast(sizeError, true);
     }
-    const projectId = view.id;
-    const form = new FormData();
-    for (const file of fileList) form.append("files", file);
-    const names = fileList.map((file) => file.name);
-    const query = new URLSearchParams({ kind });
-    state.uploading = true;
-    const cameraButton = $("#mobileCameraBtn");
-    if (cameraButton) cameraButton.disabled = true;
-    $("#chooseFileBtn").disabled = true;
-    $("#chatAttachBtn").disabled = true;
-    const status = $("#uploadResult");
-    status.replaceChildren();
-    status.textContent = "正在上传并识别材料，请稍候…";
-    status.classList.remove("hidden", "error");
+
+    const batch = { busy: true, progress: "正在上传并识别材料，请稍候…" };
+    projectUploads.set(projectId, batch);
+    restoreProjectUpload(projectId);
+    if (fromChat) toast(batch.progress);
+    const current = () => projectUploads.get(projectId) === batch && chatProjectIsActive(projectId);
+    const reportProgress = message => {
+      batch.progress = message;
+      if (current()) showUploadProgress(message);
+    };
+    let refreshDocuments = true;
     try {
-      toast(state.cloudMode ? "正在安全上传并识别材料…" : "正在本机识别文件…");
-      const reportProgress = message => { if (view.active()) status.textContent = message; };
+      const form = new FormData();
+      for (const file of fileList) form.append("files", file);
       const result = state.cloudMode
         ? await uploadFilesToCloud(fileList, kind, projectId, false, reportProgress)
-        : await api(`/api/projects/${projectId}/documents?${query}`, { method: "POST", body: form });
-      const failed = (result.documents || []).filter((d) => d.error);
-      const uploaded = (result.documents || []).filter((d) => !d.error);
-      if (!view.active()) return;
-      await loadProject(projectId);
-      if (!view.active()) return;
-      renderUploadResult(result.documents || []);
-      toast(failed.length ? "有文件处理失败，请查看上传结果。" : `上传成功：${uploaded.length} 个文件，可预览并核对文字。`, failed.length > 0);
-      const firstDocument = (result.documents || []).find((item) => item.document?.id);
-      if (firstDocument) void previewDocument(firstDocument.document, true);
-      if (fromChat && uploaded.length) {
-        const labels = { source: "项目信息材料", template: "学校申报模板", official: "学校通知（待核验）", photo: "实验 / 调研照片" };
-        const successfulNames = uploaded.map((item) => item.document?.original_name).filter(Boolean);
-        await sendChat(
-          undefined,
-          `我刚上传了${labels[kind] || "材料"}：${(successfulNames.length ? successfulNames : names).join("、")}。请告诉我下一步怎么处理。`
-        );
-      }
-      if (fromChat && failed.length && view.active()) {
-        appendMessage("assistant", `以下文件未能完成处理：\n${failed.map((item) =>
-          `${item.document?.original_name || "文件"}：${item.error}`
-        ).join("\n")}\n请查看项目材料区的上传结果后重试。`);
-      }
+        : await api(`/api/projects/${projectId}/documents?${new URLSearchParams({ kind })}`, { method: "POST", body: form });
+      batch.items = alignUploadReceipts(fileList, result?.documents);
     } catch (error) {
-      if (!view.active()) return;
-      renderUploadResult(names.map((name) => ({ document: { original_name: name }, error: error.message })));
-      toast(error.message, true);
-      if (fromChat) appendMessage("assistant", `上传没有完成：${error.message}`);
-    } finally {
-      state.uploading = false;
-      if (cameraButton) cameraButton.disabled = false;
-      $("#chooseFileBtn").disabled = false;
-      $("#chatAttachBtn").disabled = false;
-      $("#fileInput").value = "";
-      $("#chatFileInput").value = "";
+      // With no definitive receipt, a server-side write may already have completed.
+      const uncertain = ["TypeError", "AbortError", "SyntaxError"].includes(error.name) || error.status === 408 || error.status >= 500;
+      refreshDocuments = uncertain;
+      batch.items = fileList.map(file => ({
+        document: { original_name: file.name }, error: error.message, save_status: uncertain ? "unknown" : "failed",
+      }));
+    }
+
+    batch.busy = false;
+    if (projectUploads.get(projectId) !== batch) return;
+    if (state.project?.id === projectId) setUploadControls(false);
+    if ((loadingProjectId || state.project?.id) !== projectId) return;
+
+    // A slow or failed read cannot hold the picker or change a per-file receipt.
+    const reloading = refreshDocuments ? loadProject(projectId).catch(() => false) : null;
+    if (current()) renderUploadResult(batch.items);
+    const refreshFailed = (await reloading) === false;
+    if (!current()) return;
+    if (refreshFailed) renderUploadResult(batch.items, true);
+    if (!view.active()) return;
+    const successful = batch.items.filter(item => uploadOutcome(item) === "success");
+    const issues = batch.items.filter(item => uploadOutcome(item) !== "success");
+    if (refreshFailed) toast("已保留上传结果，材料列表刷新失败。", true);
+    else if (issues.length) toast("请查看每个文件的上传结果。", true);
+    else toast(`上传成功：${successful.length} 个文件，可预览并核对文字。`);
+    if (!issues.length && !refreshFailed && successful[0]?.document?.id) void previewDocument(successful[0].document, true);
+
+    if (fromChat && issues.length) appendMessage("assistant", issues.map(uploadItemLabel).join("\n"));
+    if (fromChat && successful.length) {
+      const labels = { source: "项目信息材料", template: "学校申报模板", official: "学校通知（待核验）", photo: "实验 / 调研照片" };
+      const names = successful.map(item => item.document.original_name);
+      await sendChat(undefined, `我刚上传了${labels[kind] || "材料"}：${names.join("、")}。请告诉我下一步怎么处理。`);
     }
   }
 
@@ -2084,29 +2162,36 @@
     return ".docx,.pdf,.txt,.md,.png,.jpg,.jpeg,.webp";
   }
 
-  function renderUploadResult(items) {
+  function renderUploadResult(items, refreshFailed = false) {
     const box = $("#uploadResult");
     box.replaceChildren();
-    const failed = items.filter((item) => item.error);
+    const counts = { success: 0, failed: 0, saveUnknown: 0, processingUnknown: 0 };
+    for (const item of items) counts[uploadOutcome(item)]++;
     const title = document.createElement("strong");
+    const summary = [`${counts.success} 个成功`, `${counts.failed} 个处理失败`];
+    if (counts.saveUnknown) summary.push(`${counts.saveUnknown} 个保存结果待确认`);
+    if (counts.processingUnknown) summary.push(`${counts.processingUnknown} 个识别进度待确认`);
     title.textContent = items.length
-      ? `上传结果：${items.length - failed.length} 个成功，${failed.length} 个处理失败`
+      ? `上传结果：${summary.join("，")}`
       : "未收到上传结果，请重试。";
     box.append(title);
     box.classList.remove("hidden");
-    box.classList.toggle("error", failed.length > 0 || !items.length);
+    box.classList.toggle("error", refreshFailed || counts.success !== items.length || !items.length);
+    if (refreshFailed) {
+      const note = document.createElement("div");
+      note.textContent = "材料列表刷新失败，请重新打开项目查看最新列表。";
+      box.append(note);
+    }
     for (const item of items) {
       const row = document.createElement("div");
       row.className = "upload-result-item";
       const label = document.createElement("span");
       const saved = Boolean(item.document?.id);
-      label.textContent = `${item.document?.original_name || "文件"} — ${
-        item.error ? `${saved ? "已保存，识别失败" : "上传失败"}：${item.error}` : "上传成功"
-      }`;
+      label.textContent = uploadItemLabel(item);
       row.append(label);
       if (saved) {
         const preview = button("预览", "button button-small button-secondary");
-        preview.addEventListener("click", () => void previewDocument(item.document));
+        preview.addEventListener("click", () => void previewDocument(item.document, false, item.processing_status));
         row.append(preview);
       }
       box.append(row);
@@ -2141,7 +2226,7 @@
     return response.blob();
   }
 
-  async function previewDocument(doc, justUploaded = false) {
+  async function previewDocument(doc, justUploaded = false, processingStatus = null) {
     const dialog = $("#documentPreviewDialog");
     clearDocumentPreview();
     const version = documentPreviewVersion;
@@ -2150,7 +2235,8 @@
     const extension = doc.original_name.split(".").pop().toLowerCase();
     $("#documentPreviewTitle").textContent = doc.original_name;
     const failed = doc.extraction_status === "error";
-    status.textContent = failed
+    status.textContent = processingStatus === "unknown" || doc.extraction_status === "pending" ? "已保存，识别进度待确认。"
+      : failed
       ? `原文件已保存，但文字识别失败：${doc.extraction_warning || "请重新上传可复制文字的版本，或手动补充文字。"}`
       : `${justUploaded ? "上传成功 · " : ""}${doc.kind === "template" ? "学校模板" : doc.confirmed ? "材料已入库并建立检索" : "材料已保存，识别文字待核对"}。`;
     $("#reviewDocumentBtn").onclick = () => {
@@ -2263,6 +2349,7 @@
       const badge = document.createElement("span");
       badge.className = `doc-state ${doc.confirmed ? "confirmed" : ""}`;
       badge.textContent = doc.extraction_status === "error" ? "已保存 · 识别失败"
+        : doc.extraction_status === "pending" ? "已保存，识别进度待确认"
         : doc.kind === "template" ? "已上传 · 模板" : doc.confirmed ? "已上传 · 已入库" : "已上传 · 待核对";
       top.append(type, name, badge);
       card.append(top);
@@ -6213,8 +6300,7 @@
     const cameraInput = $("#mobileCameraInput");
     $("#mobileCameraBtn").addEventListener("click", () => cameraInput.click());
     cameraInput.addEventListener("change", () => {
-      void uploadFiles([...cameraInput.files]);
-      cameraInput.value = "";
+      void uploadFiles([...cameraInput.files], state.uploadKind, false, cameraInput);
     });
   }
 
@@ -6358,7 +6444,7 @@
     $("#dropZone").addEventListener("drop", (event) => {
       event.preventDefault();
       event.currentTarget.classList.remove("dragover");
-      uploadFiles([...event.dataTransfer.files]);
+      uploadFiles([...event.dataTransfer.files], state.uploadKind, false, null);
     });
     $("#editFactsBtn").addEventListener("click", () => {
       $("#factsEditor").classList.toggle("hidden");

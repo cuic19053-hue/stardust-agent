@@ -1786,39 +1786,163 @@ test("a >4.5 MB file uses 6 MiB TUS chunks, then small registration and processi
   const h = cloudHarness();
   const file = new File([new Uint8Array(7 * 1024 * 1024)], "report.pdf", { lastModified: 1 });
   const calls = [];
+  let id;
   h.ui.setApi(async (url, options) => {
     calls.push({ url, options });
-    if (url.endsWith("/from-storage")) return { documents: [{ document: { id: "b".repeat(32), original_name: file.name } }] };
-    return { documents: [{ document: { id: "b".repeat(32), original_name: file.name, confirmed: true } }] };
+    if (url.endsWith("/from-storage")) {
+      id = JSON.parse(options.body).document_id;
+      return { documents: [{ document: { id, original_name: file.name } }] };
+    }
+    return { documents: [{ document: { id, original_name: file.name, extraction_status: "ready" } }] };
   });
   const result = await h.ui.uploadFilesToCloud([file], "source");
   assert.equal(result.documents.length, 1);
+  assert.equal(result.documents[0].document.extraction_status, "ready");
   assert.equal(h.uploads[0].options.chunkSize, 6 * 1024 * 1024);
   assert.equal(h.uploads[0].options.uploadDataDuringCreation, false);
   assert.equal(h.uploads[0].Authorization, "Bearer user-jwt");
   assert.equal(JSON.parse(calls[0].options.body).process_now, false);
   assert.ok(calls[0].options.body.length < 1000);
-  assert.match(calls[1].url, /\/documents\/b+\/process$/);
+  assert.equal(calls[1].url, `/api/documents/${id}/process`);
 });
 
-test("parse timeouts retain the acknowledged document and never delete uploaded bytes", async () => {
-  const h = cloudHarness();
-  h.ui.setApi(async (url) => {
-    if (url.endsWith("/from-storage")) return { documents: [{ document: { id: "b".repeat(32), original_name: "report.pdf" } }] };
-    throw new Error("HTTP 504");
+for (const [label, status, detail, unknown] of [
+  ["network interruption", undefined, "Failed to fetch", true],
+  ["timeout without status", undefined, "响应超时", true],
+  ["request timeout", 408, "请求超时", true],
+  ["gateway failure", 504, "上游超时", true],
+  ["wrapped registration outage", 422, "云端材料登记失败：无法连接 Supabase 云端数据库。", true],
+  ["unreadable response reported by the server", 503, "材料登记结果待确认", true],
+  ["unprocessable request", 422, "请求失败 (422)", false],
+  ["forbidden", 403, "项目不属于当前账号", false],
+  ["invalid fields", 422, "请求字段格式不正确，请检查输入。", false],
+]) {
+  test(`cloud registration classifies ${label} after dispatch`, async () => {
+    const h = cloudHarness();
+    const calls = [];
+    h.ui.setApi(async url => {
+      calls.push(url);
+      throw Object.assign(new Error(detail), { status });
+    });
+    const { documents: [item] } = await h.ui.uploadFilesToCloud([new File(["x"], "notes.txt")], "source");
+    assert.deepEqual(calls, [`/api/projects/${h.ui.state.project.id}/documents/from-storage`]);
+    assert.equal(item.save_status === "unknown", unknown);
+    assert.equal(item.document.original_name, "notes.txt");
+    assert.equal(item.document.id, undefined);
+    assert.ok(item.error);
   });
-  const result = await h.ui.uploadFilesToCloud([new File(["pdf"], "report.pdf")], "source");
-  assert.equal(result.documents[0].document.id, "b".repeat(32));
-  assert.match(result.documents[0].error, /原文件已保存/);
-});
+}
 
-test("registration failure reuses the completed object rather than uploading/deleting it again", async () => {
+test("incomplete cloud registration keeps the intent for a same-file retry", async () => {
   const h = cloudHarness();
   const file = new File(["test"], "report.pdf", { lastModified: 3 });
-  h.ui.setApi(async () => { throw new Error("HTTP 504"); });
-  await h.ui.uploadFilesToCloud([file], "source");
-  await h.ui.uploadFilesToCloud([file], "source");
+  const intent = await h.ui.cloudUploadIntent(file, "source", h.ui.state.project.id);
+  const saved = { id: intent.documentId, original_name: file.name };
+  const calls = [];
+  const receipts = [{}, { documents: [{ document: { id: "different" } }] }, { documents: [{ document: saved }] }];
+  h.ui.setApi(async (url, options) => {
+    calls.push(url);
+    if (url.endsWith("/from-storage")) {
+      assert.equal(JSON.parse(options.body).document_id, saved.id);
+      return receipts.shift();
+    }
+    return { documents: [{ document: { ...saved, extraction_status: "ready" } }] };
+  });
+  for (let i = 0; i < 2; i++) {
+    const { documents: [item] } = await h.ui.uploadFilesToCloud([file], "source");
+    assert.equal(item.save_status, "unknown");
+    assert.equal(item.document.id, undefined);
+    assert.equal(JSON.parse(h.context.localStorage.getItem(intent.key)).uploaded, true);
+  }
+  const result = await h.ui.uploadFilesToCloud([file], "source");
+  assert.equal(result.documents[0].document.extraction_status, "ready");
+  assert.equal(h.context.localStorage.getItem(intent.key), null);
   assert.equal(h.uploads.length, 1);
+  const register = `/api/projects/${h.ui.state.project.id}/documents/from-storage`;
+  assert.deepEqual(calls, [register, register, register, `/api/documents/${saved.id}/process`]);
+});
+
+for (const [label, process] of [
+  ["timeout without status", () => { throw new Error("HTTP 504"); }],
+  ["missing receipt", () => ({})],
+  ["another document", () => ({ documents: [{ document: { id: "different", extraction_status: "ready" } }] })],
+  ["no processing outcome", saved => ({ documents: [{ document: saved }] })],
+]) {
+  test(`cloud processing ${label} keeps the registered original available for preview`, async () => {
+    const h = cloudHarness();
+    const file = new File(["pdf"], "report.pdf");
+    const intent = await h.ui.cloudUploadIntent(file, "source", h.ui.state.project.id);
+    const saved = { id: intent.documentId, original_name: file.name, storage_path: intent.storagePath };
+    const calls = [];
+    h.ui.setApi(async url => {
+      calls.push(url);
+      if (url.endsWith("/from-storage")) return { documents: [{ document: saved }] };
+      return process(saved);
+    });
+    const { documents: [item] } = await h.ui.uploadFilesToCloud([file], "source");
+    assert.equal(item.processing_status, "unknown");
+    assert.equal(item.save_status, undefined);
+    assert.equal(item.document, saved);
+    assert.match(item.error, /原文件已保存/);
+    assert.equal(h.uploads.length, 1);
+    assert.deepEqual(calls, [`/api/projects/${h.ui.state.project.id}/documents/from-storage`, `/api/documents/${saved.id}/process`]);
+  });
+}
+
+test("cloud processing preserves the server's per-document extraction error", async () => {
+  const h = cloudHarness();
+  let item;
+  h.ui.setApi(async (url, options) => {
+    if (url.endsWith("/from-storage")) {
+      const document = { id: JSON.parse(options.body).document_id, original_name: "invalid.pdf" };
+      item = { document: { ...document, extraction_status: "error" }, error: "无法读取 PDF", chunk_count: 0 };
+      return { documents: [{ document }] };
+    }
+    return { documents: [item] };
+  });
+  const result = await h.ui.uploadFilesToCloud([new File(["x"], "invalid.pdf")], "source");
+  assert.equal(result.documents[0], item);
+});
+
+test("cloud chat attachments show both unknown outcomes and preview only the saved original", async () => {
+  const h = cloudHarness();
+  h.context.FormData = FormData;
+  h.context.URLSearchParams = URLSearchParams;
+  h.ui.setLoadProject(async () => true);
+  const requests = [];
+  const fetched = [];
+  const original = new File(["original"], "saved.pdf");
+  h.context.fetch = async url => {
+    fetched.push(url);
+    return { ok: true, headers: new Headers({ "Content-Type": "application/json" }), blob: async () => original };
+  };
+  let savedId;
+  let storagePath;
+  h.ui.setApi(async (url, options) => {
+    requests.push(url);
+    if (url.endsWith("/from-storage")) {
+      const body = JSON.parse(options.body);
+      if (body.original_name !== original.name) throw new SyntaxError("Incomplete JSON");
+      savedId = body.document_id;
+      storagePath = body.storage_path;
+      return { documents: [{ document: { id: savedId, storage_path: storagePath } }] };
+    }
+    throw new TypeError("Failed to fetch");
+  });
+  await h.ui.uploadFiles([new File(["first"], "unknown.pdf"), original], "source", true);
+  const [summary, uncertain, saved] = h.element("#uploadResult").children;
+  assert.match(summary.textContent, /0 个成功.*1 个保存结果待确认.*1 个识别进度待确认/);
+  assert.equal(uncertain.children.length, 1);
+  assert.match(saved.children[0].textContent, /saved.pdf/);
+  assert.equal(h.element("#documentPreviewDialog").open, false);
+  saved.children[1].click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.element("#documentPreviewDialog").open, true);
+  assert.match(h.element("#documentPreviewStatus").textContent, /识别进度待确认/);
+  assert.equal(h.uploads.length, 2);
+  const register = `/api/projects/${h.ui.state.project.id}/documents/from-storage`;
+  assert.deepEqual(requests, [register, register, `/api/documents/${savedId}/process`]);
+  assert.deepEqual(fetched, ["/uploads/health", "/uploads/health", `/uploads/object/${storagePath}`]);
 });
 
 test("resume fingerprint is scoped to user/project/kind and samples file contents", async () => {
@@ -2683,7 +2807,11 @@ test("a project switch suppresses pending cloud upload progress", async () => {
     h.element("#uploadResult").textContent = placeholder;
     return { ok: true, headers: new Headers({ "Content-Type": "application/json" }) };
   };
-  h.ui.setApi(async () => ({ documents: [{ document: doc }] }));
+  let id;
+  h.ui.setApi(async (url, options) => {
+    if (url.endsWith("/from-storage")) id = JSON.parse(options.body).document_id;
+    return { documents: [{ document: { ...doc, id } }] };
+  });
   await h.ui.uploadFiles([new File(["abc"], "毕业材料.pdf")]);
   assert.equal(h.element("#uploadResult").textContent, placeholder);
 });
@@ -2701,11 +2829,12 @@ test("a small direct upload retains its object identity after an unacknowledged 
       if (registrations.length === 1) throw new Error("响应超时");
       return { documents: [{ document: { id } }] };
     }
-    return { documents: [{ document: { id: registrations.at(-1) } }] };
+    return { documents: [{ document: { id: registrations.at(-1), extraction_status: "ready" } }] };
   });
   const file = new File(["附件"], "甲项目.txt", { lastModified: 9 });
   const first = await h.ui.uploadFilesToCloud([file], "source");
   assert.match(first.documents[0].error, /响应超时/);
+  assert.equal(first.documents[0].save_status, "unknown");
   const second = await h.ui.uploadFilesToCloud([file], "source");
   assert.equal(second.documents[0].document.id, registrations[0]);
   assert.equal(uploads.length, 1);
@@ -2749,7 +2878,12 @@ for (const sameFile of [true, false]) {
       download: async () => ({ data: new Blob([sameFile ? "abc" : "xyz"]) }),
     }) };
     const calls = [];
-    h.ui.setApi(async url => { calls.push(url); return { documents: [{ document: doc }] }; });
+    let id;
+    h.ui.setApi(async (url, options) => {
+      calls.push(url);
+      if (url.endsWith("/from-storage")) id = JSON.parse(options.body).document_id;
+      return { documents: [{ document: { ...doc, id } }] };
+    });
     const result = await h.ui.uploadFilesToCloud([file], "source");
     assert.equal(calls.length, sameFile ? 2 : 0);
     assert.equal(Boolean(result.documents[0].error), !sameFile);
