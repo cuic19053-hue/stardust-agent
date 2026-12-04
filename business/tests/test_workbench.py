@@ -9,6 +9,7 @@ import time
 import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
@@ -36,6 +37,12 @@ def password():
 
 @pytest.fixture
 def workbench(tmp_path, password):
+    with running_workbench(tmp_path, password) as clients:
+        yield clients
+
+
+@contextmanager
+def running_workbench(tmp_path, password, limit=1, ollama_host=None):
     jar = ROOT / "business/target/innovation-business-0.1.0.jar"
     if not jar.is_file():
         pytest.skip("build the Java workbench jar to run its cross-service acceptance tests")
@@ -44,7 +51,7 @@ def workbench(tmp_path, password):
     gateway_token, token = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG", "TMPDIR") if k in os.environ}
     env.update(PROPOSAL_AGENT_DATA_DIR=str(tmp_path), STARDUST_PORT=str(port), STARDUST_PYTHON_PORT=str(backend),
-               STARDUST_CHAPTER_LIMIT="1", PYTHONPATH=os.pathsep.join(map(str, (ROOT, ROOT / "server"))))
+               STARDUST_CHAPTER_LIMIT=str(limit), PYTHONPATH=os.pathsep.join(map(str, (ROOT, ROOT / "server"))))
     java = java_executable()
     with (tmp_path / "process.log").open("w+") as log:
         def spawn(args, **extra):
@@ -74,6 +81,9 @@ def workbench(tmp_path, password):
                     pytest.fail(log.read()[-5000:])
                 assert student.get("/api/config").json()["java_chapters"]
                 assert httpx.get(f"http://127.0.0.1:{backend}/api/config").status_code == 403
+                if ollama_host is not None:
+                    processes.append(spawn([sys.executable, str(ROOT / "server/java_chapter_worker.py")],
+                                           STARDUST_WORKER_TOKEN=token, OLLAMA_HOST=ollama_host))
                 yield student, worker, store
         finally:
             for process in processes:
