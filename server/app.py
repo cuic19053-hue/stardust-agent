@@ -360,6 +360,13 @@ async def validation_error(request: Request, exc: RequestValidationError):
 
 @app.middleware("http")
 async def require_supabase_session(request: Request, call_next):
+    gateway_token = os.environ.get("STARDUST_LOCAL_GATEWAY_TOKEN")
+    if gateway_token:
+        import secrets
+        if CLOUD_MODE or not secrets.compare_digest(
+            request.headers.get("x-stardust-gateway", "").encode(), gateway_token.encode()
+        ):
+            return JSONResponse({"detail": "请从本地 Java 工作台进入。"}, status_code=403)
     path = request.url.path
     allowed_path = bool(
         request.method == "PATCH" and re.fullmatch(r"/api/documents/[a-f0-9]{32}/confirm", path)
@@ -632,6 +639,8 @@ def app_config() -> dict[str, Any]:
     )
     return {
         "cloud_mode": CLOUD_MODE,
+        **({"java_chapters": True, "java_chapter_model": agent.model}
+           if not CLOUD_MODE and os.environ.get("STARDUST_LOCAL_GATEWAY_TOKEN") else {}),
         "supabase_url": SUPABASE_URL if CLOUD_MODE else "",
         "supabase_publishable_key": SUPABASE_PUBLISHABLE_KEY if CLOUD_MODE else "",
         "turnstile_site_key": TURNSTILE_SITE_KEY,

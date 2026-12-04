@@ -1,0 +1,225 @@
+"""HTTP acceptance against a built Java jar, real FastAPI, and a temporary SQLite workspace."""
+import io
+import os
+import secrets
+import socket
+import subprocess
+import sys
+import time
+import uuid
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import httpx
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "server"))
+
+from business.run import java_executable
+from java_chapter_worker import deliver, generate, run_once, save_receipt
+from proposal.storage import Store
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+@pytest.fixture
+def password():
+    return secrets.token_urlsafe(18)
+
+
+@pytest.fixture
+def workbench(tmp_path, password):
+    jar = ROOT / "business/target/innovation-business-0.1.0.jar"
+    if not jar.is_file():
+        pytest.skip("build the Java workbench jar to run its cross-service acceptance tests")
+    store = Store(tmp_path)
+    port, backend = free_port(), free_port()
+    gateway_token, token = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+    env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG", "TMPDIR") if k in os.environ}
+    env.update(PROPOSAL_AGENT_DATA_DIR=str(tmp_path), STARDUST_PORT=str(port), STARDUST_PYTHON_PORT=str(backend),
+               STARDUST_CHAPTER_LIMIT="1", PYTHONPATH=os.pathsep.join(map(str, (ROOT, ROOT / "server"))))
+    java = java_executable()
+    with (tmp_path / "process.log").open("w+") as log:
+        def spawn(args, **extra):
+            return subprocess.Popen(args, cwd=ROOT, env={**env, **extra}, stdout=log, stderr=subprocess.STDOUT)
+        api = spawn([sys.executable, "-m", "uvicorn", "app:app", "--port", str(backend)], STARDUST_LOCAL_GATEWAY_TOKEN=gateway_token)
+        processes = [api]
+        base = f"http://127.0.0.1:{port}"
+        try:
+            gateway = spawn([java, "-jar", str(jar)], STARDUST_PASSWORD=password,
+                            STARDUST_WORKER_TOKEN=token, STARDUST_LOCAL_GATEWAY_TOKEN=gateway_token)
+            processes.append(gateway)
+            with httpx.Client(base_url=base, auth=("student", password), timeout=45, trust_env=False) as student, \
+                 httpx.Client(base_url=base, auth=("worker", token), timeout=45, trust_env=False) as worker:
+                for _ in range(100):
+                    try:
+                        if student.get("/api/config").json().get("java_chapters"):
+                            break
+                    except (ValueError, httpx.TransportError):
+                        pass
+                    if api.poll() is not None or gateway.poll() is not None:
+                        break
+                    time.sleep(0.2)
+                else:
+                    pytest.fail("gateway did not become ready")
+                if api.poll() is not None or gateway.poll() is not None:
+                    log.seek(0)
+                    pytest.fail(log.read()[-5000:])
+                assert student.get("/api/config").json()["java_chapters"]
+                assert httpx.get(f"http://127.0.0.1:{backend}/api/config").status_code == 403
+                yield student, worker, store
+        finally:
+            for process in processes:
+                process.terminate()
+            for process in processes:
+                process.wait(timeout=15)
+
+
+def project_with_material(student):
+    assert student.get("/").status_code == 200
+    project = student.post("/api/projects", json={"title": "校园图书馆座位观察", "skill_id": "innovation-research"}).raise_for_status().json()
+    base = "/api/projects/" + project["id"]
+    content = "项目拟通过人工计数记录校园图书馆座位使用情况，比较工作日和周末的空座数量。"
+    upload = student.post(base + "/documents", files={"files": ("项目说明.txt", content.encode(), "text/plain")})
+    doc = upload.raise_for_status().json()["documents"][0]["document"]
+    student.patch("/api/documents/" + doc["id"] + "/confirm", json={"confirmed": True}).raise_for_status()
+    student.put(base + "/facts", json={"method": content, "problem": "图书馆空座时段待核实"}).raise_for_status()
+    student.put(base + "/outline", json={"outline": [{"id": "six", "title": "研究方法"}]}).raise_for_status()
+    return base
+
+
+def submit(student, chapter, key, model=""):
+    return student.post(chapter + "/generate", headers={"Idempotency-Key": key}, json={
+        "llm_config": {"provider": "ollama", "model": model}}).raise_for_status().json()["job_id"]
+
+
+def test_duplicate_submission_receipt_conflict_and_word(workbench, tmp_path):
+    student, worker, store = workbench
+    base = project_with_material(student)
+    chapter = base + "/sections/six"
+    assert student.post("/internal/chapters/claim").status_code == 403
+    assert worker.get(base).status_code == 403
+    assert student.post(chapter + "/generate", headers={"Origin": "https://example.org"}).status_code == 403
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        jobs = list(pool.map(lambda key: submit(student, chapter, key), ["a", "a", "b", "c"]))
+    assert len(set(jobs)) == 1
+    job = jobs[0]
+    assert student.get("/api/innovation/quota").json() == {"limit": 1, "held": 1, "spent": 0}
+    task = worker.post("/internal/chapters/claim").raise_for_status().json()
+    assert task["payload"]["chunks"]
+    assert worker.post("/internal/chapters/claim").status_code == 204
+    manual = "手动确认的定稿内容，仅按观察记录统计座位。"
+    student.put(chapter, json={"content": manual}).raise_for_status()
+    # Model has already finished. Re-deliver the same on-disk receipt after a lost acknowledgement.
+    draft = "模型给出的备选版本。"
+    save_receipt(tmp_path, task, "completed", {"content": draft})
+    receipt = tmp_path / (job + ".json")
+    saved = receipt.read_bytes()
+    deliver(worker, receipt)
+    receipt.write_bytes(saved)
+    deliver(worker, receipt)
+    status = student.get(chapter + "/jobs/" + job).raise_for_status().json()
+    assert status["result"]["conflict_status"] == "user_edit_preserved"
+    assert student.get(base).json()["sections"]["six"] == manual
+    versions = student.get(chapter + "/versions").json()["versions"]
+    assert sum(v["id"] == job and v["content"] == draft for v in versions) == 1
+    assert submit(student, chapter, "b") == job
+    assert student.post(chapter + "/generate", json={}).status_code == 402
+    assert student.get("/api/innovation/quota").json() == {"limit": 1, "held": 0, "spent": 1}
+    exported = student.post(base + "/export", json={}).raise_for_status().json()
+    binary = student.get(exported["download_url"]).raise_for_status().content
+    with zipfile.ZipFile(io.BytesIO(binary)) as docx:
+        xml = docx.read("word/document.xml").decode()
+    assert manual in xml and draft not in xml
+
+
+@pytest.mark.skipif(not os.environ.get("STARDUST_TEST_MODEL"), reason="requires a named local Ollama model")
+def test_real_ollama_returns_usage(workbench, tmp_path):
+    student, worker, store = workbench
+    base = project_with_material(student)
+    chapter = base + "/sections/six"
+    job = submit(student, chapter, uuid.uuid4().hex, os.environ["STARDUST_TEST_MODEL"])
+    task = worker.post("/internal/chapters/claim").raise_for_status().json()
+    output = generate(task, tmp_path / "snapshot")
+    assert output["content"].strip() and not output.get("requires_student_input")
+    assert output["usage"]["grand_total_tokens"] > 0
+    save_receipt(tmp_path, task, "completed", output)
+    deliver(worker, tmp_path / (job + ".json"))
+    assert student.get(chapter + "/jobs/" + job).json()["status"] == "completed"
+    assert store.get_token_stats(task["project_id"])["grand_total_tokens"] == output["usage"]["grand_total_tokens"]
+
+
+def test_expired_lease_recovers_without_running_the_model_again(workbench, tmp_path):
+    student, worker, store = workbench
+    chapter = project_with_material(student) + "/sections/six"
+    job = submit(student, chapter, "first")
+    task = worker.post("/internal/chapters/claim").raise_for_status().json()
+    with store.connect() as db:
+        db.execute("UPDATE java_chapter_jobs SET deadline=0 WHERE id=?", (job,))
+    status_url = chapter + "/jobs/" + job
+    assert student.get(status_url).json()["status"] == "needs_review"
+    assert worker.post("/internal/chapters/claim").status_code == 204
+    assert submit(student, chapter, "retry") == job
+    save_receipt(tmp_path, task, "completed", {"content": "已恢复的回执"})
+    deliver(worker, tmp_path / (job + ".json"))
+    assert student.get(status_url).json()["result"]["material_applied"]
+    assert student.get("/api/innovation/quota").json()["spent"] == 1
+
+
+def test_release_and_cancel(workbench, tmp_path):
+    student, worker, _ = workbench
+    chapter = project_with_material(student) + "/sections/six"
+    job = submit(student, chapter, "uncertain")
+    task = worker.post("/internal/chapters/claim").json()
+    save_receipt(tmp_path, task, "needs_review", {})
+    deliver(worker, tmp_path / (job + ".json"))
+    cancel = chapter + "/jobs/" + job + "/cancel"
+    assert student.post(cancel).status_code == 409
+    assert student.post(cancel, params={"release_uncertain": "true"}).raise_for_status().json()["cancelled"]
+    second = submit(student, chapter, "new-intent")
+    assert second != job
+    student.post(chapter + "/jobs/" + second + "/cancel").raise_for_status()
+    assert student.get("/api/innovation/quota").json() == {"limit": 1, "held": 0, "spent": 0}
+
+
+@pytest.mark.skipif(not os.environ.get("STARDUST_TEST_CHROME"), reason="requires Chrome executable")
+def test_existing_workbench_generate_edit_download(workbench, password, tmp_path):
+    from playwright.sync_api import expect, sync_playwright
+
+    student, worker, _ = workbench
+    project_with_material(student)
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.environ["STARDUST_TEST_CHROME"])
+        page = browser.new_page(http_credentials={"username": "student", "password": password},
+                                viewport={"width": 1440, "height": 960})
+        page.add_init_script("localStorage.setItem('stardust_onboarding_dismissed','1')")
+        page.goto(str(student.base_url), wait_until="domcontentloaded")
+        page.locator('[data-target="draft-panel"]').click()
+        panel = page.locator("#draft-panel")
+        expect(panel.locator("#javaChapterQuota")).to_contain_text("剩余 1 次")
+        with page.expect_response(lambda r: r.url.endswith("/six/generate") and r.status == 202):
+            panel.get_by_role("button", name="生成草稿", exact=True).click()
+        generated = "通过人工计数比较工作日和周末的空座数量。"
+        assert run_once(worker, tmp_path, lambda *_: {"content": generated})
+        editor = panel.locator("textarea").first
+        expect(editor).to_have_value(generated, timeout=12000)
+        expect(panel.locator("#javaChapterQuota")).to_contain_text("剩余 0 次")
+        if not editor.is_visible():
+            panel.locator("#toggleAllSectionsBtn").click()
+        manual = "学生定稿：分时段观察并保留原始计数记录。"
+        editor.fill(manual)
+        with page.expect_response(lambda r: r.url.endswith("/sections/six") and r.request.method == "PUT" and r.ok):
+            panel.get_by_role("button", name="保存", exact=True).click()
+        page.locator('[data-target="finish-panel"]').click()
+        with page.expect_download() as event:
+            page.locator("#exportBtn").click()
+        with zipfile.ZipFile(event.value.path()) as docx:
+            assert manual in docx.read("word/document.xml").decode()
+        browser.close()

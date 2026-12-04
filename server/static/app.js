@@ -3751,6 +3751,70 @@
     }
   }
 
+  async function refreshChapterQuota() {
+    const badge = $("#javaChapterQuota");
+    const active = state.javaChapters && state.project && (state.project.state?.skill_id ?? "innovation-research") === "innovation-research";
+    badge?.classList.toggle("hidden", !active);
+    if (!active || !badge) return;
+    try {
+      const { limit, held, spent } = await api("/api/innovation/quota");
+      badge.textContent = `本地生成剩余 ${Math.max(0, limit - held - spent)} 次 · 预留 ${held} 次`;
+    } catch {
+      badge.textContent = "本地生成额度暂不可用";
+    }
+  }
+
+  const chapterRecovery = window.DraftRecovery.create("stardust-chapter:", chatRecoveryOwner);
+  const chapterAttempts = new Map();
+
+  function pendingChapter(chapter) {
+    return chapterAttempts.get(chapter) || chapterRecovery.read(chapter);
+  }
+
+  function rememberChapter(chapter, attempt) {
+    if (attempt) chapterAttempts.set(chapter, attempt);
+    else chapterAttempts.delete(chapter);
+    chapterRecovery.write(chapter, attempt);
+  }
+
+  async function generateWorkbenchChapter(projectId, sectionId, progress) {
+    const chapter = `/api/projects/${projectId}/sections/${sectionId}`;
+    if (!state.javaChapters || (state.project?.state?.skill_id ?? "innovation-research") !== "innovation-research") {
+      return observeMaterialRequest(chapter + "/generate", { method: "POST" }, 180000, SECTION_WAIT_NOTICE);
+    }
+    const attempt = pendingChapter(chapter) || { key: crypto.randomUUID() };
+    if (!attempt.job) {
+      rememberChapter(chapter, attempt);
+      try {
+        const response = await observeMaterialRequest(chapter + "/generate", {
+          method: "POST", headers: { "Idempotency-Key": attempt.key },
+        }, 20000, SECTION_WAIT_NOTICE);
+        attempt.job = response.job_id;
+        rememberChapter(chapter, attempt);
+      } catch (error) {
+        if ([400, 402, 404, 413, 422].includes(error.status)) rememberChapter(chapter, null);
+        throw error;
+      }
+    }
+    void refreshChapterQuota();
+    for (let poll = 0; poll < 150; poll++) {
+      const job = await observeMaterialRequest(chapter + "/jobs/" + attempt.job, {}, 15000, SECTION_STATUS_NOTICE);
+      if (job.status === "completed") {
+        rememberChapter(chapter, null);
+        void refreshChapterQuota();
+        return job.result;
+      }
+      if (["failed", "cancelled", "needs_review"].includes(job.status)) {
+        if (job.status !== "needs_review") rememberChapter(chapter, null);
+        void refreshChapterQuota();
+        throw new Error(job.error_message || "章节任务未完成");
+      }
+      progress?.(job.status === "pending" ? "已排队" : "模型生成中");
+      await new Promise(resolve => setTimeout(resolve, 1500));
+    }
+    throw new Error(SECTION_WAIT_NOTICE);
+  }
+
   const SECTION_WAIT_NOTICE = "等待时间过长，当前章节可能仍在后台处理，结果和费用状态尚未确认。请先刷新项目、查看任务和费用，再决定是否重新生成；系统不会自动重复提交。";
   const SECTION_STATUS_NOTICE = "暂时无法获取后台任务状态，任务可能仍在进行；请先查看任务和费用，不要重复生成。";
 
@@ -3853,8 +3917,7 @@
           break;
         }
         const result = worker ? await window.MaterialPilot.section(section.id, null)
-          : await observeMaterialRequest(`/api/projects/${projectId}/sections/${section.id}/generate`,
-              { method: "POST" }, 180000, SECTION_WAIT_NOTICE);
+          : await generateWorkbenchChapter(projectId, section.id);
         if (!isCurrent()) { stopped = "已切换项目，停止后续章节"; break; }
         if (result?.status === "processing") {
           stopped = "当前章节仍在后台处理，请先查看任务状态；已停止后续章节，未重复提交";
@@ -3980,6 +4043,7 @@
   ]);
 
   function renderSections() {
+    void refreshChapterQuota();
     syncBatchGenerateLabel();
     const root = $("#draftSections");
     sectionEdits.detachEditors();
@@ -4036,6 +4100,7 @@
       copy.title = "复制本章节草稿正文到剪贴板";
 
       const generationLabel = () => hasPendingMaterialJob(boundProjectId, "section", section.id)
+        || (state.javaChapters && pendingChapter(`/api/projects/${boundProjectId}/sections/${section.id}`))
         ? "查看上次生成任务" : "生成草稿";
       const generate = button(generationLabel(), "button button-small button-secondary");
       const save = button("保存", "button button-small button-primary");
@@ -4326,8 +4391,9 @@
           const worker = await shouldUseMaterialJob(generationProjectId, "section", section.id);
           if (!mayRetainResult() || !currentEditor()) return;
           let result = worker ? await window.MaterialPilot.section(section.id, editor)
-            : await observeMaterialRequest(`/api/projects/${generationProjectId}/sections/${section.id}/generate`,
-                { method: "POST" }, 180000, SECTION_WAIT_NOTICE);
+            : await generateWorkbenchChapter(generationProjectId, section.id, label => {
+                if (currentEditor()) statusPill.textContent = label;
+              });
           if (!mayRetainResult()) return;
           if (result && result.status === "processing" && result.job_id) {
             statusPill.textContent = "✦ 后台生成中…";
@@ -6010,6 +6076,7 @@
     void loadSkills().catch(() => console.warn("赛道目录暂不可用，可稍后重试"));
     void loadPresetModelsAndPlans();
     const config = await api("/api/config");
+    state.javaChapters = Boolean(config.java_chapters);
     $("#privateRagSettings")?.classList.toggle("hidden", !config.private_embedding_configured);
     $("#deleteCloudModelConfigBtn")?.classList.toggle("hidden", !config.cloud_mode);
     $("#syncCloudModelConfigBtn")?.classList.toggle("hidden", !config.cloud_mode);
@@ -6035,7 +6102,7 @@
     }
     if (!config.preset_enabled && state.llmConfig.provider === "preset") {
       storeLlmConfig({ provider: config.cloud_mode ? "openai_compatible" : "ollama",
-        model: config.cloud_mode ? "" : "qwen2.5:7b", base_url: "", api_key: "" });
+        model: config.cloud_mode ? "" : (config.java_chapter_model || "qwen2.5:7b"), base_url: "", api_key: "" });
     }
     if (!config.preset_enabled) {
       $("#providerPreset")?.closest(".model-provider-option")?.classList.add("hidden");

@@ -6,6 +6,8 @@
 outputs/
 
 # Development-only files.
+business/
+server/java_chapter_worker.py
 .agents/
 skills-lock.json
 .venv/
