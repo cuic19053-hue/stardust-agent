@@ -1836,10 +1836,12 @@ class Store:
 
     def list_section_versions(self, project_id: str, section_id: str, limit: int = 10) -> list[dict[str, Any]]:
         with self.connect() as db:
+            # Older Java receipts use fractional UTC seconds; Python saves have second precision.
+            # The insertion order resolves their true order within the same second.
             rows = db.execute(
                 """SELECT * FROM section_versions
                 WHERE project_id=? AND section_id=?
-                ORDER BY created_at DESC, rowid DESC LIMIT ?""",
+                ORDER BY substr(created_at,1,19) DESC, rowid DESC LIMIT ?""",
                 (project_id, section_id, max(1, min(limit, 50))),
             ).fetchall()
         results = []

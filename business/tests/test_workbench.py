@@ -140,6 +140,63 @@ def test_duplicate_submission_receipt_conflict_and_word(workbench, tmp_path):
     assert manual in xml and draft not in xml
 
 
+def test_unconfirmed_uploads_do_not_consume_the_chapter_input_budget(workbench, tmp_path):
+    student, worker, store = workbench
+    base = project_with_material(student)
+    project_id = base.rsplit("/", 1)[-1]
+    # Extraction can retain up to one million characters per file before student confirmation.
+    text = "未经核对的识别结果。" * 90_000
+    for i in range(5):
+        name = f"待校对{i}.txt"
+        doc = store.add_document(project_id, name, str(tmp_path / name), "material", "text/plain")
+        store.update_document_extraction(doc["id"], text, "ready")
+    job = submit(student, base + "/sections/six", "confirmed-inputs")
+    task = worker.post("/internal/chapters/claim").raise_for_status().json()
+    assert task["id"] == job
+    pending = [doc for doc in task["payload"]["documents"] if not doc["confirmed"]]
+    assert len(pending) == 5 and all(not doc["extracted_text"] for doc in pending)
+    assert task["payload"]["chunks"]
+    assert store.get_document(pending[0]["id"])["extracted_text"] == text
+
+
+@pytest.mark.parametrize("change", ["withdraw", "correct", "delete", "add_confirmed", "new_student_instruction"])
+def test_material_change_during_generation_preserves_current_chapter(workbench, tmp_path, change):
+    student, worker, store = workbench
+    base = project_with_material(student)
+    chapter = base + "/sections/six"
+    manual = "当前正文，等待核对研究材料。"
+    student.put(chapter, json={"content": manual}).raise_for_status()
+    job = submit(student, chapter, "before-material-change")
+    task = worker.post("/internal/chapters/claim").raise_for_status().json()
+    source = task["payload"]["chunks"][0]["document_id"]
+    document_url = "/api/documents/" + source
+    if change == "new_student_instruction":
+        store.add_message(task["project_id"], "user", "不要再引用我上传的材料。")
+    elif change == "delete":
+        student.delete(document_url).raise_for_status()
+    elif change == "add_confirmed":
+        added = student.post(base + "/documents", files={"files": (
+            "补充观察.txt", "本轮还需对照图书馆实际开门时间进行计数。".encode(), "text/plain",
+        )}).raise_for_status().json()["documents"][0]["document"]
+        student.patch("/api/documents/" + added["id"] + "/confirm", json={"confirmed": True}).raise_for_status()
+    elif change == "correct":
+        student.patch(document_url + "/confirm", json={
+            "confirmed": True, "corrected_text": "更正：研究只纳入工作日的人工计数记录。",
+        }).raise_for_status()
+    else:
+        student.patch(document_url + "/confirm", json={"confirmed": False}).raise_for_status()
+
+    draft = "根据提交时的旧材料生成的草稿。"
+    save_receipt(tmp_path, task, "completed", {"content": draft})
+    deliver(worker, tmp_path / (job + ".json"))
+    result = student.get(chapter + "/jobs/" + job).raise_for_status().json()["result"]
+    assert result["alternative_version_id"] == job
+    assert not result.get("material_applied")
+    assert student.get(base).raise_for_status().json()["sections"]["six"] == manual
+    versions = student.get(chapter + "/versions").raise_for_status().json()["versions"]
+    assert any(v["id"] == job and v["content"] == draft and v["source"] == "ai_generated_alternative" for v in versions)
+
+
 @pytest.mark.skipif(not os.environ.get("STARDUST_TEST_MODEL"), reason="requires a named local Ollama model")
 def test_real_ollama_returns_usage(workbench, tmp_path):
     student, worker, store = workbench

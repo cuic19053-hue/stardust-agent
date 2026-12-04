@@ -161,7 +161,9 @@ def test_generation_acknowledgement_lost_after_commit_preserves_the_model_result
 
 def test_local_version_history_orders_timestamps_that_share_a_second(chapter, monkeypatch):
     from proposal import storage
-    monkeypatch.setattr(storage, "utc_now", lambda: "2026-11-27T00:00:00+00:00")
+    # Historical Java receipts and Python saves use different UTC formats.
+    times = iter(("2026-11-26T23:59:59.999999999Z", "2026-11-27T00:00:00.215Z", "2026-11-27T00:00:00+00:00"))
+    monkeypatch.setattr(storage, "utc_now", lambda: next(times))
     store, _, p = chapter
     for text in ("旧稿", "恢复前的手稿", "最新正文"):
         store.save_section_version(p["id"], "project_info", text)
