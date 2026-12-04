@@ -550,3 +550,25 @@ def test_worker_fallback_settles_official_receipt(api, monkeypatch, gateway_stat
     assert len({row["request_id"] for _, row in money}) == 1
     assert money[-1][1] == {"request_id": money[0][1]["request_id"], "amount": 968,
                             "provider_id": "deepseek_test-receipt"}
+
+
+def test_java_insufficient_balance_stops_before_inference(api, monkeypatch):
+    client, _, project = api
+    setup_proxy(monkeypatch, {"id": JOB_ID, "project_id": project["id"], "owner_id": OWNER_ID,
+                              "kind": "section", "payload": {"paid": True, "platform": True}})
+    monkeypatch.setattr(app, "_platform_bundle_ready", lambda **_: True)
+    monkeypatch.setenv("WOPALLY_MODEL_BASE_URL", "https://example.test/v1")
+    monkeypatch.setenv("WOPALLY_WORKBENCH_API_KEY", "synthetic-key")
+    monkeypatch.setenv("WOPALLY_WORKBENCH_API_KEY_ID", "17")
+
+    def refused(_bridge, action, **_args):
+        assert action == "reserve"
+        raise app.MaterialWorkerBridgeError("worker operation unavailable", 402)
+
+    monkeypatch.setattr(app.MaterialWorkerBridge, "worker_rpc", refused)
+    monkeypatch.setattr(app, "wopally_urlopen", lambda *_a, **_kw: pytest.fail("unexpected model call"))
+    response = client.post("/api/material/internal/model", headers=auth_headers(), json={
+        "job_id": JOB_ID, "lease": LEASE, "request_body": {"messages": [], "stream": False},
+    })
+    assert response.status_code == 402
+    assert "积分不足" in response.json()["detail"]

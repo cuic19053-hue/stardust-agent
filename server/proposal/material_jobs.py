@@ -13,6 +13,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from . import cloud_business
 from .materials import MaterialConflict
 
 PUBLIC = ("id", "project_id", "kind", "target", "status", "step", "result", "error", "created_at", "updated_at")
@@ -31,6 +32,34 @@ def material_submit_secret() -> str:
     if len(secret) < 32 or secret != secret.strip():
         raise MaterialSecurityUnavailable("材料服务暂不可用，请稍后重试。")
     return secret
+
+
+def innovation_snapshot(payload):
+    project = payload.get("project")
+    if not isinstance(project, dict) or not isinstance(project.get("state"), dict):
+        return False
+    from .skills import normalize_skill_id
+    return normalize_skill_id(project["state"].get("skill_id", "innovation-research")) == "innovation-research"
+
+
+def section_evidence_available(snapshot, target):
+    # Mirror the frozen Worker retriever: exact cached query or lexical matches in
+    # user-confirmed non-template chunks. A boolean is sufficient for admission.
+    from .project_writing import project_sources_allowed
+    from .retrieval import _iter_tokens, _tokens, section_material_query
+    if not project_sources_allowed(snapshot.get("messages", []), ""):
+        return False
+    query = section_material_query(snapshot["project"], target)
+    cached = snapshot.get("private_retrieval") or {}
+    if cached.get("query") == query and isinstance(cached.get("result"), dict):
+        return bool(cached["result"].get("results"))
+    documents = {d["id"] for d in snapshot.get("documents", []) if d.get("confirmed")
+                 and d.get("confirmation_origin") == "user" and d.get("kind") != "template"}
+    terms = _tokens(query)
+    return bool(terms) and any(
+        chunk["document_id"] in documents and not terms.isdisjoint(_iter_tokens(chunk["content"]))
+        for chunk in snapshot.get("chunks", [])
+    )
 
 
 def public_job(job):
@@ -59,6 +88,29 @@ class MaterialJobs:
 
     def call(self, action: str, **args):
         if self.cloud:
+            if cloud_business.enabled():
+                if action in {"list", "find", "cancel"}:
+                    return self._java(action, args)
+                if action == "get":
+                    return self._java("result", args)
+                if action == "raw":
+                    # Private snapshots and signed storage paths stay in the existing server-only reader.
+                    raw = self._trusted_rpc("material_jobs_api", {"p_action": "raw", "p_args": args})
+                    if raw and innovation_snapshot(raw["payload"]):
+                        receipt = self._java("result", args)
+                        return {**receipt, "payload": raw["payload"]} if receipt else None
+                    return raw
+                if action == "submit":
+                    snapshot = args["payload"]
+                    project = snapshot["project"]
+                    if innovation_snapshot(snapshot):
+                        # Authenticated identity is set by Java. Do not forward identity assertions.
+                        job_input = {k: v for k, v in snapshot.items() if k != "owner_id"}
+                        job_input["project"] = {k: v for k, v in project.items() if k != "owner_id"}
+                        submission = {**args, "payload": job_input}
+                        if args["kind"] == "section" and snapshot.get("platform"):
+                            submission["section_evidence"] = section_evidence_available(snapshot, args["target"])
+                        return self._java("submit", submission)
             payload = {"p_action": action, "p_args": args}
             if action in TRUSTED_ACTIONS:
                 return self._trusted_rpc("material_jobs_api", payload)
@@ -105,6 +157,18 @@ class MaterialJobs:
             db.execute("UPDATE material_jobs SET body=? WHERE id=?", (json.dumps(body), body["id"]))
             return public_job(body)
 
+    def _java(self, action, args):
+        try:
+            return cloud_business.call("/v1/tasks/" + action, args, token=self.store._identity()["access_token"])
+        except cloud_business.CloudBusinessError as exc:
+            if exc.status == 409:
+                raise MaterialConflict("任务或材料版本已变化，请刷新后核对。") from None
+            if exc.status in {401, 402, 403, 404, 422}:
+                # The bridge returns only public, curated details.
+                from fastapi import HTTPException
+                raise HTTPException(exc.status, "积分不足" if exc.status == 402 else str(exc)) from None
+            raise MaterialSecurityUnavailable("材料任务服务暂不可用，请稍后核对。") from None
+
     def submit(self, project_id, kind, target, payload, idempotency):
         if kind not in {"section", "figure", "export", "outline", "plan"} or not idempotency:
             raise ValueError("任务类型或幂等编号无效")
@@ -146,6 +210,8 @@ class MaterialJobs:
         args = {"id": job["id"], "project_id": job["project_id"],
                 "revision": job["payload"]["base_revision"], "fields": fields}
         if self.cloud:
+            if cloud_business.enabled() and innovation_snapshot(job["payload"]):
+                return self._java("apply", args)
             result = self._trusted_rpc("material_apply", {"p_args": args})
             return result
         with self.store.connect() as db:

@@ -1,0 +1,87 @@
+# Stardust cloud business service
+
+The workbench runs on Vercel. Its server calls `https://moblm.com/stardust-business/v1/…` over TLS. Nginx maps this prefix to the Spring Boot service at `127.0.0.1:18091/v1/…`. Only the host exposes `GET /health` on the loopback listener. The business location accepts JSON envelopes up to 16 MiB.
+
+## Build and verify the release
+
+Build the `cloud-business` module on JDK 21 targeting Java 17. From the repository root:
+
+```sh
+mvn -f cloud-business/pom.xml clean verify
+python3 infra/cloud-business/package.py
+```
+
+The packager reads `cloud-business/target/cloud-business.jar` and writes `infra/cloud-business/dist/<manifest-sha256>/`. The directory includes the executable JAR, systemd unit, journal configuration, Nginx location, bootstrap, read-only probes, three worker source files, release environment and checksums. Production releases use a reviewed commit. A local build with uncommitted inputs has a `-dirty` source label.
+
+Transfer the bundle to a fresh root-owned `/opt/stardust-cloud-business/releases/<manifest-sha256>/` directory. Give the service read/traverse access to release files and directories. Compare `sha256sum SHA256SUMS` with the build fingerprint and run `sha256sum -c SHA256SUMS`. Retain the previous release, unit, location and worker launch definition for rollback.
+
+## Runtime credentials
+
+| Consumer | Configuration |
+|---|---|
+| JVM | `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `STARDUST_BUSINESS_SECRET` (primary), `STARDUST_BUSINESS_WORKER_SECRET` (worker), `STARDUST_JAVA_SUBMISSION_SECRET` (database admission). systemd loads these into a private credential directory for the dynamic service user. The unit sets `STARDUST_BROKER_URL=https://agent.stardust.website`. |
+| Vercel production | `STARDUST_BUSINESS_URL=https://moblm.com/stardust-business` and the primary `STARDUST_BUSINESS_SECRET`, stored as Sensitive on project `stardust-agent`. |
+| Material worker | The supplemental `worker-client.env` sets the HTTPS base URL and maps the worker-scoped key to the client's `STARDUST_BUSINESS_SECRET`. The existing worker configuration supplies its `MATERIAL_WORKER_SECRET` bearer capability. |
+| Database | Register the Java submission credential's SHA-256 digest with the Java admission capability. Preserve the existing Vercel capability during rollout and rollback. |
+
+On first install, run `sudo python3 init-runtime.py` from the verified release. It reads the two Supabase settings by name from `/etc/stardust-material-worker/worker.env`, generates three independent random values, and atomically installs the files under `/etc/stardust-cloud-business/` with root-only permissions. Reuse an existing installation. The database operator reads only `/etc/stardust-cloud-business/submission.sha256`. Register that digest through the release's additive database migration and verify admission before enabling submissions.
+
+Provision the Vercel primary via stdin in an authenticated production project session. For example, run this on the release workstation with `BUSINESS_HOST` set to the authorized SSH alias. It verifies the entire input before calling Vercel and keeps credential bytes out of shell arguments and terminal output.
+
+```python
+import os, re, subprocess
+
+primary = subprocess.run(
+    ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+     os.environ["BUSINESS_HOST"], "sudo -n cat /etc/stardust-cloud-business/runtime/STARDUST_BUSINESS_SECRET"],
+    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True,
+).stdout
+if not re.fullmatch(b"[a-f0-9]{64}", primary):
+    raise SystemExit("Primary credential unavailable")
+subprocess.run(
+    ["vercel", "env", "add", "STARDUST_BUSINESS_SECRET", "production",
+     "--project", "stardust-agent", "--sensitive", "--non-interactive"],
+    input=primary, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+)
+```
+
+The Java submission and apply RPCs carry the job payload directly to Supabase. Only the small direct-fallback billing switch calls the Vercel broker. Existing billing and submission credentials stay in their deployed Vercel scope.
+
+## Install and cut over
+
+1. Record the existing deployment IDs and release targets. Verify space for the candidate and retained rollback bundle, the host Java 17 executable in the unit, and availability of the loopback port. Recheck application baselines before the ingress change.
+2. Set `release` to the absolute path of the verified bundle. Stage the release pointer and unit as root. These commands leave the unit inactive on a first installation.
+
+   ```sh
+   base=/opt/stardust-cloud-business
+   ln -s "$release" "$base/current.next"
+   mv -Tf "$base/current.next" "$base/current"
+   install -m 0644 "$release/journald.conf" /etc/systemd/journald@stardust-cloud-business.conf
+   install -m 0644 "$release/stardust-cloud-business.service" /etc/systemd/system/
+   systemd-analyze verify /etc/systemd/system/stardust-cloud-business.service
+   systemctl daemon-reload
+   ```
+
+3. Start `stardust-cloud-business.service` for loopback acceptance. The unit runs as an unprivileged dynamic user with a 512 MiB memory limit, one CPU quota, a 96-task limit and a volatile 8 MiB journal namespace. From the release directory run:
+
+   ```sh
+   sudo python3 smoke.py host --commit "$(cut -d= -f2 release.env)" \
+     --secret-file /etc/stardust-cloud-business/runtime/STARDUST_BUSINESS_SECRET
+   ```
+
+   The probe verifies the running release, JSON 403 for absent or wrong service credentials, and 401 for the primary credential without a user session. It also sends an authenticated `POST /v1/auth/exchange` command to read the provider's public `GET /auth/v1/settings` through the configured Supabase TLS origin using its publishable key. It reports the result and elapsed time. Diagnostics are available with `journalctl --namespace=stardust-cloud-business -u stardust-cloud-business.service`.
+
+4. Stage `nginx-location.conf` under `/etc/nginx/snippets/stardust-cloud-business.conf` and include it once inside the existing `moblm.com` **443** server. Verify the pending diff, run `nginx -t`, then gracefully reload Nginx. Run `smoke.py https` with the primary credential from a secure server-side environment. Validate the same public-settings command from the actual Vercel candidate function, plus an encoded 7 MB submission in staging. A browser-to-Vercel upload has its own body limit. [Vercel Function limits](https://vercel.com/docs/functions/limitations)
+5. Prepare the Vercel candidate with its production settings. On the worker, reuse its current image by immutable image ID. Add read-only file mounts from the selected release's `worker/server/` tree into the matching `/app/server/` paths. Test imports of `server.material_worker` and `proposal.cloud_business` in that image before handover. Add `--add-host moblm.com:host-gateway` and the supplemental root-only `--env-file /etc/stardust-cloud-business/worker-client.env`; preserve the existing launch options and worker environment. Include `moblm.com` in the proxy bypass list if an outbound proxy is used. A lease-safe handover keeps the previous worker stopped and available for rollback.
+6. In the replacement worker, verify routing to the local Docker gateway and worker-only authorization. A scoped token receives 403 on `/v1/session` and 401 on `/v1/worker/heartbeat` without a material bearer. From the release directory:
+
+   ```sh
+   gateway=$(sudo docker inspect -f '{{(index .NetworkSettings.Networks "bridge").Gateway}}' "$worker")
+   sudo docker exec -i "$worker" python - worker --gateway "$gateway" < smoke.py
+   ```
+
+7. Promote the tested Vercel deployment and verify a controlled job through admission, heartbeat and completion. Check retry idempotency, fallback billing and the previous site baselines. Enable the unit at boot with `systemctl enable stardust-cloud-business.service` after acceptance.
+
+## Rollback
+
+Restore the previous Vercel deployment and alias. Drain the candidate worker at a safe lease boundary and restore its previous image, mounts, launch settings and environment. For a JVM upgrade, atomically point `current` to the retained release, restore its unit/configuration, run `systemctl daemon-reload`, restart only `stardust-cloud-business.service` and rerun the probes. For a first-install rollback, remove the dedicated include, validate with `nginx -t`, gracefully reload Nginx and stop/disable the dedicated unit. Verify the workbench, worker heartbeat and site baselines. Revoke only the Java admission digest once in-flight Java work has drained.

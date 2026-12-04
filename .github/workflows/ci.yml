@@ -61,14 +61,18 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
-          cache-dependency-path: business/pom.xml
+          cache-dependency-path: |
+            business/pom.xml
+            cloud-business/pom.xml
       - uses: astral-sh/setup-uv@v6
         with:
           version: '0.12.15'
           enable-cache: true
           cache-dependency-glob: uv.lock
       - name: 构建 Spring Boot 并运行单元测试
-        run: mvn --batch-mode --no-transfer-progress -f business/pom.xml package
+        run: |
+          mvn --batch-mode --no-transfer-progress -f business/pom.xml package
+          mvn --batch-mode --no-transfer-progress -f cloud-business/pom.xml package
       - name: 运行工作台配置、跨服务和浏览器回归
         run: |
           test -s business/target/innovation-business-0.1.0.jar
@@ -174,7 +178,7 @@ jobs:
         run: |
           docker pull postgres:15-alpine
           RUN_POSTGRES_POLICY_TESTS=1 uv run --no-sync python -m pytest \
-            tests/test_material_postgres.py \
+            tests/test_material_postgres.py tests/test_cloud_tasks.py tests/test_java_submission_capability.py \
             tests/test_observability_postgres.py \
             tests/test_trial_policy_postgres.py \
             tests/test_workbench_reconciliation_postgres.py \

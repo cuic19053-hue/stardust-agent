@@ -5,6 +5,7 @@ from copy import deepcopy
 import hashlib
 import os
 import re
+import shutil
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .storage import DOCUMENT_HEADER_COLUMNS, CreditRateLimitError, InsufficientCreditsError, PendingUsageError, new_id
+from . import cloud_business
 from .billing_policy import normalize_trial_wallet
 from .deepseek_fallback import switch_cloud_hold
 from .supabase_http import supabase_urlopen
@@ -322,36 +324,61 @@ class SupabaseStore:
         school: str = "",
     ) -> dict[str, Any]:
         identity = self._identity()
-        project_id = new_id()
-        row = self._rest(
-            "projects",
-            "POST",
-            payload={
+        if cloud_business.enabled():
+            row = self._cloud_projects("create", {
+                "title": str(title), "level": str(level), "discipline": str(discipline), "school": str(school),
+            })["project"]
+            project_id = row["id"]
+        else:
+            project_id = new_id()
+            row = self._rest("projects", "POST", payload={
                 "id": project_id,
                 "owner_id": identity["user_id"],
                 "title": str(title).strip()[:160] or "我的大创项目",
                 "level": str(level).strip()[:40],
                 "discipline": str(discipline).strip()[:100],
                 "school": str(school).strip()[:120],
-            },
-        )
+            })[0]
         (self.files_dir / project_id).mkdir(parents=True, exist_ok=True)
-        return self._project_row(row[0])
+        return self._project_row(row)
+
+    def _cloud_projects(self, action: str, body: dict[str, Any]) -> dict:
+        return cloud_business.call(f"/v1/projects/{action}", body, token=self._identity()["access_token"])
+
+    def _cloud_revision_patch(self, action: str, body: dict[str, Any]) -> dict | None:
+        try:
+            return self._cloud_projects(action, body)["project"]
+        except cloud_business.CloudBusinessError as exc:
+            if exc.status == 409:
+                return {"conflict": True}
+            raise
 
     def list_projects(self) -> list[dict[str, Any]]:
-        rows = self._rest("projects", params=[("select", "*"), ("order", "updated_at.desc")])
+        if cloud_business.enabled():
+            rows = self._cloud_projects("list", {})["projects"]
+        else:
+            rows = self._rest("projects", params=[("select", "*"), ("order", "updated_at.desc")])
         return [self._project_row(row) for row in rows]
 
     def get_project(self, project_id: str) -> dict[str, Any] | None:
-        rows = self._rest(
-            "projects",
-            params=[("select", "*"), ("id", f"eq.{project_id}"), ("limit", "1")],
-        )
-        return self._project_row(rows[0]) if rows else None
+        if cloud_business.enabled():
+            row = self._cloud_projects("get", {"project_id": project_id})["project"]
+        else:
+            rows = self._rest(
+                "projects",
+                params=[("select", "*"), ("id", f"eq.{project_id}"), ("limit", "1")],
+            )
+            row = rows[0] if rows else None
+        return self._project_row(row) if row else None
 
     def update_project(self, project_id: str, **fields: Any) -> dict[str, Any] | None:
         from .materials import MaterialConflict, enabled, prepare_update
         expected = fields.pop("expected_revision", None)
+        allowed = {
+            "title", "level", "discipline", "school", "state", "outline",
+            "sections", "diagrams", "template_document_id",
+        }
+        fields = {key: value for key, value in fields.items() if key in allowed}
         if os.environ.get("MATERIAL_PIPELINE_ENABLED", "").lower() == "true" or expected is not None:
             previous = self.get_project(project_id)
             if not previous:
@@ -360,21 +387,25 @@ class SupabaseStore:
                 revision = previous.get("material_revision", 0)
                 if expected is not None and expected != revision:
                     raise MaterialConflict("项目已变化，请刷新后重试")
-                result = self._rest("rpc/material_patch", "POST", payload={
-                    "p_project_id": project_id, "p_revision": revision,
-                    "p_fields": prepare_update(previous, fields),
-                })
+                prepared = prepare_update(previous, fields)
+                if cloud_business.enabled():
+                    result = self._cloud_revision_patch("update", {
+                        "project_id": project_id, "expected_revision": revision, "fields": prepared,
+                    })
+                else:
+                    result = self._rest("rpc/material_patch", "POST", payload={
+                        "p_project_id": project_id, "p_revision": revision, "p_fields": prepared,
+                    })
                 if result and result.get("conflict"):
                     raise MaterialConflict("项目已变化，请刷新后重试")
                 return self._project_row(result) if result else None
-        allowed = {
-            "title", "level", "discipline", "school", "state", "outline",
-            "sections", "diagrams", "template_document_id",
-        }
+        if not fields:
+            return self.get_project(project_id)
+        if cloud_business.enabled():
+            result = self._cloud_projects("update", {"project_id": project_id, "fields": fields})["project"]
+            return self._project_row(result) if result else None
         payload: dict[str, Any] = {"updated_at": utc_now()}
         for key, value in fields.items():
-            if key not in allowed:
-                continue
             column = {
                 "state": "state_json",
                 "outline": "outline_json",
@@ -382,8 +413,6 @@ class SupabaseStore:
                 "diagrams": "diagrams_json",
             }.get(key, key)
             payload[column] = value
-        if len(payload) == 1:
-            return self.get_project(project_id)
         rows = self._rest(
             "projects",
             "PATCH",
@@ -402,10 +431,17 @@ class SupabaseStore:
             return None
         if expected_revision != project["material_revision"]:
             raise MaterialConflict("项目已变化，请重新预览。")
-        result = self._rest("rpc/apply_notice_amendment", "POST", payload={
-            "p_project_id": project_id, "p_revision": expected_revision, "p_documents": document_versions,
-            "p_fields": prepare_update(project, {"sections": sections, "state": state_with_amendment(project["state"], receipt)}),
-        })
+        prepared = prepare_update(project, {"sections": sections, "state": state_with_amendment(project["state"], receipt)})
+        if cloud_business.enabled():
+            result = self._cloud_revision_patch("amend", {
+                "project_id": project_id, "expected_revision": expected_revision,
+                "document_versions": document_versions, "fields": prepared,
+            })
+        else:
+            result = self._rest("rpc/apply_notice_amendment", "POST", payload={
+                "p_project_id": project_id, "p_revision": expected_revision,
+                "p_documents": document_versions, "p_fields": prepared,
+            })
         if result and result.get("conflict"):
             raise MaterialConflict("项目或通知已变化，请重新预览。")
         return self._project_row(result) if result else None
@@ -833,6 +869,9 @@ class SupabaseStore:
         project = self.get_project(project_id)
         if not project:
             return False
+        if project_id in {"", ".", ".."} or Path(project_id).name != project_id:
+            raise RuntimeError("项目附件目录无效。")
+        folder = self.files_dir / project_id
         documents = self.list_documents(project_id, download=False)
         storage_paths = [doc["storage_path"] for doc in documents]
         # The presence of job records cannot be inferred from project state:
@@ -880,14 +919,17 @@ class SupabaseStore:
                 or isinstance(value, str) and value.startswith(f"{self._identity()['user_id']}/{project_id}/_generated/")
             ]
         )
-        self._delete_storage(storage_paths)
-        self._rest("projects", "DELETE", params=[("id", f"eq.{project_id}")])
-        folder = self.files_dir / project_id
-        if folder.exists():
-            for path in folder.iterdir():
-                if path.is_file():
-                    path.unlink()
-            folder.rmdir()
+        project_prefix = f"{self._identity()['user_id']}/{project_id}/"
+        self._delete_storage([path for path in storage_paths if path.startswith(project_prefix)])
+        if cloud_business.enabled():
+            if not self._cloud_projects("delete", {"project_id": project_id})["deleted"]:
+                return False
+        else:
+            self._rest("projects", "DELETE", params=[("id", f"eq.{project_id}")])
+        if folder.is_symlink():
+            folder.unlink(missing_ok=True)
+        elif folder.is_dir():
+            shutil.rmtree(folder)
         return True
 
     def record_token_usage(

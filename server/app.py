@@ -46,7 +46,7 @@ if str(ROOT) not in sys.path:
 if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
-from proposal import deepseek_fallback, review_standby
+from proposal import cloud_business, deepseek_fallback, review_standby
 from proposal.agent import DEFINITE_HTTP_REJECTIONS, ModelUnavailable, OllamaAgent, _watch_stream_deadline
 from proposal.document_selection import document_removal_fields
 from proposal.notice_citations import document_citation
@@ -148,6 +148,14 @@ class MaterialWorkerSettleInput(BaseModel):
     lease: str = Field(pattern=r"^[a-f0-9]{32}$")
     request_id: str = Field(pattern=r"^o(?:2x1|90v1)_[a-f0-9]{32}$")
     model: Literal["deepseek-v4-flash", "gpt-image-2"]
+
+
+class MaterialSwitchInput(BaseModel):
+    id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    lease: str = Field(pattern=r"^[a-f0-9]{32}$")
+    request_id: str = Field(pattern=r"^o2x1_[a-f0-9]{32}$")
+    owner_id: str = Field(pattern=r"^[a-f0-9-]{36}$")
+    api_key_id: int = Field(gt=0, strict=True)
 
 
 class ChatInput(BaseModel):
@@ -421,6 +429,11 @@ async def document_cleanup_pending(request: Request, exc: DocumentFileCleanupPen
                         status_code=503)
 
 
+@app.exception_handler(cloud_business.CloudBusinessError)
+async def cloud_business_failure(_request: Request, exc: cloud_business.CloudBusinessError):
+    return JSONResponse({"detail": str(exc)}, status_code=exc.status)
+
+
 @app.exception_handler(MaterialConflict)
 async def material_conflict(request: Request, exc: MaterialConflict):
     return JSONResponse({"detail": str(exc)}, status_code=409)
@@ -454,24 +467,24 @@ async def _require_supabase_session(request: Request, call_next):
     if scheme.lower() != "bearer" or not access_token.strip():
         return JSONResponse({"detail": "请先登录后继续。"}, status_code=401)
     try:
-        import httpx
-
-        async with auth_http() as client:
-            response = await client.get(
-                f"{SUPABASE_URL}/auth/v1/user",
-                headers={
-                    "apikey": SUPABASE_PUBLISHABLE_KEY,
-                    "Authorization": f"Bearer {access_token.strip()}",
-                },
-                timeout=10,
-            )
-        if response.status_code != 200:
-            return JSONResponse({"detail": "登录已过期，请重新登录。"}, status_code=401)
-        verified_user = response.json()
+        if cloud_business.enabled():
+            verified_user = await cloud_business.async_call("/v1/session", {}, token=access_token.strip())
+        else:
+            async with auth_http() as client:
+                response = await client.get(
+                    f"{SUPABASE_URL}/auth/v1/user",
+                    headers={"apikey": SUPABASE_PUBLISHABLE_KEY, "Authorization": f"Bearer {access_token.strip()}"},
+                    timeout=10,
+                )
+            if response.status_code != 200:
+                return JSONResponse({"detail": "登录已过期，请重新登录。"}, status_code=401)
+            verified_user = response.json()
         user_id = verified_user.get("id")
         if not user_id:
             return JSONResponse({"detail": "无法确认登录用户。"}, status_code=401)
         observability.bind(owner_id=str(user_id))
+    except cloud_business.CloudBusinessError as exc:
+        return JSONResponse({"detail": str(exc)}, status_code=exc.status)
     except Exception:
         return JSONResponse({"detail": "暂时无法验证登录状态，请稍后重试。"}, status_code=503)
 
@@ -483,7 +496,10 @@ async def _require_supabase_session(request: Request, call_next):
         }
     )
     try:
-        return await call_next(request)
+        response = await call_next(request)
+        if cloud_business.enabled():
+            response.headers["X-Stardust-Business-Runtime"] = "spring-boot"
+        return response
     finally:
         request_identity.reset(context_token)
 
@@ -702,25 +718,31 @@ async def auth_login(payload: AuthLoginInput, request: Request) -> dict[str, Any
         "Content-Type": "application/json",
     }
 
-    import httpx
+    if cloud_business.enabled():
+        from proposal import cloud_accounts
+        resp = await cloud_accounts.exchange(
+            "POST", "token", {"grant_type": "password"}, {"email": email, "password": payload.password},
+        )
+    else:
+        async with auth_http() as client:
+            try:
+                resp = await client.post(
+                    f"{SUPABASE_URL}/auth/v1/token?grant_type=password",
+                    headers=req_headers,
+                    json={"email": email, "password": payload.password},
+                )
+            except Exception as exc:
+                raise HTTPException(status_code=503, detail="无法连接云端认证服务，请稍后重试。") from exc
 
-    async with auth_http() as client:
-        try:
-            resp = await client.post(
-                f"{SUPABASE_URL}/auth/v1/token?grant_type=password",
-                headers=req_headers,
-                json={"email": email, "password": payload.password},
-            )
-        except Exception as exc:
-            raise HTTPException(status_code=503, detail="无法连接云端认证服务，请稍后重试。") from exc
-
-    if resp.status_code != 200:
+    if not 200 <= resp.status_code < 300:
         try:
             err_data = resp.json()
             raw_msg = err_data.get("msg") or err_data.get("error_description") or err_data.get("message") or ""
         except Exception:
             raw_msg = ""
-        raise HTTPException(status_code=resp.status_code, detail=_friendly_auth_error(raw_msg))
+        retry = getattr(resp, "headers", {}).get("retry-after")
+        raise HTTPException(status_code=resp.status_code, detail=_friendly_auth_error(raw_msg),
+                            headers={"Retry-After": retry} if retry else None)
     result = resp.json()
     observability.identify_auth(result)
     return result
@@ -740,25 +762,29 @@ async def auth_signup(payload: AuthSignupInput, request: Request) -> dict[str, A
         "Content-Type": "application/json",
     }
 
-    import httpx
+    if cloud_business.enabled():
+        from proposal import cloud_accounts
+        resp = await cloud_accounts.exchange("POST", "signup", {}, body)
+    else:
+        async with auth_http() as client:
+            try:
+                resp = await client.post(
+                    f"{SUPABASE_URL}/auth/v1/signup",
+                    headers=req_headers,
+                    json=body,
+                )
+            except Exception as exc:
+                raise HTTPException(status_code=503, detail="无法连接云端认证服务，请稍后重试。") from exc
 
-    async with auth_http() as client:
-        try:
-            resp = await client.post(
-                f"{SUPABASE_URL}/auth/v1/signup",
-                headers=req_headers,
-                json=body,
-            )
-        except Exception as exc:
-            raise HTTPException(status_code=503, detail="无法连接云端认证服务，请稍后重试。") from exc
-
-    if resp.status_code != 200:
+    if not 200 <= resp.status_code < 300:
         try:
             err_data = resp.json()
             raw_msg = err_data.get("msg") or err_data.get("error_description") or err_data.get("message") or ""
         except Exception:
             raw_msg = ""
-        raise HTTPException(status_code=resp.status_code, detail=_friendly_auth_error(raw_msg))
+        retry = getattr(resp, "headers", {}).get("retry-after")
+        raise HTTPException(status_code=resp.status_code, detail=_friendly_auth_error(raw_msg),
+                            headers={"Retry-After": retry} if retry else None)
     result = resp.json()
     observability.identify_auth(result)
     return result
@@ -784,12 +810,16 @@ async def auth_proxy(path: str, request: Request):
     if authorization:
         headers["Authorization"] = authorization
     try:
-        async with auth_http() as client:
-            upstream = await client.request(
-                request.method, f"{SUPABASE_URL}/auth/v1/{path}",
-                params=list(request.query_params.multi_items()),
-                content=body, headers=headers,
-            )
+        if cloud_business.enabled():
+            from proposal import cloud_accounts
+            upstream = await cloud_accounts.sdk_response(request, path, body)
+        else:
+            async with auth_http() as client:
+                upstream = await client.request(
+                    request.method, f"{SUPABASE_URL}/auth/v1/{path}",
+                    params=list(request.query_params.multi_items()),
+                    content=body, headers=headers,
+                )
         if upstream.is_success and path in {"token", "signup", "verify", "user"}:
             try:
                 identity = upstream.json()
@@ -1215,8 +1245,13 @@ def get_user_balance(request: Request) -> dict[str, Any]:
                     )
                 except (RuntimeError, ValueError):
                     logger.exception("Pending usage reconciliation failed")
+        if CLOUD_MODE and cloud_business.enabled():
+            from proposal import cloud_accounts
+            return cloud_accounts.balance(request_identity.get()["access_token"])
         bal = store.get_workbench_credit_balance(user_id)
         txs = store.get_workbench_credit_transactions(user_id, limit=20)
+    except cloud_business.CloudBusinessError:
+        raise
     except (RuntimeError, PermissionError) as exc:
         raise HTTPException(status_code=503, detail="云端积分账本尚未配置") from exc
     balance_units = int(bal["balance_micro_cny"])
@@ -3349,6 +3384,28 @@ def _material_worker_bridge(request: Request, job_id: str, lease: str):
     return bridge, context
 
 
+@app.post("/api/material/internal/business-switch")
+def business_switch(payload: MaterialSwitchInput, request: Request) -> bool:
+    # The existing direct-provider database capability stays on its original inference relay.
+    expected = os.environ.get("STARDUST_BUSINESS_SECRET", "")
+    supplied = request.headers.get("x-stardust-business", "")
+    if (not CLOUD_MODE or len(expected) < 32 or
+            not secrets.compare_digest(expected.encode(), supplied.encode())):
+        raise HTTPException(403, "服务身份无效")
+    _, context = _material_worker_bridge(request, payload.id, payload.lease)
+    if (context.get("owner_id") != payload.owner_id or context.get("kind") not in {"section", "outline", "plan"}
+            or _worker_context_payload(context).get("platform") is not True
+            or str(payload.api_key_id) != os.environ.get("WOPALLY_WORKBENCH_API_KEY_ID")):
+        raise HTTPException(403, "模型用量与任务不匹配")
+    try:
+        return deepseek_fallback.switch_cloud_hold(
+            payload.owner_id, payload.request_id, payload.api_key_id, job_kind="material",
+            job_id=payload.id, lease=payload.lease,
+        )
+    except (OSError, KeyError, ValueError):
+        raise HTTPException(503, "模型用量服务暂不可用") from None
+
+
 def _worker_context_payload(context: dict[str, Any]) -> dict[str, Any]:
     payload = context.get("payload")
     if not isinstance(payload, dict) or payload.get("paid") is not True:
@@ -3482,6 +3539,10 @@ def material_worker_model_proxy(payload: MaterialWorkerProxyInput, request: Requ
         try:
             request_id = meter.reserve(model)
             upstream.add_header("User-Agent", f"StardustWorkbench/{request_id}")
+        except MaterialWorkerBridgeError as exc:
+            if exc.status_code == 402:
+                raise HTTPException(402, "积分不足，本次模型请求未发送。") from None
+            raise HTTPException(409, "无法预留本次工作台模型额度，请核对后重试") from None
         except Exception:
             raise HTTPException(409, "无法预留本次工作台模型额度，请检查余额或稍后重试") from None
     observability.emit("model.worker_relay", stage="invoke", status="started", usage_request_id=request_id)

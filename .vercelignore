@@ -7,6 +7,8 @@ outputs/
 
 # Development-only files.
 business/
+cloud-business/
+infra/cloud-business/
 server/java_chapter_worker.py
 .agents/
 skills-lock.json
