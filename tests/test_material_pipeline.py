@@ -77,6 +77,23 @@ def test_cloud_rpc_and_skill_catalogue_cannot_silently_drift():
     assert "owner_id=uid" in migration
 
 
+@pytest.mark.parametrize(("body", "has_placeholder"), [
+    ("已核对表格中的观测日期。", False),
+    ("待补充观测日期。", True),
+])
+def test_generic_cover_preserves_placeholder_audit(pilot, tmp_path, body, has_placeholder):
+    from utils.layout_audit import audit
+    store, project = pilot
+    store.update_project(project["id"], level="校级", discipline="工程",
+                         state={**project["state"], "leader_name": "测试甲", "advisor_name": "测试乙",
+                                "duration": "十二周", "budget": "500 元"},
+                         outline=[{"id": "method", "title": "研究方法"}], sections={"method": body})
+    folder = tmp_path / "export"
+    export_material(store, project["id"], folder)
+    issues = audit(folder / "proposal.docx", render=False).issues
+    assert any(issue.rule == "L12" for issue in issues) == has_placeholder
+
+
 def test_non_innovation_export_does_not_invent_innovation_identity(pilot, tmp_path):
     from docx import Document
     store, project = pilot

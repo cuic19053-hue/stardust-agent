@@ -239,7 +239,7 @@ def export_material(store, project_id: str, folder: Path) -> dict[str, Any]:
                     paragraph.paragraph_format.space_before = Pt(3)
                     paragraph.paragraph_format.space_after = Pt(3)
         harden_table(info, header_rows=0)
-        _text(document, "草稿：请核对正式通知、事实、引用及待补充项。")
+        _text(document, "提交前，请对照正式通知核实事实与引用，并补齐缺失信息。")
         document.add_page_break()
         if template and not template_unavailable:
             warnings.append("非 Word 模板不能保留原版式；使用可编辑通用排版，需人工核对")
