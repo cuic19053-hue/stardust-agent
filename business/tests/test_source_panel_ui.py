@@ -26,6 +26,23 @@ def query(page, kind, text):
     page.locator(f"#{kind}SearchBtn").click()
 
 
+def test_student_can_read_crossref_abstract_before_confirming(panel):
+    page, _, _ = panel
+    abstract = "Measured seat occupancy in two reading rooms."
+    page.route("**/search/papers", lambda route: route.fulfill(json={"results": [
+        {**PAPER, "abstract": abstract, "content_checked": True},
+        {**PAPER, "title": "无摘要的另一篇论文", "abstract": "", "content_checked": False},
+    ]}))
+    query(page, "paper", "阅览室座位")
+    cards = page.locator("#sourceResults .source-card")
+    expect(cards).to_have_count(2)
+    cards.first.get_by_text("查看摘要", exact=True).click()
+    expect(cards.first.get_by_text(abstract, exact=True)).to_be_visible()
+    expect(cards.last.locator("summary")).to_have_count(0)
+    expect(cards.last).to_contain_text("只有题名/元数据")
+    expect(page.locator("#confirmedSources .source-card")).to_have_count(0)
+
+
 def test_search_after_switch_does_not_wait_for_previous_project(panel):
     page, first, second = panel
     pending = []

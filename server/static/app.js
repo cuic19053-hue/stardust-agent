@@ -3195,6 +3195,15 @@
           ? "检索到摘要/元数据，不代表已读全文；请先核对内容。"
           : "只有题名/元数据，不能据此写研究结论。")
         : "搜索摘要不是通知全文；请打开原始页面核对年份和适用对象。";
+      if (kind === "paper" && source.abstract) {
+        const abstract = document.createElement("details");
+        const label = document.createElement("summary");
+        label.textContent = "查看摘要";
+        const excerpt = document.createElement("p");
+        excerpt.textContent = source.abstract;
+        abstract.append(label, excerpt);
+        card.append(abstract);
+      }
       card.append(warning);
       const add = button("我已核对，加入来源", "button button-small button-primary");
       add.dataset.referenceKind = kind;

@@ -17,8 +17,12 @@ PAPER_PROMPT = "请搜索与当前项目方向相关的真实论文，给出标�
 def paper_lookup(agent, project: dict, *, stream: bool):
     state = project.get("state") or {}
     facts = state.get("confirmed_facts") or {}
-    fields = [project.get("title"), facts.get("project_name"), facts.get("research_goal"), state.get("initial_request")]
-    topic = redact_source_contacts("\n".join(value[:400] for value in fields if isinstance(value, str)))
+    fields = [
+        facts.get("problem"), facts.get("goal"), facts.get("method"), facts.get("research_goal"),
+        project.get("title"), facts.get("project_name"), state.get("initial_request"),
+    ]
+    topic_lines = dict.fromkeys(value.strip()[:400] for value in fields if isinstance(value, str) and value.strip())
+    topic = redact_source_contacts("\n".join(topic_lines))
     if stream:
         yield {"type": "status", "message": "正在提取论文检索关键词…"}
 
