@@ -8,6 +8,7 @@ import re
 import socket
 import subprocess
 import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
 import sys
@@ -307,7 +308,7 @@ class ProposalTools:
             {
                 "query.bibliographic": query,
                 "rows": max(1, min(limit, 10)),
-                "select": "DOI,title,author,published,URL,container-title,type",
+                "select": "DOI,title,author,published,URL,container-title,type,abstract",
             }
         )
         request = urllib.request.Request(
@@ -317,6 +318,8 @@ class ProposalTools:
         try:
             with urllib.request.urlopen(request, timeout=remaining_timeout(12)) as response:
                 payload = json.loads(read_response(response).decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            return {"results": [], "status_code": exc.code, "error": f"Crossref 返回 HTTP {exc.code}。"}
         except Exception as exc:
             return {
                 "results": [],
@@ -329,11 +332,12 @@ class ProposalTools:
             if not title:
                 continue
             authors = [
-                " ".join(part for part in [a.get("given"), a.get("family")] if part)
-                for a in item.get("author", [])
+                name for a in item.get("author", [])
+                if (name := a.get("name") or " ".join(filter(None, (a.get("given"), a.get("family")))))
             ]
             date_parts = (
-                item.get("published-print", {}).get("date-parts")
+                item.get("published", {}).get("date-parts")
+                or item.get("published-print", {}).get("date-parts")
                 or item.get("published-online", {}).get("date-parts")
                 or []
             )

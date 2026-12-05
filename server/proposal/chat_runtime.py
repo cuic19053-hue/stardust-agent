@@ -127,6 +127,12 @@ class ChatRuntime:
         # a second database read returns this request's message last.
         history = self.store.messages(project_id, limit=200)
         self.store.add_message(project_id, "user", user_text)
+        from .paper_lookup import PAPER_PROMPT, paper_lookup
+        if user_text.strip() == PAPER_PROMPT:
+            answer, called = yield from paper_lookup(self.agent, project, stream=stream)
+            self.store.add_message(project_id, "assistant", answer)
+            yield from self._answer(answer, called, self.agent.model, stream)
+            return
         if ambiguous_confirmation(history, user_text):
             text = "你刚才回复“确认”，但我上一条问的是需要区分的选项。我不能替你猜。请直接说明你选择哪一种，或补充具体条件。"
             self.store.add_message(project_id, "assistant", text)
