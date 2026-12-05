@@ -182,7 +182,7 @@ jobs:
           uv run --no-sync python -m pytest contest/qoder-site/tests/test_model_api.py -q
 
       - name: 隔离 PostgreSQL 存储配置、CAS、RLS 与计费回归
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: |
           docker pull postgres:15-alpine
           RUN_POSTGRES_POLICY_TESTS=1 uv run --no-sync python -m pytest \
