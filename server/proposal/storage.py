@@ -1599,6 +1599,14 @@ class Store:
                 "balance_micro_cny": balance,
             }
 
+    def find_workbench_card_redemption(self, user_id: str, code_hash: bytes) -> dict[str, Any]:
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT id, status, safe_message FROM workbench_card_redemptions "
+                "WHERE user_id = ? AND code_hash = ?", (user_id, code_hash),
+            ).fetchone()
+        return {**dict(row), "duplicate": True} if row else {}
+
     def begin_workbench_card_redemption(
         self, user_id: str, code_hash: bytes, code_ciphertext: bytes
     ) -> dict[str, Any]:

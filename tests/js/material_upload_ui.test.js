@@ -120,7 +120,7 @@ function harness(sharedSession = new Map()) {
       clearDocumentPreview, fetchDocumentBlob, uploadFiles,
       uploadFilesToCloud, cloudUploadIntent, uploadResumable, setUploadKind, oversizedUploadError,
       renderPrivacyNotice, showModelStatus, updateTemplateQuickActions,
-      syncAuthControls, initializeCloudAuth, submitAuthForm,
+      syncAuthControls, initializeCloudAuth, submitAuthForm, handleRedeemCode,
       readPublicCache, writePublicCache, sameOriginAuthFetch, storeLlmConfig, loadCloudModelConfig, saveSelectedLlmConfig,
       sendChat, syncChatControls, clearInterruptedChatMessages, loadProject, refreshProjects, closeDeletedProject, startApplication, deleteCurrentProject, startGeneralChat, selectConversationSkill, configureSkillWorkspace, renderFacts, recordFactInput, saveFacts, renderSections, restoreOutlineEditor, renderOutline, generateOutline, recommendOutline, saveOutline, validate, restoreInterruptedChatMessage, updateRecoveredChatInput, startBatchGeneration, cancelBatchGeneration,
       exportDoc, fetchExportBlob, flushDraftEdits, showChatDrafts, clearExportArtifacts, focusDraftSection,
@@ -2442,6 +2442,45 @@ test("login initialization no longer awaits the public catalog or pricing", () =
   assert.match(init, /void loadSkills\(\)/);
   assert.match(init, /void loadPresetModelsAndPlans\(\)/);
   assert.doesNotMatch(init, /await Promise\.all/);
+});
+
+test("redemption keeps the pending reference visible and only clears a confirmed card", async () => {
+  const h = harness();
+  h.ui.state.cardRedemptionEnabled = true;
+  const input = h.element("#redeemCodeInput");
+  const feedback = h.element("#redeemFeedback");
+  input.value = "test-card-123";
+  const paths = [];
+  h.ui.setApi(async path => {
+    paths.push(path);
+    return { success: false, pending: true, message: "待核对，核对编号 test-ref" };
+  });
+  await h.ui.handleRedeemCode();
+  assert.equal(feedback.textContent, "待核对，核对编号 test-ref");
+  assert.equal(input.value, "test-card-123");
+  assert.deepEqual(paths, ["/api/pay/redeem"]);
+
+  h.ui.setApi(async path => {
+    paths.push(path);
+    return path === "/api/pay/redeem"
+      ? { success: true, balance: 10, message: "已到账 10 积分。" }
+      : { credits: 10, free_chats_remaining: 0, transactions: [] };
+  });
+  await h.ui.handleRedeemCode();
+  assert.equal(feedback.textContent, "已到账 10 积分。");
+  assert.equal(input.value, "");
+  assert.equal(h.ui.state.userCredits, 10);
+  assert.deepEqual(paths.slice(1), ["/api/pay/redeem", "/api/user/balance"]);
+
+  let finish;
+  input.value = "other-test-card";
+  h.ui.setApi(() => new Promise(resolve => { finish = resolve; }));
+  const inFlight = h.ui.handleRedeemCode();
+  h.ui.clearInterruptedChatMessages();
+  finish({ success: false, pending: true, message: "上一个账号的核对编号" });
+  await inFlight;
+  assert.equal(feedback.textContent, "");
+  assert.equal(input.value, "");
 });
 
 test("failed cloud save preserves previous model and never claims success", async () => {

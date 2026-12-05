@@ -20,6 +20,7 @@ from pathlib import Path
 from contextlib import asynccontextmanager
 from typing import Any, Callable, Literal, TypeVar
 
+from cryptography.exceptions import InvalidTag
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -1342,6 +1343,44 @@ async def payment_notify(request: Request) -> Response:
     )
 
 
+def _begin_card_redemption(
+    client: WopallyClient, user_id: str, digest: bytes, ciphertext: bytes
+) -> dict[str, Any]:
+    existing = store.find_workbench_card_redemption(user_id, digest)
+    if existing:
+        return existing
+    try:
+        client.prepare_redemption()
+    except WopallyUnavailable as exc:
+        raise HTTPException(503, "兑换服务暂时无法连接，本次未提交卡密。请稍后使用原卡重试。") from exc
+    # A concurrent request can claim the card while we log in. Only the
+    # successful new claim is allowed to submit it to the provider.
+    return store.begin_workbench_card_redemption(user_id, digest, ciphertext)
+
+
+def _previous_card_receipt(client: WopallyClient, code: str, intent_id: str) -> dict[str, Any] | None:
+    try:
+        return client.find_redeemed_balance_code(code)
+    except WopallyUnavailable as exc:
+        raise HTTPException(503, f"目前无法查询上次兑换结果。请保留订单号，联系售后时提供核对编号 {intent_id}。") from exc
+
+
+def _pending_card_response(intent_id: str) -> JSONResponse:
+    return JSONResponse({
+        "success": False, "pending": True, "reference": intent_id,
+        "message": f"上次兑换仍待核对。请保留订单号，联系售后时提供核对编号 {intent_id}。",
+    }, status_code=202)
+
+
+def _already_credited_card(user_id: str) -> dict[str, Any]:
+    balance = store.get_workbench_credit_balance(user_id)
+    return {
+        "success": True, "duplicate": True, "credits_added": 0,
+        "balance": round(int(balance["balance_micro_cny"]) / MICRO_CNY_PER_CREDIT, 4),
+        "message": "此卡密已兑换到账。",
+    }
+
+
 @app.post("/api/pay/redeem")
 def redeem_recharge_code(payload: RedeemCodeInput, request: Request) -> dict[str, Any]:
     if "AGT1-" in payload.code.upper():
@@ -1358,33 +1397,22 @@ def redeem_recharge_code(payload: RedeemCodeInput, request: Request) -> dict[str
             if voucher["status"] == "redeemed":
                 if str(voucher["redeemed_by"]) != user_id:
                     raise ValueError("卡密已被其他用户兑换。")
-                balance = store.get_workbench_credit_balance(user_id)
-                return {
-                    "success": True, "duplicate": True, "credits_added": 0,
-                    "balance": round(int(balance["balance_micro_cny"]) / MICRO_CNY_PER_CREDIT, 4),
-                    "message": "此卡密已兑换到账。",
-                }
+                return _already_credited_card(user_id)
             ciphertext = voucher["provider_code_ciphertext"]
             if isinstance(ciphertext, str):
                 ciphertext = bytes.fromhex(ciphertext)
             provider_code = decrypt_card_code(ciphertext)
-            intent = store.begin_workbench_card_redemption(user_id, digest, ciphertext)
+            client = WopallyClient()
+            intent = _begin_card_redemption(client, user_id, digest, ciphertext)
             intent_id = str(intent["id"])
             if intent.get("status") == "credited":
-                balance = store.get_workbench_credit_balance(user_id)
-                return {"success": True, "duplicate": True, "credits_added": 0,
-                        "balance": round(int(balance["balance_micro_cny"]) / MICRO_CNY_PER_CREDIT, 4),
-                        "message": "此卡密已兑换到账。"}
-            client = WopallyClient()
+                return _already_credited_card(user_id)
             if intent.get("duplicate"):
                 # Never submit an uncertain provider request twice. Only this
                 # service account's confirmed redemption history can recover it.
-                previous = client.find_redeemed_balance_code(provider_code)
+                previous = _previous_card_receipt(client, provider_code, intent_id)
                 if not previous or previous.get("type") != "balance":
-                    return JSONResponse(
-                        {"success": False, "pending": True, "message": "兑换结果待核对，请勿重复提交。"},
-                        status_code=202,
-                    )
+                    return _pending_card_response(intent_id)
                 provider_face = Decimal(str(previous["value_cny"]))
                 provider_user_id = int(os.environ["WOPALLY_SERVICE_USER_ID"])
             else:
@@ -1403,21 +1431,21 @@ def redeem_recharge_code(payload: RedeemCodeInput, request: Request) -> dict[str
                 )
                 raise HTTPException(status_code=409, detail="上游兑换结果待人工核对，暂未发放积分。")
             redeemed = store.complete_paired_voucher(intent_id, value_micro, expected_user_id)
+        except WopallyCardRejected as exc:
+            # The service account may already have redeemed this code. Its own
+            # provider receipt is required before the wallet can be credited.
+            raise HTTPException(409, f"卡密兑换结果待核对。联系售后时请提供核对编号 {intent_id}。") from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except CreditSecurityConfigError as exc:
             raise HTTPException(status_code=503, detail="卡密加密配置不完整") from exc
-        except WopallyCardRejected as exc:
-            # A rejected redemption may mean a code was already redeemed by
-            # the service account; retain the intent for reconciliation.
-            raise HTTPException(status_code=409, detail="中转站拒绝卡密，结果待核对。") from exc
         except WopallyUnavailable as exc:
-            raise HTTPException(status_code=503, detail="中转站兑换结果待核对，请勿重复提交。") from exc
+            raise HTTPException(503, f"兑换结果待核对。请保留订单号，联系售后时提供核对编号 {intent_id}。") from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
-        credited = value_micro
+        credited = 0 if redeemed.get("duplicate") else value_micro
         balance = int(redeemed["balance_micro_cny"])
         return {
             "success": True,
@@ -1438,32 +1466,27 @@ def redeem_recharge_code(payload: RedeemCodeInput, request: Request) -> dict[str
         normalized = normalize_card_code(payload.code)
         digest = card_code_digest(normalized)
         ciphertext = encrypt_card_code(normalized)
-        intent = store.begin_workbench_card_redemption(user_id, digest, ciphertext)
+        intent = _begin_card_redemption(client, user_id, digest, ciphertext)
         intent_id = str(intent["id"])
         if intent.get("status") == "credited":
-            balance = store.get_workbench_credit_balance(user_id)
-            return {
-                "success": True,
-                "duplicate": True,
-                "balance": round(int(balance["balance_micro_cny"]) / MICRO_CNY_PER_CREDIT, 4),
-                "message": "此卡密已经兑换到账。",
-            }
+            return _already_credited_card(user_id)
         if intent.get("status") == "rejected":
             raise HTTPException(status_code=400, detail=intent.get("safe_message") or "此卡密无效或已使用")
         if intent.get("duplicate"):
             saved = store.get_workbench_redemption_intent(intent_id, user_id)
+            if saved and saved["status"] == "credited":
+                return _already_credited_card(user_id)
+            if not saved or not saved.get("code_ciphertext"):
+                return _pending_card_response(intent_id)
             try:
-                recovered_code = decrypt_card_code(bytes(saved["code_ciphertext"])) if saved else ""
-                previous = client.find_redeemed_balance_code(recovered_code) if recovered_code else None
-            except Exception:
-                previous = None
+                recovered_code = decrypt_card_code(bytes(saved["code_ciphertext"]))
+            except (ValueError, InvalidTag):
+                return _pending_card_response(intent_id)
+            previous = _previous_card_receipt(client, recovered_code, intent_id)
             if previous and previous.get("type") == "balance" and previous.get("value_cny") is not None:
                 face = Decimal(str(previous["value_cny"])).quantize(Decimal("0.000001"))
             else:
-                return JSONResponse(
-                    {"success": False, "pending": True, "message": "兑换结果正在核对，请勿重复提交。"},
-                    status_code=202,
-                )
+                return _pending_card_response(intent_id)
         else:
             provider_result = client.redeem_balance_code(normalized)
             face = Decimal(str(provider_result["value_cny"])).quantize(Decimal("0.000001"))
@@ -1486,9 +1509,10 @@ def redeem_recharge_code(payload: RedeemCodeInput, request: Request) -> dict[str
         return {
             "success": True,
             "duplicate": bool(completed.get("duplicate")),
-            "credits_added": round(value_micro / MICRO_CNY_PER_CREDIT, 4),
+            "credits_added": 0 if completed.get("duplicate") else round(value_micro / MICRO_CNY_PER_CREDIT, 4),
             "balance": round(int(balance["balance_micro_cny"]) / MICRO_CNY_PER_CREDIT, 4),
-            "message": f"兑换成功，到账 {round(value_micro / MICRO_CNY_PER_CREDIT, 4)} 积分。",
+            "message": "此卡密已兑换到账。" if completed.get("duplicate")
+                else f"兑换成功，到账 {round(value_micro / MICRO_CNY_PER_CREDIT, 4)} 积分。",
         }
     except CreditSecurityConfigError as exc:
         raise HTTPException(status_code=503, detail="卡密安全配置不完整") from exc
@@ -1506,7 +1530,7 @@ def redeem_recharge_code(payload: RedeemCodeInput, request: Request) -> dict[str
                 logger.error("Wopally card redemption outcome needs review; intent_id=%s", intent_id)
         except Exception:
             pass
-        raise HTTPException(status_code=503, detail="暂时无法确认兑换结果，请勿重复提交，稍后刷新或联系客服。") from exc
+        raise HTTPException(503, f"兑换结果待核对。请保留订单号，联系售后时提供核对编号 {intent_id}。") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except CreditRateLimitError as exc:

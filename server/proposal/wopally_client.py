@@ -43,6 +43,7 @@ class WopallyClient:
             history_path if history_path is not None else os.environ.get("WOPALLY_CARD_REDEEM_HISTORY_PATH", "")
         ).strip()
         self.timeout = timeout
+        self._redemption_token = ""
 
     @property
     def is_configured(self) -> bool:
@@ -58,18 +59,25 @@ class WopallyClient:
             and parsed.hostname
         )
 
-    def _request(
-        self, path: str, method: str = "GET", body: dict[str, Any] | None = None,
-        retried_login: bool = False,
-    ) -> dict[str, Any] | list[dict[str, Any]]:
+    def _auth_token(self) -> str:
         if not self.is_configured:
             raise WopallyUnavailable("工作台代兑尚未配置 Wopally 服务账户凭证")
-        url = f"{self.base_url}/{path.lstrip('/')}"
-        payload = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
         try:
-            token = self.access_token or service_token(self.base_url, timeout=min(self.timeout, 10))
+            return self.access_token or service_token(self.base_url, timeout=min(self.timeout, 10))
         except ServiceLoginUnavailable as exc:
             raise WopallyUnavailable(str(exc)) from exc
+
+    def prepare_redemption(self) -> None:
+        """Authenticate before this request claims a new card in the ledger."""
+        self._redemption_token = self._auth_token()
+
+    def _request(
+        self, path: str, method: str = "GET", body: dict[str, Any] | None = None,
+        retried_login: bool = False, *, token: str = "",
+    ) -> dict[str, Any] | list[dict[str, Any]]:
+        token = token or self._auth_token()
+        url = f"{self.base_url}/{path.lstrip('/')}"
+        payload = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
         headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
         if payload is not None:
             headers["Content-Type"] = "application/json"
@@ -105,7 +113,8 @@ class WopallyClient:
     def redeem_balance_code(self, code: str) -> dict[str, Any]:
         if not self.redeem_path:
             raise WopallyUnavailable("Wopally 卡密兑换 API 尚未核实")
-        result = self._request(self.redeem_path, "POST", {"code": code})
+        token, self._redemption_token = self._redemption_token, ""
+        result = self._request(self.redeem_path, "POST", {"code": code}, token=token)
         if not isinstance(result, dict):
             raise WopallyUnavailable("中转站兑换结果格式无效")
         result_type = str(result.get("type") or "").lower()
@@ -136,7 +145,9 @@ class WopallyClient:
         """Reconcile an uncertain redeem response from the service account's own history."""
         if not self.history_path:
             raise WopallyUnavailable("Wopally 卡密历史查询 API 尚未核实")
-        target = "".join(code.split()).upper()
+        # The provider's bearer codes are case-sensitive. Match the original
+        # encrypted submission even when the buyer retries with different casing.
+        target = "".join(code.split())
         for page in range(1, max(1, min(max_pages, 10)) + 1):
             query = urllib.parse.urlencode({"page": page, "page_size": 100})
             data = self._request(f"{self.history_path}?{query}")
@@ -146,7 +157,7 @@ class WopallyClient:
             for item in items:
                 if not isinstance(item, dict):
                     continue
-                if "".join(str(item.get("code") or "").split()).upper() != target:
+                if "".join(str(item.get("code") or "").split()) != target:
                     continue
                 if str(item.get("type") or "").lower() != "balance":
                     return {"type": str(item.get("type") or ""), "value_cny": None}

@@ -3,7 +3,9 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import io
 import json
+import urllib.error
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
@@ -16,7 +18,8 @@ from proposal.credit_security import (
     normalize_card_code, workbench_voucher_digest,
 )
 from proposal.storage import CreditRateLimitError, Store
-from proposal.wopally_client import WopallyCardRejected, WopallyUnavailable
+from proposal.wopally_auth import ServiceLoginUnavailable
+from proposal.wopally_client import WopallyCardRejected, WopallyClient, WopallyUnavailable
 
 
 client = TestClient(server_app.app)
@@ -35,6 +38,9 @@ class FakeWopallyClient:
     error: Exception | None = None
 
     def __init__(self):
+        pass
+
+    def prepare_redemption(self):
         pass
 
     def redeem_balance_code(self, code):
@@ -367,7 +373,109 @@ def test_uncertain_redemption_stays_pending_and_replay_is_not_forwarded(monkeypa
     # An uncertain provider result is not blindly submitted again.
     replay = client.post("/api/pay/redeem", json={"code": "PEND-CARD-12345"})
     assert replay.status_code == 202
+    assert replay.json()["success"] is False
+    reference = replay.json()["reference"]
+    assert reference in response.json()["detail"] and reference in replay.json()["message"]
     assert FakeWopallyClient.calls == 1
+
+    def unavailable_history(self, code):
+        raise WopallyUnavailable("测试历史服务中断")
+
+    monkeypatch.setattr(FakeWopallyClient, "find_redeemed_balance_code", unavailable_history)
+    unavailable = client.post("/api/pay/redeem", json={"code": "PEND-CARD-12345"})
+    assert unavailable.status_code == 503 and reference in unavailable.json()["detail"]
+    assert client.get("/api/user/balance").json()["credits"] == 0
+
+    def confirmed_history(self, code):
+        assert code == "PEND-CARD-12345"
+        return {"type": "balance", "value_cny": "1"}
+
+    monkeypatch.setattr(FakeWopallyClient, "find_redeemed_balance_code", confirmed_history)
+    recovered = client.post("/api/pay/redeem", json={"code": "pend-card-12345"})
+    assert recovered.status_code == 200 and recovered.json()["credits_added"] == 10
+    assert client.post("/api/pay/redeem", json={"code": "PEND-CARD-12345"}).json()["credits_added"] == 0
+    assert FakeWopallyClient.calls == 1
+    assert len(isolated_store.get_workbench_credit_transactions("local_user")) == 1
+
+
+def test_history_matches_original_case_sensitive_provider_code(monkeypatch):
+    station = WopallyClient(history_path="/history")
+    rows = [{"code": "Abcd1234", "type": "balance", "value": "1"}]
+    monkeypatch.setattr(station, "_request", lambda path: rows)
+    assert station.find_redeemed_balance_code("abcd1234") is None
+    assert station.find_redeemed_balance_code("Abcd1234") == {"type": "balance", "value_cny": "1"}
+
+
+@pytest.mark.parametrize("paired", [False, True], ids=["balance-code", "shop-voucher"])
+def test_login_outage_then_redeem_and_chat(monkeypatch, isolated_store, paired):
+    _enable_paired_vouchers(monkeypatch)
+    provider_code = "test-BalanceCode-123"
+    code = provider_code
+    if paired:
+        code = "AGT1-AAAABBBB-CCCCDDDD-EEEEFFFF-12345678"
+        digest = workbench_voucher_digest(code)
+        isolated_store.import_workbench_voucher_drafts("retry-batch", [(digest, 1_000_000)])
+        isolated_store.pair_workbench_voucher(digest, encrypt_card_code(provider_code))
+        isolated_store.activate_workbench_voucher_batch("retry-batch")
+    monkeypatch.setattr(server_app, "WopallyClient", WopallyClient)
+    monkeypatch.delenv("WOPALLY_SERVICE_ACCESS_TOKEN")
+    monkeypatch.setenv("WOPALLY_SERVICE_EMAIL", "station@example.test")
+    monkeypatch.setenv("WOPALLY_SERVICE_PASSWORD", "test-only")
+    monkeypatch.setenv("WOPALLY_API_URL", "https://station.example.test")
+    login_available = False
+    submitted = []
+
+    def login(*args, **kwargs):
+        if not login_available:
+            raise ServiceLoginUnavailable("测试登录超时")
+        return "station-test-token"
+
+    def station(request, timeout):
+        assert request.get_method() == "POST"
+        submitted.append(json.loads(request.data)["code"])
+        return io.BytesIO(b'{"code":0,"data":{"type":"balance","value":1,"user_id":9001}}')
+
+    monkeypatch.setattr("proposal.wopally_client.service_token", login)
+    monkeypatch.setattr("proposal.wopally_client.wopally_urlopen", station)
+    first = client.post("/api/pay/redeem", json={"code": code})
+    assert first.status_code == 503
+    assert submitted == []
+    with isolated_store.connect() as db:
+        assert db.execute("SELECT count(*) FROM workbench_card_redemptions").fetchone()[0] == 0
+    assert "未提交" in first.json()["detail"]
+
+    login_available = True
+    second = client.post("/api/pay/redeem", json={"code": code})
+    assert second.status_code == 200 and second.json()["balance"] == 10
+    # A credited card can still be confirmed if the station goes offline again.
+    login_available = False
+    assert client.post("/api/pay/redeem", json={"code": code}).json()["duplicate"] is True
+    assert submitted == [provider_code]
+
+    monkeypatch.setenv("WOPALLY_MODEL_BASE_URL", "https://station.example.test/v1")
+    monkeypatch.setenv("WOPALLY_WORKBENCH_API_KEY", "model-test-key")
+    monkeypatch.setenv("WOPALLY_WORKBENCH_API_KEY_ID", "692")
+    monkeypatch.setattr("proposal.wopally_usage.WopallyUsage.find", lambda *_: (10_000, "test-receipt"))
+    answer = "可以先写清项目目标。"
+
+    def model_reply(request, timeout):
+        frame = {"choices": [{"delta": {"content": answer}, "finish_reason": "stop"}]}
+        return io.BytesIO(("data: " + json.dumps(frame) + "\n\ndata: [DONE]\n\n").encode())
+
+    monkeypatch.setattr("proposal.agent.wopally_urlopen", model_reply)
+    project = isolated_store.create_project(title="兑换后对话测试")
+    response = client.post(f"/api/projects/{project['id']}/chat", json={
+        "message": "帮我梳理项目目标", "idempotency_key": "redeem-chat-first-turn",
+        "stream": True, "llm_config": {"provider": "preset", "model": "workbench-bundle"},
+    })
+    events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+    assert events[-1]["type"] == "done" and events[-1]["message"] == answer
+    assert events[-1]["free_chat"] is False
+    balance = client.get("/api/user/balance").json()
+    assert balance["free_chats_remaining"] == 0 and balance["credits"] == 9.9
+    assert sorted(tx["kind"] for tx in balance["transactions"]) == [
+        "card_redeem", "usage_reserve", "usage_settle",
+    ]
 
 
 def test_unapproved_face_value_is_not_credited_but_is_flagged(monkeypatch, isolated_store):
@@ -426,27 +534,66 @@ def test_concurrent_credit_reservations_cannot_overdraw_user_wallet(tmp_path):
     assert store.get_workbench_credit_balance("user-a")["balance_micro_cny"] == 300_000
 
 
+@pytest.mark.parametrize("service_key", ["service-role", ""])
+@pytest.mark.parametrize(("sqlstate", "message", "status", "detail"), [
+    ("P0002", "voucher not found", 400, "未找到这张卡密"),
+    ("55000", "voucher not ready", 400, "这张卡密暂不能兑换"),
+    ("55000", "unexpected database condition", 503, "云端积分账本请求失败"),
+])
+def test_supabase_voucher_lookup_errors_on_redeem(monkeypatch, tmp_path, service_key, sqlstate, message, status, detail):
+    from proposal.supabase_store import SupabaseStore, request_identity
+
+    monkeypatch.setenv("WORKBENCH_BACKEND_SECRET", "test-backend-secret")
+    store = SupabaseStore("https://example.supabase.co", "publishable", tmp_path, service_key)
+    monkeypatch.setattr(server_app, "store", store)
+    monkeypatch.setattr(server_app, "_voucher_redemption_enabled", lambda: True)
+    lookup = "workbench_lookup_paired_voucher" if service_key else "workbench_backend_lookup_paired_voucher"
+
+    def fail_lookup(request, timeout):
+        assert request.full_url.endswith("/rpc/" + lookup)
+        body = io.BytesIO(json.dumps({"code": sqlstate, "message": message}).encode())
+        raise urllib.error.HTTPError(request.full_url, 500, "Database error", {}, body)
+
+    monkeypatch.setattr("proposal.supabase_store.supabase_urlopen", fail_lookup)
+    token = request_identity.set({"access_token": "user-jwt", "user_id": "user-123"})
+    try:
+        response = client.post("/api/pay/redeem", json={"code": "AGT1-00000000-00000000-00000000-00000000"})
+    finally:
+        request_identity.reset(token)
+    assert response.status_code == status
+    assert detail in response.json()["detail"]
+
+
 def test_supabase_begin_redemption_normalizes_rpc_id_field(monkeypatch, tmp_path):
     from proposal.supabase_store import SupabaseStore, request_identity
 
     store = SupabaseStore("https://example.supabase.co", "publishable", tmp_path, "service-role")
-    monkeypatch.setattr(
-        store,
-        "_service_rpc",
-        lambda *_args, **_kwargs: {
-            "intent_id": "intent-123",
-            "status": "pending",
-            "duplicate": False,
-        },
-    )
+    calls = []
+
+    def service_rpc(function, payload):
+        calls.append((function, payload["p_code_ciphertext"]))
+        if payload["p_code_ciphertext"] is None and len(calls) == 1:
+            return {}
+        return {"intent_id": "intent-123", "status": "pending",
+                "duplicate": payload["p_code_ciphertext"] is None}
+
+    monkeypatch.setattr(store, "_service_rpc", service_rpc)
     token = request_identity.set({"access_token": "user-jwt", "user_id": "user-123"})
     try:
+        assert store.find_workbench_card_redemption("user-123", b"x" * 32) == {}
         intent = store.begin_workbench_card_redemption("user-123", b"x" * 32, b"cipher")
+        existing = store.find_workbench_card_redemption("user-123", b"x" * 32)
     finally:
         request_identity.reset(token)
 
     assert intent["id"] == "intent-123"
     assert intent["status"] == "pending"
+    assert existing["id"] == intent["id"] and existing["duplicate"]
+    assert calls == [
+        ("workbench_begin_card_redemption", None),
+        ("workbench_begin_card_redemption", "\\x" + b"cipher".hex()),
+        ("workbench_begin_card_redemption", None),
+    ]
 
 
 def test_usage_cost_exceeding_reservation_is_held_for_review(tmp_path):
