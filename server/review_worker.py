@@ -3,8 +3,15 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 import time
 from pathlib import Path
+
+
+# Running this file directly puts server/ on sys.path; shared PDF tools live at the repository root.
+repo_root = str(Path(__file__).resolve().parents[1])
+if repo_root not in sys.path:
+    sys.path.insert(0, repo_root)
 
 
 def main():

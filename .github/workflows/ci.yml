@@ -99,7 +99,7 @@ jobs:
           uv run --no-sync python -u scripts/test_direct_workbench.py
           uv run --no-sync python -u scripts/test_direct_project_isolation.py
           uv run --no-sync python -u scripts/test_direct_images.py
-          uv run --no-sync python -u scripts/test_direct_chat.py
+          CHROME_BIN="$(command -v google-chrome)" uv run --no-sync python -u scripts/test_direct_chat.py
 
       - name: 使用 Chromium 验证 Spring 同源工作台
         run: |

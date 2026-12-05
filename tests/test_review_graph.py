@@ -275,7 +275,7 @@ def stop(node):
 with ReviewWorker(Store(sys.argv[1]), after_node=stop) as worker:
     worker.run_once()
 """
-    env = {key: value for key, value in os.environ.items() if key not in {"SUPABASE_URL", "VERCEL"}}
+    env = {key: value for key, value in os.environ.items() if key not in {"SUPABASE_URL", "VERCEL", "PYTHONPATH"}}
     stopped = subprocess.run([sys.executable, "-c", script, str(store.data_dir)], cwd=root, env=env,
                              capture_output=True, timeout=20)
     assert stopped.returncode == 23, stopped.stderr.decode()
