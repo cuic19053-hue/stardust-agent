@@ -765,8 +765,10 @@
   }
 
   async function openUsageDialog() {
+    const accountEpoch = chatRecoveryEpoch;
     try {
       const data = await api("/api/admin/usage-details");
+      if (accountEpoch !== chatRecoveryEpoch) return;
       const stats = data.stats || {};
       const logs = data.logs || [];
 
@@ -821,7 +823,7 @@
 
       $("#usageDialog")?.showModal();
     } catch (e) {
-      toast(e.message || "加载用量明细失败", true);
+      if (accountEpoch === chatRecoveryEpoch) toast(e.message || "加载用量明细失败", true);
     }
   }
 
@@ -1128,6 +1130,40 @@
     if (activeSession()) checkInitialOnboarding();
   }
 
+  function resetAccountWorkspace() {
+    invalidateProjectLoad();
+    clearInterruptedChatMessages();
+    clearExportArtifacts();
+    state.appStarted = false;
+    state.project = null;
+    state.messages = [];
+    state.documents = [];
+    state.diagrams = [];
+    state.chatSending = false;
+    syncChatControls();
+    state.privateRagConsentProjectId = null;
+    $("#privateRagConsent").checked = false;
+    $("#privateRagQuery").value = "";
+    $("#privateRagResults").replaceChildren();
+    $("#projectHeading").textContent = "";
+    showWelcomeView();
+
+    state.userCredits = null;
+    state.freeChatsRemaining = 0;
+    state.balanceRequestSeq++;
+    $("#userCreditsValue").textContent = "—";
+    $("#rechargeModalCredits").textContent = "—";
+    $("#presetDialogCredits").textContent = "—";
+    renderCreditTransactions([]);
+    renderFreeChatsIndicator();
+    modelConfigRevision++;
+    state.llmConfig = { provider: "preset", model: "workbench-bundle", api_key: "", base_url: "" };
+    try { sessionStorage.removeItem(llmConfigKey); } catch {}
+    $("#customModelKey").value = "";
+    $("#customImageKey").value = "";
+    $$("dialog[open]").forEach(dialog => dialog.close());
+  }
+
   async function initializeCloudAuth(config) {
     if (state.authInitializing) return;
     state.authConfig = config;
@@ -1196,21 +1232,9 @@
       syncAuthControls();
     }
     const subscription = state.authClient.auth.onAuthStateChange((event, session) => {
-      if (state.authSession?.user?.id && session?.user?.id
-          && state.authSession.user.id !== session.user.id) {
-        invalidateProjectLoad();
-        clearInterruptedChatMessages();
-        state.privateRagConsentProjectId = null;
-        if ($("#privateRagConsent")) $("#privateRagConsent").checked = false;
-        clearExportArtifacts();
-        state.project = null;
-        state.messages = [];
-        state.documents = [];
-        showWelcomeView();
-        modelConfigRevision++;
-        state.appStarted = false;
-        state.llmConfig = { provider: "preset", model: "workbench-bundle", api_key: "", base_url: "" };
-      }
+      const changedAccount = session?.user?.id && state.authSession?.user?.id
+        && state.authSession.user.id !== session.user.id;
+      if (changedAccount || (!session && event === "SIGNED_OUT")) resetAccountWorkspace();
       state.authSession = session;
       if (session && !state.appStarted) {
         // 不在 Auth 回调锁内调用 SDK，避免 setSession/getSession 死锁。
@@ -1220,25 +1244,6 @@
             void startApplication(state.authSession);
         }, 0);
       } else if (!session && event === "SIGNED_OUT") {
-        invalidateProjectLoad();
-        clearInterruptedChatMessages();
-        state.privateRagConsentProjectId = null;
-        if ($("#privateRagConsent")) $("#privateRagConsent").checked = false;
-        state.appStarted = false;
-        state.userCredits = null;
-        state.balanceRequestSeq++;
-        if ($("#userCreditsValue")) $("#userCreditsValue").textContent = "—";
-        if ($("#rechargeModalCredits")) $("#rechargeModalCredits").textContent = "—";
-        clearExportArtifacts();
-        state.project = null;
-        state.messages = [];
-        state.documents = [];
-        modelConfigRevision++;
-        try { sessionStorage.removeItem(llmConfigKey); } catch {}
-        state.llmConfig = { provider: "openai_compatible", model: "", base_url: "", api_key: "" };
-        $("#customModelKey").value = "";
-        $("#customImageKey").value = "";
-        $("#modelSettingsDialog").close();
         showAuthGate("已退出登录。");
       }
     });
@@ -1333,12 +1338,9 @@
 
   async function signOutCloudUser() {
     if (!state.authClient) return;
+    const accountEpoch = chatRecoveryEpoch;
     const { error } = await state.authClient.auth.signOut();
-    if (error) toast("退出失败：" + error.message, true);
-    else {
-      state.privateRagConsentProjectId = null;
-      if ($("#privateRagConsent")) $("#privateRagConsent").checked = false;
-    }
+    if (error && accountEpoch === chatRecoveryEpoch) toast("退出失败：" + error.message, true);
   }
 
   function renderProjectList(projects, filterKeyword = "") {
@@ -1501,6 +1503,7 @@
   async function loadProject(projectId, { refreshList = true, snapshot = null } = {}) {
     const revision = ++projectLoadRevision;
     loadingProjectId = projectId;
+    syncChatControls();
     try {
       $$(".project-item").forEach(el => {
         el.classList.toggle("active", el.dataset.id === projectId);
@@ -1522,6 +1525,7 @@
         state.privateRagConsentProjectId = null;
         if ($("#privateRagConsent")) $("#privateRagConsent").checked = false;
         $("#privateRagResults")?.replaceChildren();
+        if ($("#privateRagQuery")) $("#privateRagQuery").value = "";
         restoreProjectUpload(projectId);
         clearExportArtifacts({ preserveRecovery: true });
         if (mobileLayout?.matches) showMobileWorkspaceView("chat");
@@ -1585,7 +1589,10 @@
       if (revision === projectLoadRevision) toast(error.message, true);
       return false;
     } finally {
-      if (revision === projectLoadRevision) loadingProjectId = null;
+      if (revision === projectLoadRevision) {
+        loadingProjectId = null;
+        syncChatControls();
+      }
     }
   }
 
@@ -1595,8 +1602,15 @@
     return (["scholarship", "honor"].includes(category) || ["national-scholarship", "major-transfer", "graduate-recommendation"].includes(skillId)) && skillId !== "class-collective";
   }
 
+  function projectSkillId(project) {
+    const fields = project?.state;
+    if (!fields || typeof fields !== "object" || Array.isArray(fields)) return "";
+    if (!Object.hasOwn(fields, "skill_id")) return "innovation-research";
+    return typeof fields.skill_id === "string" ? fields.skill_id : "";
+  }
+
   function configureSkillWorkspace(project) {
-    const skillId = project?.state?.skill_id === "" ? "" : (project?.state?.skill_id || "innovation-research");
+    const skillId = projectSkillId(project);
     const picker = $("#conversationSkillPicker");
     const selector = $("#conversationSkillSelect");
     if (picker && selector) {
@@ -3786,8 +3800,20 @@
     return Boolean(window.MaterialPilot?.pendingJob?.(projectId, kind, target));
   }
 
-  function shouldUseMaterialJob(projectId, kind, target) {
+  async function shouldUseMaterialJob(projectId, kind, target) {
     if (hasPendingMaterialJob(projectId, kind, target)) return true;
+    const project = state.project;
+    if (project?.id !== projectId) throw new Error("项目已切换，请在当前项目重新操作。");
+    const skillId = projectSkillId(project).trim().toLowerCase().replaceAll("_", "-");
+    if (!project.material?.enabled && skillId !== "innovation-research") {
+      // On the classic route there is no material capability in the project
+      // view. Check the catalogue before handing a new task to that route.
+      if (skillId && !state.skills.length) await loadSkills();
+      if (!state.skills.some(skill => skill.id === skillId))
+        throw new Error("请先选择已注册的申报赛道。");
+      if (state.project !== project) throw new Error("项目已切换，请在当前项目重新操作。");
+    }
+    if (!window.MaterialPilot && project.material?.enabled) throw new Error("材料任务入口暂不可用，请刷新页面。");
     return window.MaterialPilot?.usesWorker() ?? false;
   }
 
@@ -4113,7 +4139,7 @@
   }
 
   function usesJavaChapters() {
-    return state.javaChapters && state.project && (state.project.state?.skill_id ?? "innovation-research") === "innovation-research";
+    return state.localJavaChapters && projectSkillId(state.project) === "innovation-research";
   }
 
   let chapterQuotaRequest = 0;
@@ -4145,7 +4171,7 @@
   }
 
   function pendingJavaChapter(projectId, sectionId) {
-    return state.javaChapters && chapterTask(chapterPath(projectId, sectionId));
+    return state.localJavaChapters && chapterTask(chapterPath(projectId, sectionId));
   }
 
   function archivedChapterSections() {
@@ -4846,7 +4872,7 @@
         }
       }
       syncChapterControls();
-      if (state.javaChapters) {
+      if (state.localJavaChapters) {
         chapterControls.set(chapter, syncChapterControls);
         actions.append(release);
       }
@@ -4943,7 +4969,7 @@
         if (editor.value !== draft.content) sectionEdits.record(uncertainKey, editor.value);
         sectionEdits.open(uncertainKey, state.project.sections?.[section.id] || "");
         paintDraft();
-        if (state.javaChapters) chapterControls.set(chapter, syncChapterControls);
+        if (state.localJavaChapters) chapterControls.set(chapter, syncChapterControls);
         syncChapterControls();
       }
       draft.display = { editor, paint: paintDraft, refresh: refreshFocusedEditor };
@@ -5618,8 +5644,10 @@
   }
 
   function syncChatControls() {
-    $("#sendBtn").disabled = state.chatSending;
-    $$("#chatTools button").forEach((button) => { button.disabled = state.chatSending; });
+    const disabled = state.chatSending || !state.project || !chatProjectIsActive(state.project.id);
+    $("#sendBtn").disabled = disabled;
+    $("#askMaterialQuestion").disabled = disabled;
+    $$("#chatTools button").forEach(button => { button.disabled = disabled; });
   }
 
   function appendThinkingMessage() {
@@ -5719,6 +5747,7 @@
     let eventType = "message";
     let dataLines = [];
     let terminal = false;
+    let stopAfterChunk = false;
 
     function processBuffer(final = false) {
       while (!terminal) {
@@ -5734,7 +5763,9 @@
             const type = eventType;
             eventType = "message";
             dataLines = [];
-            onEvent(type, parsed);
+            // A view change can stop further reads. Still acknowledge a terminal
+            // frame already delivered in this chunk before cancelling the reader.
+            if (onEvent(type, parsed) === false) stopAfterChunk = true;
             terminal = type === "done" || type === "error";
           } else {
             eventType = "message";
@@ -5751,7 +5782,7 @@
       }
     }
 
-    while (!terminal) {
+    while (!terminal && !stopAfterChunk) {
       const { done, value } = await reader.read();
       if (!isActive()) return;
       if (done) {
@@ -5786,7 +5817,7 @@
     event?.preventDefault();
     const input = $("#chatInput");
     const message = messageOverride === null ? input.value.trim() : messageOverride.trim();
-    if (!message || !state.project) return;
+    if (!message || !state.project || !chatProjectIsActive(state.project.id)) return;
     if (state.chatSending) return toast("上一条请求还未完成，请勿重复发送。", true);
     if (state.cloudMode && ["loading", "error"].includes(state.modelConfigSyncStatus))
       return toast("云端模型配置尚未同步完成，请稍候或在模型设置中重试同步。", true);
@@ -5798,18 +5829,47 @@
     const accountId = state.authSession?.user?.id || null;
     const requestEpoch = chatRecoveryEpoch;
     // Keep the request id with the same recoverable input; never store API keys.
-    const requestStorageKey = "agent-chat-request:" + JSON.stringify([
+    const legacyKey = "agent-chat-request:" + JSON.stringify([
       accountId, projectId, message, state.llmConfig.provider, state.llmConfig.model, state.llmConfig.base_url,
       state.llmConfig.api_key?.slice(-4),
     ]);
+    let requestStorageKey = legacyKey;
+    if (message.startsWith("材料问答：")) {
+      const sources = state.documents.filter(doc => doc.confirmed && doc.kind !== "template")
+        .map(doc => [doc.id, doc.review_revision]).sort(([a], [b]) => a.localeCompare(b));
+      requestStorageKey += ":" + JSON.stringify(sources);
+    }
     let idempotencyKey = pendingChatRequests.get(requestStorageKey);
-    try { idempotencyKey ||= sessionStorage.getItem(requestStorageKey); } catch {}
+    try {
+      idempotencyKey ||= sessionStorage.getItem(requestStorageKey);
+      if (!resumeTurnId && !idempotencyKey && legacyKey !== requestStorageKey) {
+        // Preserve an outstanding retry from a tab opened before source revisions were tracked.
+        idempotencyKey = sessionStorage.getItem(legacyKey);
+        if (idempotencyKey) {
+          sessionStorage.setItem(requestStorageKey, idempotencyKey);
+          sessionStorage.removeItem(legacyKey);
+        }
+      }
+    } catch {}
     if (!resumeTurnId && !idempotencyKey) {
       idempotencyKey = globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
       try { sessionStorage.setItem(requestStorageKey, idempotencyKey); } catch {}
     }
     if (!resumeTurnId) pendingChatRequests.set(requestStorageKey, idempotencyKey);
     const sameAccount = () => chatRecoveryEpoch === requestEpoch && (state.authSession?.user?.id || null) === accountId;
+    function finishSending() {
+      if (sameAccount()) {
+        state.chatSending = false;
+        syncChatControls();
+      }
+    }
+    function acknowledgeReply() {
+      if (messageOverride === null) forgetInterruptedChatMessage(projectId, message);
+      if (!resumeTurnId) {
+        try { sessionStorage.removeItem(requestStorageKey); } catch {}
+        pendingChatRequests.delete(requestStorageKey);
+      }
+    }
     if (messageOverride === null) {
       updateRecoveredChatInput();
       // Persist before the request: a refresh can happen while the provider is
@@ -5836,13 +5896,12 @@
           body: JSON.stringify({ message }),
         });
         pending.remove();
-        if (!sameAccount() || !chatProjectIsActive(projectId)) return;
+        if (!sameAccount()) return;
         if (typeof result.message !== "string" || !result.message.trim()) {
           throw new Error("模型未返回可用正文，请勿连续重试；请先查看积分流水并联系管理员核对。");
         }
-        if (messageOverride === null) forgetInterruptedChatMessage(projectId, message);
-        try { sessionStorage.removeItem(requestStorageKey); } catch {}
-        pendingChatRequests.delete(requestStorageKey);
+        acknowledgeReply();
+        if (!chatProjectIsActive(projectId)) return;
         appendMessage("assistant", result.message);
         state.messages.push({ role: "user", content: message }, { role: "assistant", content: result.message });
         if (result.free_chat) {
@@ -5858,7 +5917,8 @@
           renderFreeChatsIndicator();
         }
         if (result.replayed || result.setup_updated || (result.tool_calls || []).some((name) => ["save_project_fact", "save_section"].includes(name))) {
-          await loadProject(state.project.id);
+          await loadProject(projectId);
+          if (!sameAccount()) return;
         }
         void refreshProjects().catch(() => {});
         if (state.llmConfig.provider === "preset") void loadUserBalance();
@@ -5898,8 +5958,7 @@
         }
         if (state.llmConfig.provider === "preset") void loadUserBalance();
       } finally {
-        state.chatSending = false;
-        syncChatControls();
+        finishSending();
       }
       return;
     }
@@ -5976,7 +6035,8 @@
       try {
         await readChatEvents(reader, (eventType, parsed) => {
           resetChatInactivityTimer();
-          if (!sameAccount() || !chatProjectIsActive(projectId)) return;
+          if (eventType === "done") finalResult = parsed;
+          if (!chatProjectIsActive(projectId)) return false;
           if (eventType === "status") {
             if (pending.setStatus && parsed.message) {
               pending.setStatus(parsed.message);
@@ -6006,20 +6066,18 @@
             bubble.textContent = streamedText;
             const root = $("#chatMessages");
             root.scrollTop = root.scrollHeight;
-          } else if (eventType === "done") {
-            finalResult = parsed;
           } else if (eventType === "error") {
             serverErrorEvent = true;
             throw new Error(parsed.error || "请求发生错误");
           }
-        }, () => sameAccount() && chatProjectIsActive(projectId));
+        }, sameAccount);
       } catch (error) {
         if (serverErrorEvent) throw error;
         throw new Error(chatTimedOut ? waitingTimeoutReply : uncertainReply);
       }
 
       pending.remove();
-      if (!sameAccount() || !chatProjectIsActive(projectId)) return;
+      if (!sameAccount()) return;
 
       if (!finalResult || typeof finalResult.message !== "string") {
         throw new Error(uncertainReply);
@@ -6028,11 +6086,8 @@
       if (!finalText.trim()) {
         throw new Error("模型未返回可用正文，请勿连续重试；请先查看积分流水并联系管理员核对。");
       }
-      if (messageOverride === null) forgetInterruptedChatMessage(projectId, message);
-      if (!resumeTurnId) {
-        try { sessionStorage.removeItem(requestStorageKey); } catch {}
-        pendingChatRequests.delete(requestStorageKey);
-      }
+      acknowledgeReply();
+      if (!chatProjectIsActive(projectId)) return;
 
       if (assistantRow && bubble) {
         bubble.innerHTML = renderMarkdownSafe(finalText);
@@ -6070,6 +6125,7 @@
       }
       if (resumeTurnId || finalResult?.replayed || finalResult?.setup_updated || (finalResult?.tool_calls || []).some((name) => ["save_project_fact", "save_section"].includes(name))) {
         await refreshChatAfterError(projectId);
+        if (!sameAccount()) return;
       }
       void refreshProjects().catch(() => {});
       if (state.llmConfig.provider === "preset") void loadUserBalance();
@@ -6110,8 +6166,7 @@
       if (state.llmConfig.provider === "preset") void loadUserBalance();
     } finally {
       clearTimeout(inactivityTimer);
-      state.chatSending = false;
-      syncChatControls();
+      finishSending();
       if (streamReader) {
         pending.remove();
         try { await streamReader.cancel(); } catch {}
@@ -6656,16 +6711,24 @@
     $("#privateRagConsent")?.addEventListener("change", (event) => {
       state.privateRagConsentProjectId = event.target.checked ? state.project?.id || null : null;
     });
+    $("#askMaterialQuestion")?.addEventListener("click", () => {
+      const question = $("#privateRagQuery").value.trim();
+      if (question.length < 2) return toast("请输入至少两个字的材料问题。", true);
+      if (!state.project || state.chatSending) return;
+      if (state.chatCollapsed) toggleChatColumn();
+      if (mobileLayout?.matches) showMobileWorkspaceView("chat");
+      return sendChat(null, "材料问答：" + question);
+    });
     $("#privateRagSearch")?.addEventListener("click", async () => {
       if (!state.project?.id) return;
-      const targetId = state.project.id;
+      const view = currentProjectView();
       const output = $("#privateRagResults");
       try {
-        const result = await api(`/api/projects/${targetId}/search/materials`, {
+        const result = await api(`/api/projects/${view.id}/search/materials`, {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ query: $("#privateRagQuery").value }),
         });
-        if (state.project?.id !== targetId) return;
+        if (!view.active()) return;
         output.replaceChildren();
         const status = document.createElement("p");
         status.textContent = `检索模式：${result.retrieval_mode}。${result.fallback_reason || result.message || ""}`;
@@ -6675,7 +6738,7 @@
           paragraph.textContent = `${item.source_name} · ${item.source_ref}：${item.text}`;
           output.append(paragraph);
         }
-      } catch (error) { toast(error.message, true); }
+      } catch (error) { if (view.active()) toast(error.message, true); }
     });
     $("#fileInput").addEventListener("change", (event) => uploadFiles([...event.target.files]));
     $("#chatAttachBtn").addEventListener("click", () => $("#chatFileInput").click());
@@ -6952,7 +7015,7 @@
     void loadSkills().catch(() => console.warn("赛道目录暂不可用，可稍后重试"));
     void loadPresetModelsAndPlans();
     const config = await api("/api/config");
-    state.javaChapters = Boolean(config.java_chapters);
+    state.localJavaChapters = !config.cloud_mode && Boolean(config.java_chapters);
     $("#privateRagSettings")?.classList.toggle("hidden", !config.private_embedding_configured);
     $("#deleteCloudModelConfigBtn")?.classList.toggle("hidden", !config.cloud_mode);
     $("#syncCloudModelConfigBtn")?.classList.toggle("hidden", !config.cloud_mode);

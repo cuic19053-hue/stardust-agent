@@ -150,6 +150,7 @@ def test_other_candidate_named_within_paragraph_is_filtered(workbench):
     store.update_project(pid, state={"skill_id": "national-scholarship",
                                      "confirmed_facts": {"applicant_name": "林青"}})
     add_source(store, pid, "评审候选人登记表。申请人姓名：白梅，获奖记录：玉兔杯银奖。")
+    add_source(store, pid, "姓名：林青。获奖记录：本次没有获得金奖。")
     payload = {"message": PREFIX + "玉兔杯获奖记录是什么？", "idempotency_key": "other-candidate"}
     assert client.post(f"/api/projects/{pid}/chat", json=payload).json()["message"] == NO_EVIDENCE
     assert not calls
@@ -167,3 +168,11 @@ def test_retrieval_window_cannot_change_the_sign_of_a_statement():
     doc = {"extracted_text": "获奖记录：本次没有获得金奖。另有校级铜奖。"}
     assert not _verified_passage({"text": "获得金奖。", "source_ref": "片段 2"}, doc)
     assert _verified_passage({"text": "获得金奖。另有校级铜奖。", "source_ref": "片段 2"}, doc) == "另有校级铜奖。"
+
+
+def test_named_competition_must_match_the_quote_or_its_file():
+    sources = [{"text": "玉兔杯正在报名。青叶杯获奖记录为银奖。", "source_ref": "段落 1", "source_name": "比赛记录"}]
+    answer = json.dumps({"coverage": "full", "quotes": [{"source": 1, "text": "青叶杯获奖记录为银奖。"}]})
+    assert selected_quotes(answer, sources, "玉兔杯获奖记录是什么？") == (NO_EVIDENCE, [])
+    text, refs = selected_quotes(answer, sources, "青叶杯获奖记录是什么？")
+    assert refs and "青叶杯获奖记录为银奖。" in text

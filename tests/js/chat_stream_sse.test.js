@@ -434,3 +434,93 @@ test("deleting the previous project does not cancel a pending project switch", a
   await switchProject;
   assert.equal(h.ui.state.project.id, "second");
 });
+
+test("account handoff clears the workspace and a late reply cannot unlock the next sender", async () => {
+  const h = harnessContext.makeHarness();
+  let authChanged;
+  h.context.window.supabase = { createClient: () => ({ auth: {
+    getSession: async () => ({ data: { session: null } }),
+    onAuthStateChange: callback => {
+      authChanged = callback;
+      return { data: { subscription: { unsubscribe() {} } } };
+    },
+  } }) };
+  await h.ui.initializeCloudAuth({ cloud_mode: true });
+  const state = h.ui.state;
+  state.project = { id: "project-A" };
+  state.authSession = { user: { id: "A" } };
+  state.appStarted = true;
+  h.element("#projectHeading").textContent = "A's title";
+  h.element("#privateRagQuery").value = "A's private query";
+  h.element("#privateRagResults").textContent = "A's sources";
+  const requests = [];
+  h.context.fetch = () => new Promise(resolve => requests.push(resolve));
+  const reply = text => ({ ok: true, body: {
+    getReader: () => byteReader('event: done\ndata: ' + JSON.stringify({message: text}) + '\n\n'),
+  } });
+
+  const a = h.ui.sendChat(null, "A question");
+  authChanged("SIGNED_OUT", null);
+  authChanged("SIGNED_IN", { user: { id: "B" } });
+  assert.equal(h.element("#projectHeading").textContent, "");
+  assert.equal(h.element("#privateRagQuery").value, "");
+  assert.equal(h.element("#privateRagResults").textContent, "");
+  assert.ok(h.element("#workspace").classList.contains("hidden"));
+  assert.equal(state.chatSending, false);
+  assert.equal(h.element("#askMaterialQuestion").disabled, true);
+
+  state.project = { id: "project-B" };
+  h.ui.syncChatControls();
+  assert.equal(h.element("#askMaterialQuestion").disabled, false);
+  const b = h.ui.sendChat(null, "B question");
+  requests[0](reply("A answer"));
+  await a;
+  assert.equal(state.messages.length, 0);
+  assert.equal(state.chatSending, true);
+  assert.equal(h.element("#sendBtn").disabled, true);
+  assert.equal(h.element("#askMaterialQuestion").disabled, true);
+  await h.ui.sendChat(null, "B duplicate");
+  assert.equal(requests.length, 2);
+  requests[1](reply("B answer"));
+  await b;
+  assert.equal(state.messages[1].content, "B answer");
+  assert.equal(h.element("#askMaterialQuestion").disabled, false);
+});
+
+test("completion while another project is open retires the original request key", async () => {
+  const h = harnessContext.makeHarness();
+  h.ui.state.project = { id: "one" };
+  let resolveResponse;
+  h.context.fetch = () => new Promise(resolve => { resolveResponse = resolve; });
+  const pending = h.ui.sendChat(null, "材料问答：研究周期？");
+  const keys = () => [...h.session.keys()].filter(k => k.startsWith("agent-chat-request:"));
+  assert.equal(keys().length, 1);
+  h.ui.state.project = { id: "two" };
+  resolveResponse({ ok: true, body: {
+    getReader: () => byteReader('event: done\ndata: {"message":"one answer"}\n\n'),
+  } });
+  await pending;
+  assert.equal(keys().length, 0);
+  assert.equal(h.ui.state.messages.length, 0);
+});
+
+test("material retries reuse the pending key until a confirmed source changes", async () => {
+  const h = harnessContext.makeHarness();
+  h.ui.state.project = { id: "project-one" };
+  const source = { id: "doc", confirmed: true, kind: "source", review_revision: 1 };
+  h.ui.state.documents = [source];
+  h.ui.setChatRefresh(async () => {});
+  const keys = [];
+  h.context.fetch = async (url, options) => {
+    keys.push(JSON.parse(options.body).idempotency_key);
+    throw new TypeError("connection lost");
+  };
+  const ask = () => h.ui.sendChat(null, "材料问答：研究周期？");
+  await ask();
+  await ask();
+  source.review_revision++;
+  await ask();
+  assert.equal(keys.length, 3);
+  assert.equal(keys[0], keys[1]);
+  assert.notEqual(keys[2], keys[1]);
+});
