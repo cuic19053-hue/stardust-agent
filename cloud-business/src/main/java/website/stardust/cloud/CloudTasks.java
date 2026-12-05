@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import java.util.Locale;
 import java.util.Set;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
@@ -54,7 +53,8 @@ class CloudTasks {
     }
 
     JsonNode admit(String token, String owner, ObjectNode args) {
-        fields(args, "id", "project_id", "kind", "target", "idempotency", "payload", "section_evidence");
+        fields(args, "id", "project_id", "kind", "target", "idempotency", "payload", "section_evidence",
+            "personal_section_needs_model");
         String projectId = match(args, "project_id", ID);
         String requestKey = text(args, "idempotency", 1, 120);
         String id = match(args, "id", ID);
@@ -67,25 +67,33 @@ class CloudTasks {
         require(id.equals(payload.path("job_id").textValue()) &&
             projectId.equals(payload.path("project").path("id").textValue()));
         require(payload.path("project").isObject() && !payload.path("project").has("owner_id"));
+        JsonNode project = payload.get("project");
+        JsonNode state = project.path("state");
+        String skill = MaterialSkills.registered(state);
+        boolean platformSection = kind.equals("section") && payload.path("platform").isBoolean()
+            && payload.get("platform").booleanValue();
+        JsonNode evidence = args.remove("section_evidence");
+        require(evidence == null || (platformSection && MaterialSkills.INNOVATION.equals(skill) && evidence.isBoolean()));
+        JsonNode personal = args.remove("personal_section_needs_model");
+        boolean personalPlatformSection = platformSection && MaterialSkills.PERSONAL.contains(skill);
+        require(personal == null || (personalPlatformSection && personal.isBoolean()));
+
         // Resolve the caller's request key before checking a potentially stale snapshot.
         ObjectNode lookup = JsonNodeFactory.instance.objectNode().put("project_id", projectId)
-            .put("idempotency", requestKey);
+            .put("idempotency", requestKey).put("skill_id", skill);
         JsonNode existing = jobs(token, "find", lookup);
         if (!existing.isNull()) {
             if (!existing.path("id").isTextual() || !projectId.equals(existing.path("project_id").textValue()))
                 throw SupabaseClient.unavailable();
             return existing;
         }
+        // A lost receipt can be recovered even if the user has since removed the target chapter.
+        require(!personalPlatformSection || personal != null);
         match(payload, "input_snapshot", "[a-f0-9]{20}");
         long revision = number(payload, "base_revision", 0);
         require(number(payload.path("project"), "material_revision", 0) == revision);
         for (String name : Set.of("documents", "chunks", "messages", "downloads"))
             require(payload.path(name).isArray());
-
-        JsonNode project = payload.get("project");
-        JsonNode state = project.path("state");
-        require(state.path("skill_id").asText("innovation-research").strip().replace('_', '-')
-            .toLowerCase(Locale.ROOT).equals("innovation-research"));
 
         boolean modelCall = switch (kind) {
             case "section", "plan" -> {
@@ -99,6 +107,7 @@ class CloudTasks {
                 require(plan != null && plan.path("confirmed").isBoolean() && plan.get("confirmed").booleanValue()
                     && target.equals(spec.path("id").textValue()));
                 String renderer = plan.path("renderer").asText("svg");
+                require(Set.of("svg", "python", "upload", "overlay", "gpt").contains(renderer));
                 require(renderer.equals(spec.path("renderer").textValue()));
                 yield renderer.equals("gpt");
             }
@@ -120,10 +129,8 @@ class CloudTasks {
         require((root + ".zip").equals(payload.path("output_path").textValue()));
         if (payload.has("image_path")) require((root + "-image.png").equals(payload.get("image_path").textValue()));
         // The RPC locks the project and repeats duplicate/active-target and revision checks before insert.
-        JsonNode evidence = args.remove("section_evidence");
-        require(evidence == null || (preset && kind.equals("section") && evidence.isBoolean()));
-        long required = preset ? CloudTasksInference.required(project, kind, target, payload,
-            evidence != null && evidence.booleanValue()) : 0;
+        long required = preset ? CloudTasksInference.required(skill, project, kind, target, payload,
+            evidence != null && evidence.booleanValue(), personal != null && personal.booleanValue()) : 0;
         payload.put("owner_id", owner).put("business_runtime", "spring-boot");
         ((ObjectNode) project).put("owner_id", owner);
         args.put("required_micro_cny", required);

@@ -438,7 +438,7 @@ class OllamaAgent:
                     body = json.loads(raw.decode("utf-8"))
                 break
             except urllib.error.HTTPError as exc:
-                if fallback_key and deepseek_fallback.retryable(exc):
+                if fallback_key and deepseek_fallback.can_replace_primary(exc):
                     exc.close()
                     return self._official_completion(request_body, fallback_key, usage_request_id, deadline, start_t)
                 if exc.code == 429 and attempt < attempts - 1:
@@ -449,8 +449,6 @@ class OllamaAgent:
                     self.meter.refund(usage_request_id)
                 raise _http_model_error(exc.code, self.platform_transport, rejected) from exc
             except deepseek_fallback.TRANSPORT_ERRORS as exc:
-                if fallback_key:
-                    return self._official_completion(request_body, fallback_key, usage_request_id, deadline, start_t)
                 raise ModelUnavailable("无法连接模型服务，请检查网络或稍后重试。") from exc
             except (json.JSONDecodeError, UnicodeDecodeError) as exc:
                 raise ModelUnavailable("模型返回内容不完整，本次请求未完成。") from exc
@@ -462,7 +460,7 @@ class OllamaAgent:
         choices = body.get("choices") or []
         if not choices:
             if usage_request_id:
-                self.meter.refund(usage_request_id)
+                self.meter.record_unusable_response(usage_request_id, actual_model, body if direct else None)
             raise ModelUnavailable("自定义模型没有返回可用结果。")
         message = choices[0].get("message") or {}
         tool_calls = []
@@ -482,13 +480,9 @@ class OllamaAgent:
             )
         content = message.get("content") or ""
         if not isinstance(content, str) or (not content.strip() and not tool_calls):
-            # Validate a deliverable BEFORE settling any reservation. A 200
-            # with reasoning-only / blank content is not a successful answer.
             if usage_request_id:
-                self.meter.refund(usage_request_id)
-                raise ModelUnavailable(
-                    "模型未返回可用正文，已退回本次空回复请求的预留积分。请稍后重试。"
-                )
+                self.meter.record_unusable_response(usage_request_id, actual_model, body if direct else None)
+                raise ModelUnavailable("模型未返回可用正文，请查看本次预留积分的用量记录。")
             raise ModelUnavailable("模型未返回可用正文，本次请求未完成。请稍后重试。")
         usage_info = body.get("usage")
         usage_info = usage_info if isinstance(usage_info, dict) else {}
@@ -722,9 +716,13 @@ class OllamaAgent:
                     raise EOFError("empty relay stream")
                 break
             except urllib.error.HTTPError as exc:
-                if fallback_key and not full_content and not tool_calls_dict and deepseek_fallback.retryable(exc):
+                if fallback_key and not full_content and not tool_calls_dict and deepseek_fallback.can_replace_primary(exc):
                     exc.close()
-                    break
+                    result = self._official_completion(request_body, fallback_key, usage_request_id, deadline, start_t)
+                    if result["message"]["content"]:
+                        yield {"type": "delta", "text": result["message"]["content"]}
+                    yield {"type": "final", **result}
+                    return
                 if (exc.code == 429 and attempt < attempts - 1
                         and not full_content and not tool_calls_dict):
                     time.sleep(0.5 * (attempt + 1))
@@ -734,7 +732,7 @@ class OllamaAgent:
                     self.meter.refund(usage_request_id)
                 raise _http_model_error(exc.code, self.platform_transport, rejected) from exc
             except deepseek_fallback.TRANSPORT_ERRORS as exc:
-                if stream_complete or (fallback_key and not full_content and not tool_calls_dict):
+                if stream_complete:
                     break
                 raise ModelUnavailable("模型连接中断，本次回复未完成，请稍后重试。") from exc
             except UnicodeDecodeError as exc:
@@ -742,12 +740,6 @@ class OllamaAgent:
                     break
                 raise ModelUnavailable("模型输出编码异常，本次回复未完成。") from exc
 
-        if fallback_key and not stream_complete and not full_content and not tool_calls_dict:
-            result = self._official_completion(request_body, fallback_key, usage_request_id, deadline, start_t)
-            if result["message"]["content"]:
-                yield {"type": "delta", "text": result["message"]["content"]}
-            yield {"type": "final", **result}
-            return
         if not stream_complete:
             raise ModelUnavailable("模型连接中断，本次回复未完成，请稍后重试。")
         tool_calls = [tool_calls_dict[i] for i in sorted(tool_calls_dict.keys())]
@@ -756,7 +748,7 @@ class OllamaAgent:
                 call["id"] = tool_call_id()
         if not "".join(full_content).strip() and not tool_calls:
             if usage_request_id:
-                self.meter.refund(usage_request_id)
+                self.meter.record_unusable_response(usage_request_id, actual_model)
             raise ModelUnavailable("模型未返回可用正文，本次请求未完成。请稍后重试。")
         p_tok = _token_count(usage_info.get("prompt_tokens"))
         c_tok = _token_count(usage_info.get("completion_tokens"), len("".join(full_content)) // 2)
@@ -916,8 +908,10 @@ class OllamaAgent:
         from .skills import registry
 
         skill_id = str(project.get("state", {}).get("skill_id", "innovation-research"))
-        skill = registry.get(skill_id) or registry.get("innovation-research")
-        skill_name = (skill or {}).get("display_name") or "申报材料"
+        skill = registry.get(skill_id)
+        if not skill:
+            return []
+        skill_name = skill["display_name"]
         guidance = registry.model_guidance(skill_id, max_chars=10000)
         prompt = (
             f"为“{skill_name}”赛道拟一份合适的材料目录。严格依据该赛道 Skill 要求确定章节，"
@@ -1014,7 +1008,10 @@ class OllamaAgent:
         from .skills import registry
 
         skill_id = str(project.get("state", {}).get("skill_id", "innovation-research"))
-        skill = registry.get(skill_id) or registry.get("innovation-research")
+        skill = registry.get(skill_id)
+        if not skill:
+            raise ValueError("请先选择已注册的申报赛道。")
+        skill_id = skill["id"]
         is_innovation = skill_id == "innovation-research"
         from .section_grounding import missing_personal_starting_material, personal_section_privacy_notice
         student_history = self.store.messages(project_id, limit=200)
@@ -1234,9 +1231,8 @@ class OllamaAgent:
         else:
             guidance = registry.model_guidance(skill_id)
         from .project_writing import project_draft_guidance
-        section_guidance = project_draft_guidance(skill_id) if skill and skill.get("category") in {
-            "research", "competition", "practice"
-        } else ""
+        project_track = skill["category"] in {"research", "competition", "practice"} and skill_id != "western-plan"
+        section_guidance = project_draft_guidance(skill_id) if project_track else ""
         guidance = (
             requirement_prompt(project)
             + section_guidance
@@ -1273,7 +1269,7 @@ class OllamaAgent:
             prepare_draft=prepare_draft,
         )
         workflow_res = engine.run_workflow(
-            project_context=state,
+            project_context={**state, "skill_id": skill["id"]},
             section_id=section_id,
             section_title=title,
             skill_guidance=guidance,
@@ -1385,9 +1381,10 @@ class OllamaAgent:
         prompt = (
             f"为{'大创项目' if is_innovation else skill_name}建议一张“{title}”。只返回 JSON 对象，格式："
             '{"title":"图名","nodes":["步骤1","步骤2"]}。'
-            "4-8 个简洁步骤。只描述研究计划/已确认内容，不编造已经取得的结果、"
-            "实验数据、合作单位或项目成果。内容应适配专业方向。"
-            "项目资料："
+            + ("4-8 个简洁步骤。只描述研究计划/已确认内容，不编造已经取得的结果、"
+               "实验数据、合作单位或项目成果。内容应适配专业方向。" if is_innovation else
+               "用 4-8 个简洁步骤说明本赛道材料的流程或要点。仅依据已确认信息，计划与实际进展分开写。")
+            + "项目资料："
             + json.dumps(self._compact_project(project, section_limit=700), ensure_ascii=False)
         )
         from .materials import enabled
@@ -1467,11 +1464,18 @@ class OllamaAgent:
             },
             "required": ["facts"],
         }
-        prompt = (
-            "从用户对话和已确认材料中提取可能的项目事实，作为待用户核对的候选项。"
+        from .skills import normalize_skill_id
+        skill_id = normalize_skill_id(project["state"].get("skill_id", "innovation-research"))
+        classification = (
             "严格区分字段：已做过/观察过/采集过属于 foundation；打算怎么做属于 method；"
             "为谁解决属于 target_user；待解决的困难属于 problem。"
-            "不要补充推测或常识，不要把计划写成已完成。每个候选必须包含逐字复制的 source_quote，"
+            if skill_id == "innovation-research" else
+            "只提取与当前材料用途相关且有原文支持的事实，保留事实主体，区分已完成的经历与计划。"
+        )
+        prompt = (
+            "从用户对话和已确认材料中提取可能的项目事实，作为待用户核对的候选项。"
+            + classification
+            + "不要补充推测或常识，不要把计划写成已完成。每个候选必须包含逐字复制的 source_quote，"
             "且 value 不能增加 source_quote 中没有的数字、数量、日期或结果。"
             "没有直接证据的字段不要输出。只返回符合给定 JSON Schema 的对象。"
             "\n项目已有确认事实："

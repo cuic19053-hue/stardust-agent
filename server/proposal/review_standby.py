@@ -6,7 +6,7 @@ import os
 import time
 from urllib.parse import urlencode
 
-from .workflow import CRITIC_SYSTEM_PROMPT, CriticResponse
+from .workflow import CRITIC_SYSTEM_PROMPT, TRACK_CRITIC_SYSTEM_PROMPT, CriticResponse
 from .wopally_client import WopallyClient, WopallyUnavailable
 
 
@@ -34,7 +34,8 @@ def is_section_review(context: dict, body: dict) -> bool:
     # Match the trusted critic and its protocol fields, independent of descriptions.
     return (
         context.get("kind") == "section" and isinstance(messages, list) and len(messages) == 2
-        and messages[0] == {"role": "system", "content": CRITIC_SYSTEM_PROMPT}
+        and messages[0] in ({"role": "system", "content": CRITIC_SYSTEM_PROMPT},
+                            {"role": "system", "content": TRACK_CRITIC_SYSTEM_PROMPT})
         and isinstance(messages[1], dict) and messages[1].get("role") == "user"
         and contract.get("name") == "structured_response"
         and schema.get("title") == CriticResponse.__name__

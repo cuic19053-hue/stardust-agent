@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import java.nio.file.Path;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -31,6 +33,107 @@ class CloudTasksTest {
         p.putObject("config").put("provider","preset");
         for (String k : new String[]{"messages","documents","downloads","chunks"}) p.putArray(k);
         return args;
+    }
+
+    @Test void registeredCatalogueAdmitsEveryTaskKindWithTheCorrectFirstHold() throws Exception {
+        var catalogue = new ObjectMapper().readTree(Path.of("../index.json").toFile()).path("skills");
+        assertFalse(catalogue.isEmpty());
+        when(broker.submit(eq("jwt"), any())).thenReturn(JSON.objectNode().put("id", ID));
+        for (JsonNode entry : catalogue) {
+            String skill = entry.path("name").textValue();
+            boolean personal = Set.of("scholarship", "honor", "political", "military", "study_abroad")
+                .contains(entry.path("category").asText())
+                || Set.of("graduate-recommendation", "selected-graduate", "major-transfer").contains(skill);
+            assertEquals(personal, MaterialSkills.PERSONAL.contains(skill), skill);
+            for (String kind : new String[]{"section", "outline", "plan", "figure", "export"}) {
+                ObjectNode args = submission("project_info", "基本信息").put("kind", kind);
+                var p = (ObjectNode) args.get("payload");
+                var state = (ObjectNode) p.at("/project/state");
+                state.put("skill_id", skill);
+                if (kind.equals("section") && personal)
+                    args.put("personal_section_needs_model", true);
+                long hold = 200000;
+                if (kind.equals("section") && skill.equals("innovation-research")) hold = 0;
+                if (kind.equals("figure")) {
+                    var plan = state.putArray("_material_plans").addObject().put("id", "project_info")
+                        .put("confirmed", true).put("renderer", "gpt");
+                    p.set("spec", plan.deepCopy());
+                    hold = 2000000;
+                }
+                if (kind.equals("export")) {
+                    p.remove("config");
+                    p.put("paid", false).put("platform", false);
+                    hold = 0;
+                }
+                tasks.admit("jwt", OWNER, args);
+                assertEquals(hold, args.get("required_micro_cny").longValue(), skill + "/" + kind);
+            }
+        }
+    }
+
+    @Test void malformedOrUnregisteredTrackCannotReplayOrEnqueue() throws Exception {
+        var json = new ObjectMapper();
+        for (String raw : new String[]{"null", "[]", "42", "{\"skill_id\":null}", "{\"skill_id\":{}}",
+                "{\"skill_id\":\"\"}", "{\"skill_id\":\"invented\"}"}) {
+            var args = submission("method", "方法");
+            ((ObjectNode) args.at("/payload/project")).set("state", json.readTree(raw));
+            assertThrows(ResponseStatusException.class, () -> tasks.admit("jwt", OWNER, args));
+        }
+        verifyNoInteractions(client, broker);
+    }
+
+    @ParameterizedTest @ValueSource(booleans={true, false})
+    void personalPlatformSectionConsumesOnlyTheVerifiedPythonDecision(boolean needsModel) {
+        var args = submission("project_info", "基本信息").put("personal_section_needs_model", needsModel);
+        ((ObjectNode)args.at("/payload/project/state")).put("skill_id", " GRANT_APPLICATION ");
+        when(broker.submit(eq("jwt"), any())).thenReturn(JSON.objectNode().put("id", ID));
+        tasks.admit("jwt", OWNER, args);
+        assertEquals(needsModel ? 200000 : 0, args.path("required_micro_cny").longValue());
+        assertFalse(args.has("personal_section_needs_model"));
+        assertFalse(args.get("payload").has("personal_section_needs_model"));
+        verify(broker).submit("jwt", args);
+    }
+
+    @Test void invalidOrMisplacedPersonalDecisionNeverReachesReplayOrWrite() throws Exception {
+        for (String raw : new String[]{"null", "1", "\"false\"", "{}"}) {
+            var args = submission("method", "章节");
+            ((ObjectNode)args.at("/payload/project/state")).put("skill_id", "national-scholarship");
+            args.set("personal_section_needs_model", new ObjectMapper().readTree(raw));
+            assertThrows(ResponseStatusException.class, () -> tasks.admit("jwt", OWNER, args));
+        }
+        for (String skill : new String[]{"innovation-research", "challenge-cup", "national-scholarship"}) {
+            var args = submission("method", "章节").put("personal_section_needs_model", false);
+            ((ObjectNode)args.at("/payload/project/state")).put("skill_id", skill);
+            if (skill.equals("national-scholarship")) ((ObjectNode)args.get("payload")).put("platform", false);
+            assertThrows(ResponseStatusException.class, () -> tasks.admit("jwt", OWNER, args));
+        }
+        var outline = submission("method", "章节").put("kind", "outline").put("personal_section_needs_model", false);
+        ((ObjectNode)outline.at("/payload/project/state")).put("skill_id", "national-scholarship");
+        assertThrows(ResponseStatusException.class, () -> tasks.admit("jwt", OWNER, outline));
+        verifyNoInteractions(client, broker);
+    }
+
+    @Test void aMissingPersonalHintCanRecoverOnlyAnExistingReceipt() {
+        ObjectNode args = submission("old", "已删除的章节");
+        ObjectNode project = (ObjectNode)args.at("/payload/project");
+        ((ObjectNode)project.get("state")).put("skill_id", "grant-application");
+        project.putArray("outline");
+        assertThrows(ResponseStatusException.class, () -> tasks.admit("jwt", OWNER, args));
+        var receipt = JSON.objectNode().put("id", ID).put("project_id", PROJECT).put("status", "completed");
+        when(client.rpc(eq("jwt"), eq("material_jobs_api"), any())).thenReturn(receipt);
+        assertSame(receipt, tasks.admit("jwt", OWNER, args));
+        verifyNoInteractions(broker);
+    }
+
+    @Test void emptyNonResearchPlanIsFreeButUngroundedNonPersonalChapterCallsTheModel() {
+        when(broker.submit(eq("jwt"), any())).thenReturn(JSON.objectNode().put("id", ID));
+        for (String kind : new String[]{"plan", "section"}) {
+            var args = submission("custom", "竞赛目标").put("kind", kind);
+            var state = (ObjectNode) args.at("/payload/project/state");
+            state.put("skill_id", "challenge-cup").remove("method");
+            tasks.admit("jwt", OWNER, args);
+            assertEquals(kind.equals("section") ? 200000 : 0, args.get("required_micro_cny").longValue());
+        }
     }
 
     @Test void newAdmissionPassesVerifiedIdentityAndTextHoldToTheTransaction() {
@@ -117,7 +220,7 @@ class CloudTasksTest {
         ordered.verify(broker).submit(eq("jwt"), any());
     }
 
-    @Test void replayUsesSameOwnerScopedFindAsLookupBeforeRevisionOrBalanceChecks() {
+    @Test void replayChecksStoredTrackBeforeRevisionOrBalanceChecks() {
         ObjectNode args = submission("method", "方法").put("idempotency", "second-key");
         ((ObjectNode) args.get("payload")).put("base_revision", 99);
         ObjectNode ids = JSON.objectNode().put("project_id", PROJECT).put("idempotency", "second-key");
@@ -125,11 +228,15 @@ class CloudTasksTest {
         params.set("p_args", ids);
         JsonNode original = JSON.objectNode().put("id", "c".repeat(32)).put("project_id", PROJECT)
                 .put("status", "completed");
+        ObjectNode scoped = params.deepCopy();
+        ((ObjectNode) scoped.get("p_args")).put("skill_id", "innovation-research");
+        when(client.rpc("jwt", "material_jobs_api", scoped)).thenReturn(original);
         when(client.rpc("jwt", "material_jobs_api", params)).thenReturn(original);
 
         assertSame(original, tasks.admit("jwt", OWNER, args));
         assertSame(original, tasks.lookup("Bearer jwt", "find", ids));
-        verify(client, times(2)).rpc("jwt", "material_jobs_api", params);
+        verify(client).rpc("jwt", "material_jobs_api", scoped);
+        verify(client).rpc("jwt", "material_jobs_api", params);
         verifyNoInteractions(broker);
     }
 

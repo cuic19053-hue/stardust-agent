@@ -29,7 +29,7 @@ if repo_root not in sys.path:
     sys.path.insert(0, repo_root)
 
 from proposal import cloud_business
-from proposal.material_jobs import MaterialJobs, checked_bundle, innovation_snapshot
+from proposal.material_jobs import MaterialJobs, checked_bundle, java_job_snapshot, snapshot_skill
 from proposal.material_figures import FigureSpec, render_svg, render_python, compose_text, check_scene_text, image_prompt
 from proposal.material_export import export_material, check_pages
 from proposal.materials import MaterialConflict
@@ -114,7 +114,7 @@ class CloudQueue:
         self.secret = os.environ["MATERIAL_WORKER_SECRET"]
 
     def call(self, action, job=None, **args):
-        if cloud_business.enabled() and (action == "claim" or job and innovation_snapshot(job["payload"])):
+        if cloud_business.enabled() and (action == "claim" or job and java_job_snapshot(job["payload"])):
             if action not in {"claim", "heartbeat", "checkpoint", "finish"}:
                 raise ValueError("unsupported worker operation")
             scoped = {**args, **({"id": job["id"], "lease": job["lease"]} if job else {})}
@@ -372,6 +372,8 @@ def hydrate(job, folder, local_source=None):
 
 def execute(job, workspace, checkpoint, local_source=None, queue=None):
     payload = job["payload"]
+    if snapshot_skill(payload) is None:
+        raise ValueError("任务快照缺少已注册的申报赛道。")
     output = workspace / "output"
     output.mkdir()
     checkpoint("preparing_inputs")
@@ -595,7 +597,7 @@ def run_one(local_store=None, queue=None):
         code, status = ("INSUFFICIENT_CREDITS", 402) if balance_rejected else error_code(exc)
         log.warning("job=%s error_code=%s upstream_status=%s", job["id"], code, status)
         public_errors = {
-            SNAPSHOT_CONFLICT,
+            SNAPSHOT_CONFLICT, "任务快照缺少已注册的申报赛道。",
             "中文字体不可用，拒绝生成可能乱码的图片",
             "指定字体缺少图表所需字形，请更换有授权的完整中文字体",
             "原始底图不可用", "真实上传图片不存在", "图片尺寸超限",

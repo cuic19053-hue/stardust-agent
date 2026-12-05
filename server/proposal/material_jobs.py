@@ -34,12 +34,23 @@ def material_submit_secret() -> str:
     return secret
 
 
-def innovation_snapshot(payload):
-    project = payload.get("project")
+def snapshot_skill(payload) -> dict | None:
+    from .skills import registry
+
+    project = payload.get("project") if isinstance(payload, dict) else None
     if not isinstance(project, dict) or not isinstance(project.get("state"), dict):
-        return False
-    from .skills import normalize_skill_id
-    return normalize_skill_id(project["state"].get("skill_id", "innovation-research")) == "innovation-research"
+        return None
+    # Only old projects with the field absent have an implicit research track.
+    skill_id = project["state"].get("skill_id", "innovation-research")
+    return registry.get(skill_id) if isinstance(skill_id, str) else None
+
+
+def java_job_snapshot(payload) -> bool:
+    skill = snapshot_skill(payload)
+    # Java stamps new submissions. Unmarked jobs retain the route they used
+    # before the catalogue rollout, including the original research pilot.
+    return skill is not None and (skill["id"] == "innovation-research" or
+                                  payload.get("business_runtime") == "spring-boot")
 
 
 def section_evidence_available(snapshot, target):
@@ -60,6 +71,30 @@ def section_evidence_available(snapshot, target):
         chunk["document_id"] in documents and not terms.isdisjoint(_iter_tokens(chunk["content"]))
         for chunk in snapshot.get("chunks", [])
     )
+
+
+def section_admission_hints(skill, snapshot, target):
+    from .project_writing import project_sources_allowed
+    from .section_grounding import (
+        is_personal_skill, missing_personal_starting_material, personal_section_privacy_notice,
+    )
+
+    if skill["id"] == "innovation-research":
+        return {"section_evidence": section_evidence_available(snapshot, target)}
+    if not is_personal_skill(skill):
+        return {}
+
+    project = snapshot["project"]
+    section = next((s for s in project["outline"] if s["id"] == target), None)
+    if section is None:
+        return {}  # Java rejects targets outside the submitted outline.
+    title = section.get("title", "")
+    # The worker reads the last 200 messages restored from this frozen snapshot.
+    history = snapshot.get("messages", [])[-200:]
+    documents = snapshot.get("documents", []) if project_sources_allowed(history, "") else []
+    needs_model = not (personal_section_privacy_notice(skill, title, history)
+                       or missing_personal_starting_material(project, skill, title, history, documents))
+    return {"personal_section_needs_model": needs_model}
 
 
 def public_job(job):
@@ -96,21 +131,23 @@ class MaterialJobs:
                 if action == "raw":
                     # Private snapshots and signed storage paths stay in the existing server-only reader.
                     raw = self._trusted_rpc("material_jobs_api", {"p_action": "raw", "p_args": args})
-                    if raw and innovation_snapshot(raw["payload"]):
+                    if raw and java_job_snapshot(raw["payload"]):
                         receipt = self._java("result", args)
                         return {**receipt, "payload": raw["payload"]} if receipt else None
                     return raw
                 if action == "submit":
                     snapshot = args["payload"]
-                    project = snapshot["project"]
-                    if innovation_snapshot(snapshot):
-                        # Authenticated identity is set by Java. Do not forward identity assertions.
-                        job_input = {k: v for k, v in snapshot.items() if k != "owner_id"}
-                        job_input["project"] = {k: v for k, v in project.items() if k != "owner_id"}
-                        submission = {**args, "payload": job_input}
-                        if args["kind"] == "section" and snapshot.get("platform"):
-                            submission["section_evidence"] = section_evidence_available(snapshot, args["target"])
-                        return self._java("submit", submission)
+                    skill = snapshot_skill(snapshot)
+                    if skill is None:
+                        from fastapi import HTTPException
+                        raise HTTPException(422, "请先选择已注册的申报赛道。")
+                    # Authenticated identity is set by Java. Do not forward identity assertions.
+                    job_input = {k: v for k, v in snapshot.items() if k != "owner_id"}
+                    job_input["project"] = {k: v for k, v in snapshot["project"].items() if k != "owner_id"}
+                    submission = {**args, "payload": job_input}
+                    if args["kind"] == "section" and snapshot.get("platform") is True:
+                        submission.update(section_admission_hints(skill, snapshot, args["target"]))
+                    return self._java("submit", submission)
             payload = {"p_action": action, "p_args": args}
             if action in TRUSTED_ACTIONS:
                 return self._trusted_rpc("material_jobs_api", payload)
@@ -210,7 +247,7 @@ class MaterialJobs:
         args = {"id": job["id"], "project_id": job["project_id"],
                 "revision": job["payload"]["base_revision"], "fields": fields}
         if self.cloud:
-            if cloud_business.enabled() and innovation_snapshot(job["payload"]):
+            if cloud_business.enabled() and java_job_snapshot(job["payload"]):
                 return self._java("apply", args)
             result = self._trusted_rpc("material_apply", {"p_args": args})
             return result

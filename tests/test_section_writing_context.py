@@ -47,8 +47,9 @@ def test_legacy_section_generation_includes_student_facts_plans_and_track_guidan
     assert "已经整理需求访谈提纲" in draft_prompt
     assert "拟开展半结构访谈" in draft_prompt
     assert "了解社区居民借用需求" in draft_prompt
-    assert draft_prompt.index("两名学生组成团队") < draft_prompt.index("研究计划与待验证假设")
-    assert draft_prompt.index("拟开展半结构访谈") > draft_prompt.index("研究计划与待验证假设")
+    plan_heading = "研究计划与待验证假设" if skill_id == "innovation-research" else "拟开展的事项"
+    assert draft_prompt.index("两名学生组成团队") < draft_prompt.index(plan_heading)
+    assert draft_prompt.index("拟开展半结构访谈") > draft_prompt.index(plan_heading)
     assert "正文质量要求" in draft_prompt
     if skill_id == "innovation-research":
         for prompt in (draft_prompt, messages[1][-1]["content"]):

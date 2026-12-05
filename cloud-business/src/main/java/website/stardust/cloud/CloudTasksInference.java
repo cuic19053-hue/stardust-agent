@@ -26,11 +26,18 @@ final class CloudTasksInference {
 
     private CloudTasksInference() {}
 
-    static long required(JsonNode project, String kind, String target, JsonNode payload, boolean evidence) {
+    static long required(String skill, JsonNode project, String kind, String target, JsonNode payload,
+                         boolean evidence, boolean personalNeedsModel) {
         return switch (kind) {
             case "figure" -> "gpt".equals(payload.path("spec").path("renderer").asText()) ? 2_000_000 : 0;
             case "outline" -> 200_000;
-            case "section" -> sectionCalls(project, target, evidence) ? 200_000 : 0;
+            case "section" -> {
+                boolean calls;
+                if (MaterialSkills.PERSONAL.contains(skill)) calls = personalNeedsModel;
+                else if (MaterialSkills.INNOVATION.equals(skill)) calls = innovationSectionCalls(project, target, evidence);
+                else calls = true;
+                yield calls ? 200_000 : 0;
+            }
             case "plan" -> planCalls(project, payload) ? 200_000 : 0;
             default -> 0;
         };
@@ -41,7 +48,7 @@ final class CloudTasksInference {
         return "project_info".equals(section.path("id").asText()) || title.contains("基本信息") || title.contains("项目概况");
     }
 
-    private static boolean sectionCalls(JsonNode project, String target, boolean evidence) {
+    private static boolean innovationSectionCalls(JsonNode project, String target, boolean evidence) {
         JsonNode section = CloudTasks.item(project.path("outline"), target);
         if (section == null || basic(section)) return false;
         JsonNode state = project.path("state");
