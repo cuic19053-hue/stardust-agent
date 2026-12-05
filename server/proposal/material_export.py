@@ -65,7 +65,11 @@ def blocks(content: str) -> list[dict[str, Any]]:
     return result
 
 
-_ORDINAL = re.compile(r"[1-9]\d{0,2}[.、]\s+")
+_CN_ORDINAL = r"[一二三四五六七八九十百]+"
+_ORDINAL = re.compile(
+    rf"(?:{_CN_ORDINAL}[、．.]|（{_CN_ORDINAL}）|\({_CN_ORDINAL}\)|[1-9]\d{{0,2}}、)\s*"
+    r"|[1-9]\d{0,2}\.\s+"
+)
 
 
 def _number_section_headings(section_blocks: list[dict[str, Any]], chapter: int) -> None:

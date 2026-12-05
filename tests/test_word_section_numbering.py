@@ -86,6 +86,24 @@ def test_standalone_labels_quantities_and_next_chapter(tmp_path):
     assert "L02 节号连续" in audit(path).passed
 
 
+def test_chinese_markdown_subheads_in_deepseek_draft_stay_inside_chapter_five(tmp_path):
+    method = "\n".join([
+        "## 研究方法与技术路线", "### 一、研究对象与总体思路", "### 二、具体测量方法",
+        "#### （一）对照测量", "#### （二）差异核对", "1. 记录原始读数。",
+        "### 三、技术路线", "#### 1、测点设置",
+    ])
+    path = render(tmp_path, method)
+    paragraphs = [p.text for p in Document(path).paragraphs]
+    start = paragraphs.index("五、研究方法与技术路线") + 1
+    end = paragraphs.index("六、项目特色与创新")
+    assert paragraphs[start:end] == [
+        "研究方法与技术路线", "5.1 研究对象与总体思路", "5.2 具体测量方法",
+        "5.2.1 对照测量", "5.2.2 差异核对", "1. 记录原始读数。",
+        "5.3 技术路线", "5.3.1 测点设置",
+    ]
+    assert {"L01 章号连续", "L02 节号连续"}.issubset(audit(path).passed)
+
+
 def test_mapped_school_chapter_keeps_school_numbering(tmp_path):
     template = Document()
     template.add_heading("七、学校固定栏目", level=1)
