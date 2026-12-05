@@ -54,3 +54,12 @@ test("only the public workbench and expected origin are forwarded", async () => 
   assert.equal((await serve(new Request(origin + "/api/projects", {headers:{Origin:"https://example.org"}}), unused)).status,403);
   assert.equal((await serve(new Request(origin + "/api/config"), async () => Response.redirect("https://example.org"))).status,502);
 });
+
+test("existing operations console verifies its operator credential on Vercel", async () => {
+  const request = new Request(origin + "/api/ops/logs/stats");
+  const result = await serve(request, async passed => {
+    assert.equal(passed, request);
+    return new Response(null, {status: 403});
+  });
+  assert.equal(result.status, 403);
+});

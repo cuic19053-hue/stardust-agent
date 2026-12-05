@@ -119,10 +119,14 @@ class CloudTasks {
             default -> false;
         };
         require(payload.path("paid").isBoolean() && payload.get("paid").booleanValue() == modelCall);
-        boolean preset = modelCall && !payload.has("config_ciphertext");
+        boolean savedProfile = directWorkbench && modelCall && "saved_byok".equals(payload.at("/config/provider").textValue());
+        boolean preset = modelCall && !savedProfile && !payload.has("config_ciphertext");
         if (preset) {
             ObjectNode config = fields(payload.path("config"), "provider");
             require("preset".equals(config.path("provider").textValue()));
+        } else if (savedProfile) {
+            fields(payload.path("config"), "provider");
+            require(text(payload, "config_ciphertext", 40, 32000).matches("[A-Za-z0-9_=-]+"));
         } else if (modelCall) {
             require(!payload.has("config") && text(payload, "config_ciphertext", 40, 32000).matches("[A-Za-z0-9_=-]+"));
         } else {

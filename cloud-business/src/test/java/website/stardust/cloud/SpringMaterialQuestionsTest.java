@@ -33,7 +33,7 @@ class SpringMaterialQuestionsTest {
     @Test void springUsesOnlyTheVerifiedOwnersSavedKeyAndConfirmedInput() throws Exception {
         var db = mock(SupabaseClient.class);
         var accounts = new DirectAccountConfig(json, db, new MockEnvironment()
-                .withProperty("USER_CONFIG_ENCRYPTION_KEY", DirectAccountTest.KEY));
+                .withProperty("USER_CONFIG_ENCRYPTION_KEY", DirectAccountTest.KEY), mock(DirectEngine.class));
         var transport = RestClient.builder();
         var upstream = MockRestServiceServer.bindTo(transport).build();
         var endpoint = new SpringMaterialQuestions(db, json, accounts, new DeepSeekMaterialChat(transport), "", 11434);
@@ -43,7 +43,7 @@ class SpringMaterialQuestionsTest {
         var body = json.createObjectNode().put("question", question)
                 .put("provider", "deepseek").put("owner_id", "spoofed").put("api_key", "request-secret")
                 .put("history", "private history").put("source_name", "private filename");
-        body.putArray("sources").add(passage);
+        body.putArray("sources").add(passage + "学生电话为测试号码。");
 
         for (String user : List.of("alice", "bob")) {
             String project = projects.get(user);

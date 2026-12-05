@@ -102,14 +102,14 @@ class DirectWorkbench {
                 .put("supabase_publishable_key",env.getRequiredProperty("SUPABASE_PUBLISHABLE_KEY"))
                 .put("turnstile_site_key",env.getProperty("TURNSTILE_SITE_KEY",""))
                 .put("payment_enabled",false).put("max_upload_bytes",50_000_000)
-                .put("storage_upload_endpoint","").put("card_redemption_enabled",billing.cardRedemptionEnabled())
-                .put("voucher_redemption_enabled",billing.voucherRedemptionEnabled()).put("card_shop_url",billing.cardShopUrl());
+                .put("storage_upload_endpoint","");
         JsonNode caps;
         try {
             caps = engine.capabilities();
         } catch (ResponseStatusException unavailable) {
             caps = json.createObjectNode();
         }
+        billing.publicRedemptionSettings(settings, engine.brokerEnabled() ? caps : null);
         for (String capability : new String[]{"preset_enabled","private_embedding_configured"})
             settings.put(capability,caps.path(capability).booleanValue());
         return settings;

@@ -374,6 +374,7 @@ async def validation_error(request: Request, exc: RequestValidationError):
 @app.middleware("http")
 async def require_supabase_session(request: Request, call_next):
     from proposal.direct_engine import ai_policy_path, authorize
+    from proposal.direct_billing_broker import billing_policy_path
     rejection = authorize(request)
     if rejection is not None:
         return rejection
@@ -383,7 +384,8 @@ async def require_supabase_session(request: Request, call_next):
             request.headers.get("x-stardust-gateway", "").encode(), gateway_token.encode()
         ):
             return JSONResponse({"detail": "请从本地 Java 工作台进入。"}, status_code=403)
-    path = ai_policy_path(request.method, request.url.path) or request.url.path
+    path = (ai_policy_path(request.method, request.url.path)
+            or billing_policy_path(request.method, request.url.path) or request.url.path)
     request.state.policy_path = path
     allowed_path = bool(
         request.method == "PATCH" and re.fullmatch(r"/api/documents/[a-f0-9]{32}/confirm", path)
@@ -449,6 +451,7 @@ async def material_conflict(request: Request, exc: MaterialConflict):
 async def _require_supabase_session(request: Request, call_next):
     if not CLOUD_MODE:
         return await call_next(request)
+    from proposal.direct_operations_broker import WORKER_PATHS
     path = getattr(request.state, "policy_path", request.url.path)
     if (
         path in {"/", "/student-intake", "/student-intake/local", "/student-intake/local/rules"}
@@ -462,6 +465,7 @@ async def _require_supabase_session(request: Request, call_next):
             "/api/auth/login", "/api/auth/signup",
             "/api/ping", "/internal/direct/engine-capabilities", "/internal/direct/review-tick",
         }
+        or path in WORKER_PATHS
         or path.startswith("/static/")
         or path.startswith("/api/auth/proxy/")
         or path.startswith("/api/material/internal/")
@@ -670,6 +674,9 @@ def student_intake_local_rules():
 
 @app.post("/internal/direct/review-tick")
 def engine_review_delivery(payload: dict):
+    from proposal.direct_operations_broker import enabled as broker_enabled
+    if broker_enabled():
+        raise HTTPException(404, "未找到操作")
     from proposal.cloud_review import cloud_review_enabled, run_delivery
     if not cloud_review_enabled():
         raise HTTPException(404, "检查服务未启用")
@@ -681,7 +688,8 @@ def engine_review_delivery(payload: dict):
 
 @app.post("/internal/direct/engine-capabilities")
 def direct_engine_capabilities():
-    return {"preset_enabled": _platform_bundle_ready(), "private_embedding_configured": private_embedding_configured()}
+    from proposal.direct_billing_broker import billing_capabilities
+    return {**billing_capabilities(app_config()), "private_embedding_configured": private_embedding_configured()}
 
 
 @app.get("/api/config")
@@ -3519,7 +3527,13 @@ from proposal.direct_workbench_engine import router as direct_workbench_router, 
 
 app.include_router(direct_workbench_router)
 from proposal.direct_engine import register_ai_operations
+from proposal.direct_billing_broker import register_billing_operations
+from proposal.direct_model_broker import model_broker_router
+from proposal.direct_operations_broker import operations_router
 register_ai_operations(app)
+register_billing_operations(app)
+app.include_router(model_broker_router(lambda: store))
+app.include_router(operations_router(lambda: store, lambda: _platform_bundle_ready(require_ledger=False)))
 app.include_router(draft_engine_router(lambda: store))
 app.include_router(direct_document_router)
 app.include_router(stored_document_router(lambda: store))
@@ -3577,6 +3591,16 @@ def _worker_context_payload(context: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(payload, dict) or payload.get("paid") is not True:
         raise HTTPException(403, "此任务未确认模型调用")
     return payload
+
+
+def _worker_saved_model(context: dict[str, Any]) -> LLMConfigInput:
+    payload = _worker_context_payload(context)
+    if payload.get("config") == {"provider": "saved_byok"}:
+        from proposal.direct_model_broker import worker_model_config
+        config = worker_model_config(store, context)
+    else:
+        config = decrypt_config(context["owner_id"], payload["config_ciphertext"])
+    return LLMConfigInput(**config)
 
 
 def _worker_storage_url(url: str, *, path: str, upload: bool = False) -> str:
@@ -3670,7 +3694,7 @@ def material_worker_model_proxy(payload: MaterialWorkerProxyInput, request: Requ
         if not ciphertext:
             raise HTTPException(503, "用户模型配置不可用")
         try:
-            config = LLMConfigInput(**decrypt_config(context["owner_id"], ciphertext))
+            config = _worker_saved_model(context)
             if config.provider != "openai_compatible":
                 raise ValueError
             candidate = _agent_for_config(config, project_id=context["project_id"])
@@ -3918,7 +3942,7 @@ def material_worker_image_proxy(payload: MaterialWorkerImageInput, request: Requ
         if not ciphertext:
             raise HTTPException(503, "用户图片模型配置不可用")
         try:
-            config = LLMConfigInput(**decrypt_config(context["owner_id"], ciphertext))
+            config = _worker_saved_model(context)
             if config.provider != "openai_compatible":
                 raise ValueError
             try:

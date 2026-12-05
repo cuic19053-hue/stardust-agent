@@ -16,6 +16,10 @@ export async function serve(request, send = fetch) {
   const url = new URL(request.url);
   if (url.origin !== workbench) return failure(404);
   const path = url.pathname;
+  if (path === "/api/ops/logs" || path.startsWith("/api/ops/logs/")) {
+    // The existing operations console verifies its operator capability on Vercel.
+    return send(request);
+  }
   if (path.startsWith("/api/material/internal/")) {
     if (request.method !== "POST" || !/^\/api\/material\/internal\/(model|image|settle|business-switch)$/.test(path)) return failure(404);
     return send(request);

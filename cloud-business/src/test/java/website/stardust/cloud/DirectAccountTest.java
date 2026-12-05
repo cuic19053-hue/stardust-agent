@@ -25,7 +25,7 @@ class DirectAccountTest {
 
     @BeforeEach void setup() {
         mvc = MockMvcBuilders.standaloneSetup(new DirectAccountAuth(goTrue,json),
-                new DirectAccountConfig(json,db,new MockEnvironment().withProperty("USER_CONFIG_ENCRYPTION_KEY",KEY)))
+                new DirectAccountConfig(json,db,new MockEnvironment().withProperty("USER_CONFIG_ENCRYPTION_KEY",KEY), mock(DirectEngine.class)))
                 .setControllerAdvice(new CloudErrors()).build();
     }
 
@@ -101,6 +101,23 @@ class DirectAccountTest {
         assertThat(events.get(1).path("owner_id").asText()).isEqualTo(OWNER);
         assertThat(events.get(1).path("event").asText()).isEqualTo("auth.operation");
         assertThat(events.toString()).doesNotContain("private-password","private-access","me@fixture.test","audit-key");
+    }
+
+    @Test void brokerStatusForwardsVerifiedBearerAndOnlyDisplaysPublicFields() throws Exception {
+        var engine = mock(DirectEngine.class);
+        when(engine.brokerEnabled()).thenReturn(true);
+        var account = new DirectAccountConfig(json, db, new MockEnvironment(), engine);
+        var web = MockMvcBuilders.standaloneSetup(account).setControllerAdvice(new CloudErrors()).build();
+        var upstream = json.createObjectNode();
+        upstream.putObject("config").put("model", "deepseek-chat").put("provider", "openai_compatible")
+                .put("deepseek_ready", true).put("has_api_key", true).put("api_key", "synthetic-secret")
+                .put("ciphertext", "private-snapshot").put("access_token", "private-access");
+        when(engine.compute("Bearer jwt", "account-model-status", json.createObjectNode())).thenReturn(upstream);
+        web.perform(get("/api/user/llm-config").requestAttr("stardust.verified.user", OWNER).header("Authorization","Bearer jwt"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.config.has_api_key").value(true))
+                .andExpect(jsonPath("$.config.deepseek_ready").value(true)).andExpect(jsonPath("$.config.api_key").doesNotExist())
+                .andExpect(jsonPath("$.config.ciphertext").doesNotExist()).andExpect(jsonPath("$.config.access_token").doesNotExist());
+        verifyNoInteractions(db);
     }
 
     @Test void readsExistingPythonCiphertextButRejectsAnotherOwner() throws Exception {

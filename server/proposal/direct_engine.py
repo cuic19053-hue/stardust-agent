@@ -75,6 +75,10 @@ def authorize(request):
     supplied = request.headers.get("x-stardust-engine", "").encode()
     if len(secret) < 32 or not hmac.compare_digest(secret, supplied):
         return JSONResponse({"detail": "材料引擎需要服务身份"}, status_code=403)
+    from .direct_billing_broker import billing_policy_path
+    if (os.getenv("STARDUST_CREDENTIAL_BROKER", "").lower() == "true"
+            and billing_policy_path(request.method, path) is not None):
+        return None
     if ai_policy_path(request.method, path) is not None:
         return None
     if request.method == "POST" and re.fullmatch(r"/internal/direct/[a-z][a-z0-9-]*", path):

@@ -28,21 +28,42 @@ import org.springframework.web.server.ResponseStatusException;
 class DirectAccountConfig {
     private final ObjectMapper json;
     private final SupabaseClient db;
+    private final DirectEngine engine;
     private final String key;
     private final SecureRandom random = new SecureRandom();
 
-    DirectAccountConfig(ObjectMapper json, SupabaseClient db, Environment env) {
+    DirectAccountConfig(ObjectMapper json, SupabaseClient db, Environment env, DirectEngine engine) {
         this.json = json;
         this.db = db;
-        this.key = env.getProperty("USER_CONFIG_ENCRYPTION_KEY", "");
+        this.engine = engine;
+        this.key = brokered() ? "" : env.getProperty("USER_CONFIG_ENCRYPTION_KEY", "");
+    }
+
+    boolean brokered() { return engine.brokerEnabled(); }
+
+    JsonNode materialCompletion(String auth, String pid, JsonNode request) {
+        ObjectNode body = json.createObjectNode().put("project_id", pid);
+        body.set("request", request);
+        return engine.compute(auth, "material-deepseek-completion", body);
     }
 
     @GetMapping
     ObjectNode get(@RequestHeader("Authorization") String authorization) {
-        return json.createObjectNode().set("config", saved(authorization));
+        if (!brokered()) return json.createObjectNode().set("config", saved(authorization));
+        CloudIdentity.userId();
+        JsonNode reply = engine.compute(authorization, "account-model-status", json.createObjectNode());
+        JsonNode config = reply.required("config");
+        if (config.isNull()) return json.createObjectNode().putNull("config");
+        ObjectNode view = json.createObjectNode();
+        for (String field : new String[]{"provider", "model", "base_url", "image_model", "image_base_url"})
+            if (config.path(field).isTextual()) view.set(field, config.get(field));
+        for (String field : new String[]{"has_api_key", "has_image_api_key", "image_reuse_text", "deepseek_ready"})
+            view.put(field, config.path(field).booleanValue());
+        return json.createObjectNode().set("config", view);
     }
 
     JsonNode saved(String authorization) {
+        if (brokered()) throw SupabaseClient.unavailable();
         String owner = CloudIdentity.userId();
         JsonNode rows = db.get(CloudIdentity.token(authorization), "user_model_configs",
                 Map.of("owner_id", "eq." + owner, "select", "ciphertext", "limit", "1"));
@@ -64,6 +85,13 @@ class DirectAccountConfig {
     @PostMapping
     Map<String,Boolean> save(@RequestHeader("Authorization") String authorization, @RequestBody ObjectNode input) {
         String owner = CloudIdentity.userId();
+        if (brokered()) {
+            CloudTasksInput.fields(input, "provider", "model", "base_url", "api_key", "image_model", "image_base_url",
+                    "image_api_key", "image_reuse_text");
+            if (!engine.compute(authorization, "account-model-save", input).path("saved").booleanValue())
+                throw SupabaseClient.unavailable();
+            return Map.of("saved", true);
+        }
         ObjectNode config = validated(input);
         ObjectNode row = json.createObjectNode().put("owner_id", owner).put("updated_at", Instant.now().toString());
         try {
@@ -82,6 +110,12 @@ class DirectAccountConfig {
 
     @DeleteMapping
     Map<String,Boolean> delete(@RequestHeader("Authorization") String authorization) {
+        if (brokered()) {
+            CloudIdentity.userId();
+            if (!engine.compute(authorization, "account-model-delete", json.createObjectNode()).path("deleted").booleanValue())
+                throw SupabaseClient.unavailable();
+            return Map.of("deleted", true);
+        }
         db.write(CloudIdentity.token(authorization), "DELETE", "user_model_configs",
                 Map.of("owner_id", "eq." + CloudIdentity.userId()), null);
         return Map.of("deleted", true);

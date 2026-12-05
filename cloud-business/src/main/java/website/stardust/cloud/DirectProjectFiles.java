@@ -19,12 +19,14 @@ class DirectProjectFiles {
     private final ObjectMapper json;
     private final URI endpoint;
     private final String readerSecret;
+    private final DirectEngine engine;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
             .followRedirects(HttpClient.Redirect.NEVER).build();
 
-    DirectProjectFiles(DirectProjectStore store, ObjectMapper json, @Value("${SUPABASE_URL}") String origin,
+    DirectProjectFiles(DirectProjectStore store, ObjectMapper json, DirectEngine engine, @Value("${SUPABASE_URL}") String origin,
                        @Value("${MATERIAL_SUBMIT_SECRET:}") String readerSecret) {
         this.store = store;
+        this.engine = engine;
         this.json = json;
         this.readerSecret = readerSecret;
         this.endpoint = URI.create(origin).resolve("/storage/v1/object/stardust-project-files");
@@ -125,6 +127,13 @@ class DirectProjectFiles {
     }
 
     private JsonNode jobs(String auth, String action, String id, int offset) {
+        if (engine.brokerEnabled()) {
+            return switch (action) {
+                case "has_jobs" -> engine.compute(auth, "ops-material-has-jobs", obj().put("project_id", id));
+                case "cleanup_paths" -> engine.compute(auth, "ops-material-cleanup", obj().put("project_id", id).put("offset", offset));
+                default -> throw new IllegalArgumentException();
+            };
+        }
         var params = obj().put("p_action",action).put("p_secret",readerSecret);
         params.set("p_args",obj().put("project_id",id).put("offset",offset).put("limit",500));
         return store.db.rpc(token(auth),"material_jobs_api",params);

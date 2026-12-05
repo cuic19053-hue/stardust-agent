@@ -1,5 +1,7 @@
 package website.stardust.cloud;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.net.URI;
@@ -67,6 +69,14 @@ public class DirectBillingSettings {
                 && !value("WOPALLY_WORKBENCH_API_KEY").isBlank() && login() && ledger()
                 && keyId() > 0
                 && https(value("WOPALLY_MODEL_BASE_URL"));
+    }
+
+    void publicRedemptionSettings(ObjectNode settings, JsonNode sealed) {
+        boolean voucher = sealed == null ? voucherRedemptionEnabled() : sealed.path("voucher_redemption_enabled").booleanValue();
+        boolean card = sealed == null ? cardRedemptionEnabled() : sealed.path("card_redemption_enabled").booleanValue();
+        String shop = sealed == null ? cardShopUrl() : sealed.path("card_shop_url").asText("");
+        settings.put("card_redemption_enabled", card || voucher).put("voucher_redemption_enabled", voucher)
+                .put("card_shop_url", (card || voucher) && https(shop) ? shop : "");
     }
 
     public String cardShopUrl() {
