@@ -464,6 +464,7 @@ async def _require_supabase_session(request: Request, call_next):
             "/api/admin/configure-review-scheduler", "/api/reviews/internal/tick",
             "/api/auth/login", "/api/auth/signup",
             "/api/ping", "/internal/direct/engine-capabilities", "/internal/direct/review-tick",
+            "/internal/direct/account-audit-append",
         }
         or path in WORKER_PATHS
         or path.startswith("/static/")
@@ -3531,7 +3532,9 @@ from proposal.direct_billing_broker import register_billing_operations
 from proposal.direct_model_broker import model_broker_router
 from proposal.direct_operations_broker import operations_router
 register_ai_operations(app)
+from proposal.direct_audit_broker import register_account_audit
 register_billing_operations(app)
+register_account_audit(app)
 app.include_router(model_broker_router(lambda: store))
 app.include_router(operations_router(lambda: store, lambda: _platform_bundle_ready(require_ledger=False)))
 app.include_router(draft_engine_router(lambda: store))

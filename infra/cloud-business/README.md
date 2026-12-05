@@ -55,6 +55,10 @@ The candidate uses its own dynamic user, journal namespace and release pointer a
 
 The five existing files in `/etc/stardust-cloud-business/runtime/` suffice for basic startup. Each optional `--credential NAME` adds one systemd `LoadCredential` from `/etc/stardust-cloud-business/direct/NAME`. The build takes only names. Provision the selected root-private source files through the installation's credential manager, using the values registered for the corresponding database, provider or engine. A site-specific direct unit drop-in can also add these individual `LoadCredential` entries. The launcher checks the credential directory and supplies Spring with this config tree. The worker client overlay keeps its original worker-only transport key.
 
+When the existing production credentials are sealed on Vercel, set `STARDUST_CREDENTIAL_BROKER=true` on the direct JVM and its private Vercel engine. The direct unit uses its five baseline credential files. Deploy the engine in the existing Vercel project and production environment with `STARDUST_ENGINE_ONLY=true` and a separate HTTPS alias. The JVM and document worker use that alias for `STARDUST_AI_ENGINE_URL`. The engine and worker address the JVM at `https://moblm.com/stardust-direct-service` with their respective service identities.
+
+In this mode Spring AI selects the evidence and validates the model output. Vercel resolves the authenticated owner's saved DeepSeek configuration and sends the fixed material-question request to DeepSeek. For an accepted chapter Vercel seals the configuration to the owner, project, job and target. Its worker callback opens the snapshot after checking the lease. Billing, review and account operations use the original credentials only inside their fixed private handlers. The public workbench keeps its own domain during candidate acceptance. Check the capability flags and open an actual exported Word file before completing the cutover.
+
 For a candidate using the service access token flow, the grants for preset models, provider cards and paired vouchers can be packaged together.
 
 ```sh

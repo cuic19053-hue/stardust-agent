@@ -1,3 +1,4 @@
+import {directRelay} from "../cloud-business-edge/worker.mjs";
 // Route only the public Spring workbench. Uploads and the service-to-service
 // relay have their own Cloudflare routes. Legacy lease callbacks finish on Vercel.
 const workbench = "https://agent.stardust.website";
@@ -35,7 +36,10 @@ async function privateEngine(request, url, send) {
 }
 export async function serve(request, send = fetch) {
   const url = new URL(request.url);
-  if (url.origin === "https://compute.stardust.website") return privateEngine(request, url, send);
+  if (url.origin === "https://compute.stardust.website") {
+    if (url.pathname.startsWith("/stardust-direct-service/v1/")) return directRelay(request, send);
+    return privateEngine(request, url, send);
+  }
   if (url.origin !== workbench) return failure(404);
   const path = url.pathname;
   if (path === "/api/ops/logs" || path.startsWith("/api/ops/logs/")) {

@@ -179,3 +179,35 @@ def test_batch_limit_page_limit_and_capacity_thresholds(obs):
     assert append(obs, event())["written"] == 0
     assert append(obs, event(status="failed", level="error", error_code="UPSTREAM_FAILED"))["written"] == 1
     assert call(obs, "stats")["unarchived"] >= 1
+
+
+def test_private_account_append_visible_once_to_existing_ops_trace(obs, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from server.proposal import direct_audit_broker as audit
+    from server.proposal.ops_api import register_ops_api
+
+    engine_secret = "synthetic-engine-" + "a" * 32
+    for name, value in {"STARDUST_ENGINE_ONLY": "true", "STARDUST_CREDENTIAL_BROKER": "true",
+                        "STARDUST_BUSINESS_SECRET": engine_secret, "STARDUST_BUSINESS_URL": "https://java.invalid",
+                        "SUPABASE_URL": "https://db.invalid", "SUPABASE_PUBLISHABLE_KEY": "synthetic-public",
+                        "OBSERVABILITY_ENABLED": "true", "OBSERVABILITY_WRITE_KEY": API_KEY}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(audit.obs, "rpc", lambda key, action, args: call(obs, action, args, key))
+    engine = FastAPI()
+    audit.register_account_audit(engine)
+    ops_app = FastAPI()
+    register_ops_api(ops_app)
+    trace = uuid.uuid4().hex
+    outcome = {"trace_id": trace, "category": "billing", "started_ms": 1796460372571, "duration_ms": 7,
+               "http_status": 409, "interrupted": False, "owner_id": UID, "version": "unknown"}
+    with TestClient(engine) as source:
+        for _ in range(2):
+            assert source.post(audit.ACCOUNT_AUDIT_PATH, headers={"X-Stardust-Engine": engine_secret},
+                               json=outcome).json() == {"written": 2}
+    with TestClient(ops_app) as reader:
+        rows = reader.get("/api/ops/logs/traces/" + trace, headers={"Authorization": "Bearer " + OPS_KEY}).json()["events"]
+    assert len(rows) == 2
+    assert {row["stage"] for row in rows} == {"received", "response_returned"}
+    assert all(row["event"] == "billing.recharge" and row["owner_id"] == UID and row["metadata"] == {} for row in rows)
+    call(obs, "trace", {"trace_id": trace}, key=API_KEY, ok=False)

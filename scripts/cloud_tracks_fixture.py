@@ -33,7 +33,7 @@ WORKER_TRANSPORT = secrets.token_hex(32)
 WORKER = secrets.token_hex(32)
 BACKEND = secrets.token_hex(32)
 MIGRATIONS = [
-    "stardust_agent_core", "workbench_credit_ledger", "workbench_credit_ledger_hardening",
+    "stardust_agent_core", "encrypted_user_model_config", "workbench_credit_ledger", "workbench_credit_ledger_hardening",
     "workbench_backend_capability", "workbench_free_chats_policy", "workbench_registration_trial_cutoff",
     "material_pipeline", "enable_worker_capability_rls", "material_worker_context",
     "authorize_worker_byok_calls", "workbench_nonblocking_reconciliation", "billing_reconciliation_worker",
@@ -147,7 +147,7 @@ class Stack:
         auth = service or (WORKER_TRANSPORT if path.startswith("worker/") else BUSINESS)
         return http(self.port, "/v1/" + path, body, {"Authorization": "Bearer " + token, "X-Stardust-Business": auth})
 
-    def start(self, stack, engine_port=None, *, direct_env=None):
+    def start(self, stack, engine_port=None, *, direct_env=None, broker=False):
         # DOCKER_CONTEXT takes precedence over DOCKER_HOST in the Docker CLI.
         context = os.environ.get("DOCKER_CONTEXT")
         endpoint = None if context else os.environ.get("DOCKER_HOST")
@@ -333,8 +333,29 @@ class Stack:
             env.update(direct_env or {})
             app_args = ["--stardust.direct=true",
                         "--logging.level.org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping=TRACE"]
+        java_env = env
+        if broker:
+            if engine_port is None or direct_env:
+                raise ValueError("The broker fixture owns its complete direct-mode environment")
+            from runpy import run_path
+            base = run_path(str(ROOT / "infra/cloud-business/start.py"))["BASE"]
+            assert set(base) == {"SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY", "STARDUST_BUSINESS_SECRET",
+                                 "STARDUST_BUSINESS_WORKER_SECRET", "STARDUST_JAVA_SUBMISSION_SECRET"}
+            credentials = temp / "credentials"
+            credentials.mkdir(mode=0o700)
+            for name in base:
+                file = credentials / name
+                file.touch(mode=0o600)
+                file.write_text(env[name])
+            assert len(list(credentials.iterdir())) == 5
+            java_env = {key: env[key] for key in ("STARDUST_BUSINESS_PORT", "STARDUST_AI_ENGINE_URL",
+                        "MATERIAL_PIPELINE_ENABLED", "MATERIAL_HARDENED_READY", "MATERIAL_WORKER_READY",
+                        "MATERIAL_PLATFORM_JOBS_READY")}
+            java_env.update(SPRING_CONFIG_IMPORT=f"configtree:{credentials}/", STARDUST_CREDENTIAL_BROKER="true")
+            env["STARDUST_CREDENTIAL_BROKER"] = "true"
+        self.broker = broker
         java = subprocess.Popen([executable, *jvm_args, "-jar", str(jar), *app_args], cwd=ROOT,
-                                env=env, stdout=log, stderr=log)
+                                env=java_env, stdout=log, stderr=log)
 
         def stop():
             java.terminate()
@@ -346,7 +367,7 @@ class Stack:
 
         stack.callback(stop)
         try:
-            self.wait(self.port, "/health", {})
+            self.wait(self.port, "/health", {}, startup=java)
         except RuntimeError:
             log.seek(0)
             raise RuntimeError(log.read()[-2000:]) from None
@@ -361,8 +382,11 @@ class Stack:
         del self.env["STARDUST_JAVA_SUBMISSION_SECRET"]
 
     @staticmethod
-    def wait(port, path, headers):
-        for _ in range(100):
+    def wait(port, path, headers, *, startup=None):
+        deadline = time.monotonic() + (120 if startup else 30)
+        while time.monotonic() < deadline:
+            if startup is not None and startup.poll() is not None:
+                raise RuntimeError("Fixture JVM exited during startup")
             try:
                 if http(port, path, headers=headers)[0] == 200:
                     return
@@ -393,8 +417,8 @@ class RegisteredUserStack(Stack):
 
 
 @contextmanager
-def local(*, engine_port=None):
+def local(*, engine_port=None, broker=False):
     with ExitStack() as stack:
-        fixture = Stack()
-        fixture.start(stack, engine_port=engine_port)
+        fixture = RegisteredUserStack() if broker else Stack()
+        fixture.start(stack, engine_port=engine_port, broker=broker)
         yield fixture

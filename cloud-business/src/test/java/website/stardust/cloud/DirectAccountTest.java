@@ -85,7 +85,7 @@ class DirectAccountTest {
 
     @Test void contentFreeAuditKeepsVerifiedOwnerAndOmitsCredentials() throws Exception {
         var env = new MockEnvironment().withProperty("OBSERVABILITY_ENABLED","true").withProperty("OBSERVABILITY_WRITE_KEY","audit-key");
-        var audit = new DirectAccountAudit(new DirectBillingSettings(env),db);
+        var audit = new DirectAccountAudit(new DirectBillingSettings(env),db,mock(DirectEngine.class));
         var fixture = MockMvcBuilders.standaloneSetup(new DirectAccountAuth(goTrue,json)).addFilters(audit)
                 .setControllerAdvice(new CloudErrors()).build();
         when(db.publicKey()).thenReturn("public");

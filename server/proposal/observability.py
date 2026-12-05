@@ -242,6 +242,9 @@ def background_scope(job_id, project_id):
 
 
 def operation(path, method):
+    # Spring records the public recharge request, including failures before delegation.
+    if path == "/internal/direct/business/billing-redeem":
+        return None
     if path.startswith("/api/ops/") or path.startswith("/static/"):
         return None
     if path.startswith("/api/auth/") and method == "POST":

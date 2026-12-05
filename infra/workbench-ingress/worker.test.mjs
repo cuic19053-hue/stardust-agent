@@ -81,3 +81,18 @@ test("compute domain accepts only service operations at the pinned engine origin
   assert.equal(response.status, 200);
   assert.equal((await response.json()).preset_enabled, true);
 });
+
+test("compute forwards only fixed Java commands with service identity", async () => {
+  const prefix = "https://compute.stardust.website/stardust-direct-service/v1/";
+  const options = {method: "POST", body: "{}", headers: {
+    "Content-Type": "application/json", "X-Stardust-Business": "s".repeat(40), Authorization: "Bearer fixture",
+  }};
+  const unused = () => { throw new Error("unexpected upstream"); };
+  assert.equal((await serve(new Request(prefix + "projects/unknown", options), unused)).status, 404);
+  const res = await serve(new Request(prefix + "engine/journal/detail", options), async (url, init) => {
+    assert.equal(url, "https://moblm.com/stardust-direct-service/v1/engine/journal/detail");
+    assert.equal(init.headers.get("X-Stardust-Business"), "s".repeat(40));
+    return Response.json({});
+  });
+  assert.equal(res.status, 200);
+});
