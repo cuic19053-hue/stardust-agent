@@ -74,7 +74,7 @@ class DirectWorkbenchConfigTest {
     void configReleasesStalledAndOversizedResponsesAndReportsFreshCapabilities() throws Exception {
         try (var listener = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))) {
             listener.setSoTimeout(4000);
-            var engine = new DirectEngine("http://127.0.0.1:" + listener.getLocalPort(), SECRET, JSON);
+            var engine = new DirectEngine("http://127.0.0.1:" + listener.getLocalPort(), SECRET, JSON, "");
             var env = new MockEnvironment().withProperty("SUPABASE_URL", "https://example.invalid")
                     .withProperty("SUPABASE_PUBLISHABLE_KEY", "public-key");
             var mvc = MockMvcBuilders.standaloneSetup(new DirectWorkbench(env, engine, JSON, new DirectBillingSettings(env))).build();
@@ -85,6 +85,7 @@ class DirectWorkbenchConfigTest {
                     String stalled = "HTTP/1.1 200 OK\r\nContent-Length: " + length + "\r\n\r\n" + partial;
                     var upstream = service.submit(peer(listener, stalled, true));
                     JsonNode body = config(mvc);
+                    assertFalse(body.required("spring_material_qa").booleanValue());
                     assertFalse(body.required("preset_enabled").booleanValue());
                     assertFalse(body.required("private_embedding_configured").booleanValue());
                     upstream.get(3, TimeUnit.SECONDS);

@@ -20,6 +20,19 @@ Supabase Auth 签发会话，PostgreSQL 的 RLS 和事务负责最终的数据�
 - **业务配置**沿用同一隔离 Supabase 项目和存储桶。Java 持有 `STARDUST_JAVA_SUBMISSION_SECRET`、`MATERIAL_SUBMIT_SECRET`、`WORKBENCH_BACKEND_SECRET` 等各自作用域的数据库凭据。配置个人模型时 Java 与引擎需要相同的 `USER_CONFIG_ENCRYPTION_KEY`。发布浏览器配置的字段只包含公开 Auth 配置、公开站点密钥和功能开关。
 - **数据版本**需要数据库已应用仓库迁移，包括 `20261205040000_confirm_chat_draft.sql`。它在同一事务中备份被替换的章节并保存用户确认的草稿。验证脚本在临时 PostgreSQL 容器中应用迁移。
 
+### 用 Spring AI 做材料问答
+
+在 Spring 直连工作台的隔离环境中，可使用 Spring AI 和本机已安装的 Ollama 模型回答项目材料问题。先用 `ollama list` 查看模型，再在 **Spring 进程**设置 `STARDUST_MATERIAL_QA_MODEL` 为完整名称（例如 `qwen2.5:0.5b`）。Java 使用 `127.0.0.1:11434`，其他本地端口可用 `STARDUST_MATERIAL_QA_OLLAMA_PORT` 指定。建议在 Ollama 服务开启 `OLLAMA_NO_CLOUD=1`。模型配置留空时，工作台隐藏对应按钮。
+
+在项目中上传并确认资料，在材料面板输入问题，点击“用本地模型回答”。Python 沿用项目检索与隐私设置。Spring AI 返回简短的原文答案和候选句编号。Java 校验编号并检查答案确实出现在所选句中，Python 再按已确认材料的原文和来源位置校验引文。回复显示文件名和段落或页码。资料不足时会提示缺少依据；部分可答时会标明覆盖范围。答案随项目聊天记录保存，使用原请求编号可恢复。本地回答不消耗平台积分或试用次数。私有资料的向量检索仍遵循工作台独立的授权开关。
+
+离线验收脚本使用两个合成账号、隔离数据库和模拟的 Ollama 接口。要复现本机真实模型结果，使用第二条命令。两种方式都需要先构建 JAR 并准备下文所列的测试依赖。
+
+```sh
+uv run --no-sync python scripts/test_spring_material_questions.py
+uv run --no-sync python scripts/test_spring_material_questions.py --model qwen2.5:0.5b
+```
+
 ### 预审和计费调度
 
 直连工作台启用预审或计费调度前，应用迁移 `20261205050000_direct_scheduler_origins.sql`，并在 Spring 进程设置 `STARDUST_SCHEDULER_PUBLIC_ORIGIN`。值为该工作台由管理员控制、可从数据库访问的公开 HTTPS origin，例如 `https://workbench.example.org`。可指定 HTTPS 端口。仅接受 DNS 域名，路径由服务固定为 `/api/reviews/internal/tick` 和 `/api/admin/reconcile-usage`。

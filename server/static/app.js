@@ -1187,6 +1187,7 @@
   async function initializeCloudAuth(config) {
     if (state.authInitializing) return;
     state.authConfig = config;
+    $("#askLocalMaterialQuestion")?.classList.toggle("hidden", !(config.direct_spring && config.spring_material_qa));
     state.cloudMode = config.direct_spring === true || Boolean(config.cloud_mode);
     renderPrivacyNotice();
     if (!state.cloudMode) {
@@ -5710,6 +5711,8 @@
     const disabled = state.chatSending || !state.project || !chatProjectIsActive(state.project.id);
     $("#sendBtn").disabled = disabled;
     $("#askMaterialQuestion").disabled = disabled;
+    const localQuestion = $("#askLocalMaterialQuestion");
+    if (localQuestion) localQuestion.disabled = disabled;
     $$("#chatTools button").forEach(button => { button.disabled = disabled; });
   }
 
@@ -5882,7 +5885,8 @@
     const message = messageOverride === null ? input.value.trim() : messageOverride.trim();
     if (!message || !state.project || !chatProjectIsActive(state.project.id)) return;
     if (state.chatSending) return toast("上一条请求还未完成，请勿重复发送。", true);
-    if (state.cloudMode && ["loading", "error"].includes(state.modelConfigSyncStatus))
+    const localMaterial = message.startsWith("本地材料问答：");
+    if (!localMaterial && state.cloudMode && ["loading", "error"].includes(state.modelConfigSyncStatus))
       return toast("云端模型配置尚未同步完成，请稍候或在模型设置中重试同步。", true);
     // A new instruction may change what belongs in the document. Revoke old
     // local download links immediately, even before the request completes.
@@ -5892,12 +5896,12 @@
     const accountId = state.authSession?.user?.id || null;
     const requestEpoch = chatRecoveryEpoch;
     // Keep the request id with the same recoverable input; never store API keys.
-    const legacyKey = "agent-chat-request:" + JSON.stringify([
+    const legacyKey = "agent-chat-request:" + JSON.stringify(localMaterial ? [accountId, projectId, message] : [
       accountId, projectId, message, state.llmConfig.provider, state.llmConfig.model, state.llmConfig.base_url,
       state.llmConfig.api_key?.slice(-4),
     ]);
     let requestStorageKey = legacyKey;
-    if (message.startsWith("材料问答：")) {
+    if (localMaterial || message.startsWith("材料问答：")) {
       const sources = state.documents.filter(doc => doc.confirmed && doc.kind !== "template")
         .map(doc => [doc.id, doc.review_revision]).sort(([a], [b]) => a.localeCompare(b));
       requestStorageKey += ":" + JSON.stringify(sources);
@@ -6033,8 +6037,8 @@
     let finalResult = null;
     let streamReader = null;
     let serverErrorEvent = false;
-    const uncertainReply = "连接已中断，回复未完成，结果和计费状态尚未确认。请先刷新对话并查看积分流水，再决定是否重新发送；系统不会自动重复发送。";
-    const waitingTimeoutReply = "等待时间过长，已停止等待；任务可能仍在处理，结果和计费状态尚未确认。请先刷新对话并查看积分流水，再决定是否重新发送；系统不会自动重复发送。";
+    const uncertainReply = localMaterial ? "连接已中断，请刷新后查看或恢复本轮材料问答。" : "连接已中断，回复未完成，结果和计费状态尚未确认。请先刷新对话并查看积分流水，再决定是否重新发送；系统不会自动重复发送。";
+    const waitingTimeoutReply = localMaterial ? "本地模型尚未返回，请刷新后查看或恢复本轮材料问答。" : "等待时间过长，已停止等待；任务可能仍在处理，结果和计费状态尚未确认。请先刷新对话并查看积分流水，再决定是否重新发送；系统不会自动重复发送。";
     const chatAbort = new AbortController();
     let chatTimedOut = false;
     let inactivityTimer;
@@ -6067,8 +6071,8 @@
         message,
         ...(resumeTurnId ? { resume_turn_id: resumeTurnId } : { idempotency_key: idempotencyKey }),
         stream: true,
-        llm_config: { ...state.llmConfig },
       };
+      if (!localMaterial) body.llm_config = { ...state.llmConfig };
 
       let response;
       try {
@@ -6775,14 +6779,16 @@
     $("#privateRagConsent")?.addEventListener("change", (event) => {
       state.privateRagConsentProjectId = event.target.checked ? state.project?.id || null : null;
     });
-    $("#askMaterialQuestion")?.addEventListener("click", () => {
+    const askMaterial = prefix => {
       const question = $("#privateRagQuery").value.trim();
       if (question.length < 2) return toast("请输入至少两个字的材料问题。", true);
       if (!state.project || state.chatSending) return;
       if (state.chatCollapsed) toggleChatColumn();
       if (mobileLayout?.matches) showMobileWorkspaceView("chat");
-      return sendChat(null, "材料问答：" + question);
-    });
+      return sendChat(null, prefix + question);
+    };
+    $("#askMaterialQuestion")?.addEventListener("click", () => askMaterial("材料问答："));
+    $("#askLocalMaterialQuestion")?.addEventListener("click", () => askMaterial("本地材料问答："));
     $("#privateRagSearch")?.addEventListener("click", async () => {
       if (!state.project?.id) return;
       const view = currentProjectView();

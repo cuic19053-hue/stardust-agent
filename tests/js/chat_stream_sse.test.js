@@ -524,3 +524,25 @@ test("material retries reuse the pending key until a confirmed source changes", 
   assert.equal(keys[0], keys[1]);
   assert.notEqual(keys[2], keys[1]);
 });
+
+test("local material questions retry independently of cloud model credentials", async () => {
+  const h = harnessContext.makeHarness();
+  h.ui.state.project = { id: "local-project" };
+  h.ui.state.cloudMode = true;
+  h.ui.state.modelConfigSyncStatus = "error";
+  h.ui.state.llmConfig = { provider: "openai_compatible", api_key: "synthetic-key" };
+  h.ui.setChatRefresh(async () => {});
+  const bodies = [];
+  h.context.fetch = async (url, options) => {
+    bodies.push(JSON.parse(options.body));
+    throw new TypeError("connection lost");
+  };
+  const ask = () => h.ui.sendChat(null, "本地材料问答：研究周期？");
+  await ask();
+  h.ui.state.llmConfig = { provider: "preset" };
+  await ask();
+  assert.equal(bodies.length, 2);
+  assert.ok(bodies[0].idempotency_key);
+  assert.equal(bodies[0].idempotency_key, bodies[1].idempotency_key);
+  assert.ok(bodies.every(body => !("llm_config" in body)));
+});

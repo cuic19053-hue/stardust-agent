@@ -2321,15 +2321,23 @@ def chat(project_id: str, payload: ChatInput, request: Request) -> dict[str, Any
     project = _safe_project(project_id)
     text = payload.message.strip()
     from proposal import material_questions
-    if text.startswith(material_questions.PREFIX):
+    local_material = text.startswith(material_questions.LOCAL_PREFIX)
+    if local_material:
+        from proposal.direct_engine import engine_only
+        if not engine_only() or request.headers.get("x-stardust-local-material-qa") != "enabled":
+            raise HTTPException(503, "本地材料问答未启用。")
+        # An independent local-model turn never needs the user's cloud model credentials.
+        payload = payload.model_copy(update={"llm_config": None})
+    if local_material or text.startswith(material_questions.PREFIX):
         from proposal.agent_chat_api import durable_chat
-        question = text.removeprefix(material_questions.PREFIX).strip()
+        prefix = material_questions.LOCAL_PREFIX if local_material else material_questions.PREFIX
+        question = text.removeprefix(prefix).strip()
         if not 2 <= len(question) <= 300:
             raise HTTPException(422, "请输入 2–300 字的材料问题。")
         if not (payload.idempotency_key or payload.resume_turn_id):
             raise HTTPException(422, "请携带本次材料问答的请求编号。")
         return durable_chat(store, project_id, payload, request,
-                            lambda: _material_question_reply(project, question, payload, request))
+                            lambda: _material_question_reply(project, question, payload, request, local=local_material))
     state = dict(project["state"])
     fields: dict[str, Any] = {}
     recent_messages = store.messages(project_id, limit=8)
@@ -2484,18 +2492,32 @@ def _chat_reply(project_id, payload, request, project, state, fields, previous_a
     return _chat_model_response(project_id, payload, request, fields)
 
 
-def _material_question_reply(project, question, payload, request):
+def _material_question_reply(project, question, payload, request, *, local=False):
     from proposal import material_questions
     from proposal.agent_journal import active_journal
     project_id = project["id"]
     sources, notice = active_journal.get().execute(
         "tool", {"name": "search_project_materials", "question": question, "project_id": project_id},
         lambda: material_questions.evidence(store, retriever, project, question))
-    if sources:
+    if sources and not local:
         return _chat_model_response(project_id, payload, request, {},
                                     material_answer=lambda model: material_questions.answer(model, project_id, question, sources))
     result = {"message": notice, "sources": [], "model": "evidence-only",
               "tool_calls": ["search_project_materials"], "free_chat": False}
+    if sources:
+        # Retrieval already checked project, user confirmation, source location and privacy choices.
+        inputs = {"project_id": project_id, "question": question, "sources": [s["text"] for s in sources]}
+        try:
+            reply = active_journal.get().execute(
+                "model", {"engine": "spring-ai-ollama", **inputs},
+                lambda: cloud_business.call("/v1/engine/material-answer", inputs,
+                                            token=store._identity()["access_token"], timeout=70))
+        except cloud_business.CloudBusinessError as exc:
+            if exc.status == 503:
+                raise HTTPException(503, "未能取得本地材料模型的回答，请刷新并查看本轮记录。") from None
+            raise
+        message, refs = material_questions.selected_quotes(json.dumps(reply["selection"]), sources, question)
+        result.update(message=message, sources=refs, model=reply["model"])
     if not (payload.stream or request.headers.get("accept") == "text/event-stream"
             or request.query_params.get("stream") == "true"):
         return result
