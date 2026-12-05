@@ -76,3 +76,80 @@ def test_engine_without_blackboard_preserves_project_context():
         section_id="method", section_title="研究方法", skill_guidance="", evidence_results=[])
     assert "拟开展访谈" in prompts[0]
     assert "两位同学" in prompts[0]
+
+
+def test_unconfirmed_project_dates_are_removed_before_checkpoint_critic_and_storage(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    project = store.create_project("纸桥挠度", "校级", "工程", "测试大学")
+    pid = project["id"]
+    store.update_project(pid, state={"skill_id": "innovation-research", "outline_confirmed": True,
+                                     "duration": "十二周", "method": "测量折纸桥前后挠度", "problem": "如何测量",
+                                     "confirmed_facts": {"start": "2026-02-01"}},
+                         outline=[{"id": "method", "title": "研究方法与技术路线"},
+                                  {"id": "intro", "title": "简介"}],
+                         sections={"intro": "旧草稿里有2023年10月1日。", "method": "人工保留的研究方案"})
+    tools = ProposalTools(store)
+    monkeypatch.setattr(tools, "search_project_materials", lambda *_a, **_k: {"results": []})
+    monkeypatch.setattr(tools, "search_public_knowledge", lambda *_a, **_k: {"results": []})
+    agent = OllamaAgent(store, tools)
+    observed = []
+    critic_inputs = []
+    source = "于2026年2月1日启动，为期十二周。具体时间为2023年10月1日至2023年11月30日。"
+
+    def post(_path, payload, **_kwargs):
+        if not payload.get("format"):
+            return {"message": {"content": json.dumps({"content": source})}}
+        critic_inputs.append(payload["messages"][-1]["content"].split("【待评审草稿正文】：")[-1])
+        return {"message": {"content": "{}"}}
+
+    monkeypatch.setattr(agent, "_post", post)
+    result = agent.generate_section(pid, "method", on_draft=observed.append)
+    expected = "于2026年2月1日启动，为期十二周。具体时间为【待补充：项目日期】至【待补充：项目日期】。"
+    assert observed == [expected]
+    assert critic_inputs and expected in critic_inputs[0]
+    assert result["content"] == expected
+    assert result["review_incomplete"] and "项目日期" in result["grounding_issues"]
+    assert store.get_project(pid)["sections"]["method"] == "人工保留的研究方案"
+
+
+def test_project_date_precision_and_calendar_notation():
+    from server.proposal.chapter_dates import ground_chapter_dates, supported_dates
+
+    allowed = supported_dates(["2026/03/02 记录", "2026年9月启动"])
+    text = "二〇二六年三月二日、3月2日、2026年9月、第十二周。"
+    assert ground_chapter_dates(text, allowed) == text
+    assert ground_chapter_dates("2027年3月2日、2026年9月5日、2026-02-30", allowed) == "、".join(
+        ["【待补充：项目日期】"] * 3)
+
+
+def test_abbreviated_date_range_inherits_the_correct_year_and_month():
+    from server.proposal.chapter_dates import ground_chapter_dates, supported_dates
+
+    span = "2027年3月2日至5日"
+    allowed = supported_dates([span, "2026-04-02"])
+    assert ground_chapter_dates("2027年开始，2028年结题", allowed) == "2027年开始，【待补充：项目日期】结题"
+    assert ground_chapter_dates(span + "，持续15日。", allowed) == span + "，持续15日。"
+    assert ground_chapter_dates("2027年3月2日至4月2日", allowed) == "2027年3月2日至【待补充：项目日期】"
+    assert ground_chapter_dates("2023年10月1日至15日", allowed) == "【待补充：项目日期】"
+    assert ground_chapter_dates("2026-04，2026-09", allowed) == "2026-04，【待补充：项目日期】"
+
+
+def test_date_evidence_uses_confirmed_project_passages_and_applicable_rules():
+    from server.proposal.chapter_dates import chapter_date_sources, ground_chapter_dates, supported_dates
+
+    project = {"state": {"_material_requirements": [
+        {"key": "答辩", "value": "2027年5月9日", "source_kind": "official", "scope": "本校本年度", "source": "校内当年通知",
+         "confirmed": True, "applicable": True},
+        {"key": "旧规则", "value": "2025年5月9日", "source_kind": "example", "scope": "", "source": "历史样例",
+         "confirmed": True, "applicable": True},
+    ]}}
+    docs = [{"id": "ours", "extracted_text": "观察从2027年2月3日开始。"}]
+    hits = [
+        {"document_id": "ours", "text": docs[0]["extracted_text"]},
+        {"document_id": "ours", "text": "2027年9月9日"},
+        {"document_id": "foreign", "text": "2027年8月8日"},
+    ]
+    allowed = supported_dates(chapter_date_sources(project, {}, {"duration": "十二周"}, docs, hits))
+    assert ground_chapter_dates("2027-02-03，2027-05-09.", allowed) == "2027-02-03，2027-05-09."
+    for unknown in ("2027-09-09", "2027-08-08", "2025-05-09"):
+        assert ground_chapter_dates(unknown, allowed) == "【待补充：项目日期】"

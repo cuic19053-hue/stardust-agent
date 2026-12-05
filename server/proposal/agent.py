@@ -11,6 +11,7 @@ import http.client
 import socket
 import threading
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from functools import partial
 from typing import Any
@@ -989,17 +990,18 @@ class OllamaAgent:
         return normalized
 
     def generate_section(self, project_id: str, section_id: str, *, persist: bool = True,
-                         local_chapter_job: bool = False) -> dict[str, Any]:
+                         local_chapter_job: bool = False, on_draft: Callable[[str], None] | None = None) -> dict[str, Any]:
         project = self.store.get_project(project_id)
         if not project:
             raise ValueError("找不到这个项目。")
-        result = self._draft_section(project, section_id, local_chapter_job=local_chapter_job)
+        result = self._draft_section(project, section_id, local_chapter_job=local_chapter_job, on_draft=on_draft)
         if persist:
             from .generation_safety import persist_generated_section
             persist_generated_section(self.store, project, section_id, result)
         return result
 
-    def _draft_section(self, project: dict[str, Any], section_id: str, *, local_chapter_job: bool) -> dict[str, Any]:
+    def _draft_section(self, project: dict[str, Any], section_id: str, *, local_chapter_job: bool,
+                       on_draft: Callable[[str], None] | None = None) -> dict[str, Any]:
         project_id = project["id"]
         if project["outline"] and not project["state"].get("outline_confirmed"):
             raise ValueError("请先确认或修改申报书目录，再开始生成章节。")
@@ -1244,12 +1246,31 @@ class OllamaAgent:
               "官方摘要仅限标注学校和年度，必须回源核验：\n"
             + json.dumps(public_context.get("results", []), ensure_ascii=False)
         )
+        from .claim_audit import audit_claims, eligible_documents
+        from .chapter_dates import chapter_date_sources, ground_chapter_dates, supported_dates
+
+        confirmed_documents = eligible_documents(project, source_documents, student_history)
+        if is_innovation:
+            allowed_dates = supported_dates(chapter_date_sources(
+                project, facts, plans, confirmed_documents, context.get("results", []),
+            ))
+            guidance = ("只有项目输入或已确认材料提供的日历日期才可写入正文。"
+                        "只有实施周期时，用第几周或相对阶段安排，不推算具体年月日。\n" + guidance)
+
+        def prepare_draft(content: str) -> str:
+            if is_innovation:
+                content = ground_chapter_dates(content, allowed_dates)
+            if on_draft is not None:
+                on_draft(content)
+            return content
+
         engine = AgenticWorkflowEngine(
             draft_caller=llm_caller,
             critic_caller=critic_caller,
             max_retries=2,
             pass_threshold=80.0,
             extended_grounding=local_chapter_job or pilot_enabled,
+            prepare_draft=prepare_draft,
         )
         workflow_res = engine.run_workflow(
             project_context=state,
@@ -1261,9 +1282,8 @@ class OllamaAgent:
             retrieval_mode=context.get("retrieval_mode"),
             notice="草稿已由 Agentic 自愈闭环打磨完成。请核对事实与来源后再确认。",
         )
-        from .claim_audit import audit_claims, eligible_documents
         audit = audit_claims(project, {section_id: workflow_res.content},
-                            eligible_documents(project, source_documents, student_history),
+                            confirmed_documents,
                             retrieved=context.get("results", []), public_hits=public_context.get("results", []))
         workflow_res.content, bad_citations = _check_generated_citations(
             workflow_res.content, context.get("results", []), public_context.get("results", [])
@@ -1286,6 +1306,7 @@ class OllamaAgent:
                 from .social_survey_quality import unsupported_survey_table_counts
                 docs = source_documents
                 project_issues = list(dict.fromkeys([
+                    *(["项目日期"] if is_innovation and "项目日期" in workflow_res.missing_facts else []),
                     *unsupported_project_numbers(skill, project, student_history, docs, workflow_res.content),
                     *project_fact_contradictions(skill, project, student_history, docs, workflow_res.content),
                     *unsupported_project_references(skill, project, student_history, docs, workflow_res.content),

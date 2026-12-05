@@ -307,6 +307,7 @@ class AgenticWorkflowEngine:
         max_retries: int = 2,
         pass_threshold: float = 80.0,
         extended_grounding: bool = False,
+        prepare_draft: Callable[[str], str] | None = None,
     ) -> None:
         """
         Args:
@@ -320,6 +321,7 @@ class AgenticWorkflowEngine:
         self.max_retries = max_retries
         self.pass_threshold = pass_threshold
         self.extended_grounding = extended_grounding
+        self.prepare_draft = prepare_draft
 
     def parse_draft(self, text: str, section_id: str, title: str) -> DraftOutput:
         """从 LLM 返回文本中提取草稿正文与结构化待补充项。"""
@@ -340,6 +342,8 @@ class AgenticWorkflowEngine:
         if not content:
             from .agent import ModelUnavailable
             raise ModelUnavailable("模型没有生成章节正文。")
+        if self.prepare_draft is not None:
+            content = self.prepare_draft(content)
         extracted_missing = re.findall(r"(?:【待补充[：:](.*?)】|待补充[：:]([^\n]+))", content)
         for group in extracted_missing:
             item = (group[0] or group[1]).strip()

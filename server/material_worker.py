@@ -438,7 +438,7 @@ def execute(job, workspace, checkpoint, local_source=None, queue=None):
             response = original_post(*args, **kwargs)
             # Preserve deliverable draft if a later critic/settlement step fails.
             request_body = args[1] if len(args) > 1 else {}
-            if not isinstance(request_body.get("format"), dict):
+            if job["kind"] != "section" and not isinstance(request_body.get("format"), dict):
                 checkpoint("draft_saved", partial={"partial_content": str(response.get("message", {}).get("content", ""))[:40000]})
             return response
         candidate._post = guarded_post
@@ -467,7 +467,10 @@ def execute(job, workspace, checkpoint, local_source=None, queue=None):
                 "input_snapshot": payload["input_snapshot"]}
     if job["kind"] == "section":
         checkpoint("writing_and_existing_review")
-        result = candidate.generate_section(job["project_id"], job["target"], persist=False)
+        result = candidate.generate_section(
+            job["project_id"], job["target"], persist=False,
+            on_draft=lambda content: checkpoint("draft_saved", partial={"partial_content": content[:40000]}),
+        )
         from proposal.material_export import blocks
         result["blocks"] = blocks(result["content"])
         result["input_snapshot"] = payload["input_snapshot"]
