@@ -12,8 +12,30 @@ const requestHeaders = [
 function failure(status) {
   return new Response(null, { status, headers: { "Cache-Control": "no-store" } });
 }
+async function privateEngine(request, url, send) {
+  if (request.headers.has("origin") || !["GET", "POST"].includes(request.method)) return failure(403);
+  const job = /^\/api\/material\/internal\/(model|image|settle)$/.test(url.pathname);
+  const internal = /^\/internal\/direct\/[a-z0-9-]+(?:\/[a-z0-9_-]+)*$/.test(url.pathname);
+  if (!job && !internal) return failure(404);
+  if (job ? request.method !== "POST" || !request.headers.has("authorization")
+          : !request.headers.has("x-stardust-engine")) return failure(403);
+  const headers = new Headers();
+  for (const name of [...requestHeaders, "x-stardust-engine", "x-stardust-local-material-qa"]) {
+    if (request.headers.has(name)) headers.set(name, request.headers.get(name));
+  }
+  try {
+    const result = await send("https://stardust-agent-compute.vercel.app" + url.pathname + url.search, {
+      method: request.method, headers, body: request.body, redirect: "manual", cache: "no-store",
+    });
+    if (result.status >= 300 && result.status < 400) return failure(502);
+    const outgoing = new Headers({"Cache-Control": "private, no-store"});
+    if (result.headers.has("content-type")) outgoing.set("content-type", result.headers.get("content-type"));
+    return new Response(result.body, {status: result.status, headers: outgoing});
+  } catch { return failure(502); }
+}
 export async function serve(request, send = fetch) {
   const url = new URL(request.url);
+  if (url.origin === "https://compute.stardust.website") return privateEngine(request, url, send);
   if (url.origin !== workbench) return failure(404);
   const path = url.pathname;
   if (path === "/api/ops/logs" || path.startsWith("/api/ops/logs/")) {

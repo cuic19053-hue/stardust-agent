@@ -63,3 +63,21 @@ test("existing operations console verifies its operator credential on Vercel", a
   });
   assert.equal(result.status, 403);
 });
+
+test("compute domain accepts only service operations at the pinned engine origin", async () => {
+  const domain = "https://compute.stardust.website";
+  const path = "/internal/direct/engine-capabilities";
+  const unused = () => { throw new Error("unexpected upstream"); };
+  assert.equal((await serve(new Request(domain + path), unused)).status, 403);
+  assert.equal((await serve(new Request(domain + "/api/projects"), unused)).status, 404);
+  const headers = {"X-Stardust-Engine": "fixture", Cookie: "private=fixture"};
+  const response = await serve(new Request(domain + path, {method: "POST", headers, body: "{}"}), async (url, init) => {
+    assert.equal(url, "https://stardust-agent-compute.vercel.app" + path);
+    assert.equal(init.headers.get("X-Stardust-Engine"), "fixture");
+    assert.equal(init.headers.has("Cookie"), false);
+    assert.equal(init.redirect, "manual");
+    return Response.json({preset_enabled: true});
+  });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).preset_enabled, true);
+});

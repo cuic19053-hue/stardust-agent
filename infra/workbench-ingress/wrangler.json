@@ -6,6 +6,10 @@
   "preview_urls": false,
   "routes": [
     {
+      "pattern": "compute.stardust.website",
+      "custom_domain": true
+    },
+    {
       "pattern": "https://agent.stardust.website/",
       "zone_name": "stardust.website"
     },
