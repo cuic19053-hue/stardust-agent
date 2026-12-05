@@ -272,3 +272,27 @@ def test_jvm_sdk_private_engine_and_real_account_rows(monkeypatch):
         assert stack.sql(f"select payload ? 'config_ciphertext' from material_jobs where id='{jid}'") == "f"
         assert db.http(port, internal, req, worker)[0] in (401, 403)
         assert len(worker_wire) == 1
+
+
+def test_signed_in_engine_resolves_masked_profile_for_existing_model_operations(monkeypatch):
+    import app as workbench
+
+    saved = {"provider": "openai_compatible", "model": "deepseek-v4-flash",
+             "base_url": "https://api.deepseek.com", "api_key": "synthetic-test-key"}
+    settings = {k: v for k, v in saved.items() if k != "api_key"}
+    monkeypatch.setenv("STARDUST_ENGINE_ONLY", "true")
+    monkeypatch.setenv("STARDUST_CREDENTIAL_BROKER", "true")
+    monkeypatch.setattr(workbench.store, "get_model_config", lambda: saved.copy(), raising=False)
+    identity = workbench.request_identity.set({"user_id": "alice", "access_token": "fixture"})
+    try:
+        model = workbench._agent_for_config(workbench.LLMConfigInput(**settings))
+        assert (model.base_url, model.api_key) == (saved["base_url"], saved["api_key"])
+        for change in ({"base_url": "https://example.org"}, {"model": "another-model"}):
+            with pytest.raises(workbench.HTTPException) as error:
+                workbench._agent_for_config(workbench.LLMConfigInput(**{**settings, **change}))
+            assert error.value.status_code == 422
+    finally:
+        workbench.request_identity.reset(identity)
+    with pytest.raises(workbench.HTTPException) as error:
+        workbench._agent_for_config(workbench.LLMConfigInput(**settings))
+    assert error.value.status_code == 422

@@ -538,6 +538,17 @@ def _agent_for_config(
 ) -> OllamaAgent:
     if config is None:
         return agent
+    if config.provider == "openai_compatible" and not config.api_key.strip():
+        from proposal import direct_model_broker
+        if direct_model_broker._enabled() and request_identity.get():
+            # After refresh the browser has public metadata only. Resolve the entire saved
+            # profile inside its authenticated account so the destination stays bound to the key.
+            saved = store.get_model_config()
+            if (not saved or saved.get("provider") != config.provider
+                    or saved.get("model") != config.model
+                    or saved.get("base_url", "").rstrip("/") != config.base_url.rstrip("/")):
+                raise HTTPException(422, "当前模型配置与云端不一致，请同步或重新保存。")
+            config = LLMConfigInput(**saved)
     model = config.model.strip()
     if config.provider == "preset":
         if not _platform_bundle_ready():
