@@ -52,6 +52,8 @@ jobs:
     name: Java 工作台构建与跨服务验收
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    env:
+      MAVEN_ARGS: --settings ${{ github.workspace }}/.github/maven-ci-settings.xml
     steps:
       - uses: actions/checkout@v4
         with:
