@@ -401,6 +401,10 @@ class OllamaAgent:
             platform_transport=self.platform_transport, metered=self.meter is not None,
         )
         actual_model = request_body["model"]
+        if (payload.get("response_profile") == "paper_keywords"
+                and urllib.parse.urlsplit(url).hostname == "api.deepseek.com"
+                and actual_model.startswith("deepseek-v4")):
+            request_body["thinking"] = {"type": "disabled"}
         fallback_key = self._platform_fallback_key(actual_model)
         deadline = self._execution_deadline or (time.monotonic() + timeout)
 
