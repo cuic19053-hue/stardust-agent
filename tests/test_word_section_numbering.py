@@ -111,9 +111,10 @@ def test_l02_rejects_wrong_chapter_parent_sequence_or_depth(tmp_path, bad_label)
     assert any(i.rule == "L02" for i in audit(path).fails)
 
 
-def test_l02_rejects_duplicate_nested_sibling(tmp_path):
+@pytest.mark.parametrize("duplicate", ["5.1.1 核对", "5.1.1 A 组复测"])
+def test_l02_rejects_duplicate_nested_sibling(tmp_path, duplicate):
     doc = Document()
-    for heading in ["五、方法", "5.1 复测", "5.1.1 记录", "5.1.1 核对"]:
+    for heading in ["五、方法", "5.1 复测", "5.1.1 记录", duplicate]:
         doc.add_paragraph(heading)
     path = tmp_path / "duplicate.docx"
     doc.save(path)

@@ -86,9 +86,11 @@ _QUANTITY_UNIT = re.compile(
 def subsection_label(text: str) -> re.Match | None:
     """Read a dotted outline label without treating a date or quantity as its ordinal."""
     match = H2.match(text)
-    if match and not (_DOTTED_DATE.match(text) or _QUANTITY_UNIT.match(text[match.end():])):
-        return match
-    return None
+    if not match or _DOTTED_DATE.match(text):
+        return None
+    if match[0].count(".") == 1 and _QUANTITY_UNIT.match(text[match.end():]):
+        return None
+    return match
 
 
 CITE_FIG = re.compile(r"(?<![意试企地蓝构])图\s*(\d+)(?!\d)")
