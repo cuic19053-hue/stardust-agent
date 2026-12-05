@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from . import material_acceptance
 from .direct_engine import authorize, engine_only
 from .material_network import safe_urlopen
 from .model_config_security import decrypt_config, encrypt_config
@@ -195,7 +196,7 @@ def worker_model_config(store, context):
         raise HTTPException(403, "模型快照与当前任务不匹配。") from None
 
 
-def _completion(config, sdk):
+def _completion(config, sdk, project_id):
     _require(_official(config))
     fields = {"model", "messages", "temperature", "max_tokens", "response_format", "stream"}
     _require(isinstance(sdk, dict) and set(sdk) == fields and sdk["model"] == "account-deepseek"
@@ -220,7 +221,9 @@ def _completion(config, sdk):
     _require(sum(len(s["text"]) for s in sentences) <= 6000)
     # Re-serialize the validated structure (also discards duplicate JSON fields); never forward supplied headers.
     wire = {**sdk, "model": config["model"], "messages": [messages[0], {"role": "user", "content": json.dumps(evidence, ensure_ascii=False)}]}
-    request = urllib.request.Request(OFFICIAL + "/chat/completions", method="POST", data=json.dumps(wire).encode(),
+    data = (material_acceptance.encode(config["base_url"].strip(), wire, output_limit=1024)
+            if material_acceptance.enabled(project_id) else json.dumps(wire).encode())
+    request = urllib.request.Request(OFFICIAL + "/chat/completions", method="POST", data=data,
                                      headers={"Content-Type": "application/json", "Authorization": "Bearer " + config["api_key"]})
     try:
         with safe_urlopen(request, timeout=50) as response:
@@ -309,6 +312,6 @@ def model_broker_router(get_store):
         _require(set(body) == {"project_id", "request"})
         store, owner = auth
         _project(store, owner, body["project_id"])
-        return _completion(_saved(_row(store, owner), owner) or {}, body["request"])
+        return _completion(_saved(_row(store, owner), owner) or {}, body["request"], body["project_id"])
 
     return router

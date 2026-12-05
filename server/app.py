@@ -47,7 +47,7 @@ if str(ROOT) not in sys.path:
 if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
-from proposal import cloud_business, deepseek_fallback, review_standby
+from proposal import cloud_business, deepseek_fallback, material_acceptance, review_standby
 from proposal.agent import DEFINITE_HTTP_REJECTIONS, ModelUnavailable, OllamaAgent, _watch_stream_deadline
 from proposal.document_selection import document_removal_fields
 from proposal.notice_citations import document_citation
@@ -2344,6 +2344,9 @@ def chat(project_id: str, payload: ChatInput, request: Request) -> dict[str, Any
     prefixes = (material_questions.PREFIX, material_questions.LOCAL_PREFIX, material_questions.DEEPSEEK_PREFIX)
     prefix = next((p for p in prefixes if text.startswith(p)), None)
     if prefix:
+        if material_acceptance.enabled(project_id) and (prefix != material_questions.DEEPSEEK_PREFIX
+                or os.getenv("STARDUST_CREDENTIAL_BROKER", "").lower() != "true"):
+            raise HTTPException(422, "验收项目的材料问答需要使用个人 DeepSeek 凭据代办。")
         from proposal.agent_chat_api import durable_chat
         if prefix != material_questions.PREFIX:
             from proposal.direct_engine import engine_only
@@ -3679,6 +3682,10 @@ def material_worker_model_proxy(payload: MaterialWorkerProxyInput, request: Requ
 
     job_payload = _worker_context_payload(context)
     platform = job_payload.get("platform") is True
+    limited = material_acceptance.enabled(context.get("project_id"))
+    if limited and job_payload.get("platform") is not False:
+        raise HTTPException(422, "验收项目的文本推理需要个人 BYOK。")
+    acceptance_data = None
     meter = None
     request_id = ""
     if platform:
@@ -3719,6 +3726,8 @@ def material_worker_model_proxy(payload: MaterialWorkerProxyInput, request: Requ
         api_key = candidate.api_key
         body["model"] = model
         opener = safe_urlopen
+        if limited:
+            acceptance_data = material_acceptance.encode(base_url, body, output_limit=2048)
         try:
             bridge.authorize_byok(secrets.token_hex(16), "text")
         except MaterialWorkerBridgeError as exc:
@@ -3731,7 +3740,7 @@ def material_worker_model_proxy(payload: MaterialWorkerProxyInput, request: Requ
         raise HTTPException(422, "模型消息数量超出限制")
     upstream = urllib.request.Request(
         _worker_openai_endpoint(base_url),
-        data=json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+        data=acceptance_data or json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
         headers={
             "Content-Type": "application/json",
             "Authorization": f"Bearer {api_key}",

@@ -49,11 +49,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def official_request(body, key):
-    payload = {k: body[k] for k in ("messages", "tools", "tool_choice", "max_tokens", "temperature",
-                                     "top_p", "stop") if k in body}
-    payload.update(model="deepseek-flash", stream=False, thinking={"type": "disabled"})
-    fmt = body.get("response_format") or {}
+def official_json_format(payload, fmt):
     if fmt.get("type") in {"json_object", "json_schema"}:
         instruction = "请返回一个合法 JSON 对象。"
         if fmt["type"] == "json_schema":
@@ -65,6 +61,13 @@ def official_request(body, key):
         else:
             messages.insert(0, {"role": "system", "content": instruction})
         payload.update(response_format={"type": "json_object"}, messages=messages)
+
+
+def official_request(body, key):
+    payload = {k: body[k] for k in ("messages", "tools", "tool_choice", "max_tokens", "temperature",
+                                     "top_p", "stop") if k in body}
+    payload.update(model="deepseek-flash", stream=False, thinking={"type": "disabled"})
+    official_json_format(payload, body.get("response_format") or {})
     return urllib.request.Request(
         "https://api.deepseek.com/chat/completions", data=json.dumps(payload, ensure_ascii=False).encode(),
         headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"}, method="POST")
