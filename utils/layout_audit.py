@@ -72,7 +72,25 @@ CAP_FIG = re.compile(r"^图\s*(\d+)\u3000")     # 图注：编号后必须是全
 CAP_TAB = re.compile(r"^表\s*(\d+)\u3000")
 REF_ITEM = re.compile(r"^\[(\d+)\]")
 H1 = re.compile(r"^([一二三四五六七八九十]+)、")
-H2 = re.compile(r"^(\d+)\.(\d+)")
+H2 = re.compile(r"^\d+(?:\.\d+)+")
+# Dates and quantities may start a title or a body paragraph.
+_DOTTED_DATE = re.compile(r"^\d{4}\.\d{1,2}(?:\.\d{1,2})?(?!\d)")
+_QUANTITY_UNIT = re.compile(
+    r"^\s*(?:[%％‰℃°±×]|毫米|厘米|千米|平方米|毫升|千克|公斤|万元|毫秒|小时|个百分点|"
+    r"(?:元|米|克|升|吨|天|周|秒|倍)(?=$|[\s，。、：:/])|"
+    r"(?:[kMGTcmμµun]?(?:m|g|L|s|Hz|Pa|V|A|W|J|B)|mmHg|mol|rad|dB|rpm)(?![A-Za-z]))",
+    re.IGNORECASE,
+)
+
+
+def subsection_label(text: str) -> re.Match | None:
+    """Read a dotted outline label without treating a date or quantity as its ordinal."""
+    match = H2.match(text)
+    if match and not (_DOTTED_DATE.match(text) or _QUANTITY_UNIT.match(text[match.end():])):
+        return match
+    return None
+
+
 CITE_FIG = re.compile(r"(?<![意试企地蓝构])图\s*(\d+)(?!\d)")
 CITE_TAB = re.compile(r"(?<![发代图报仪外])表\s*(\d+)(?!\d)")
 CITE_REF = re.compile(r"\[(\d+)\]")
@@ -191,22 +209,29 @@ def check_chapter_sequence(rep: Report, blocks) -> None:
 
 
 def check_section_sequence(rep: Report, blocks) -> None:
-    cur_ch, expect, bad = 0, 1, []
+    cur_ch, previous, bad = 0, (), []
     for kind, blk in blocks:
         if kind != "p":
             continue
         t = text_of(blk)
         m1 = H1.match(t)
         if m1:
-            cur_ch, expect = cn_int(m1.group(1)), 1
+            cur_ch = cn_int(m1.group(1))
+            previous = (cur_ch,)
             continue
-        m2 = H2.match(t)
-        if not m2 or not cur_ch:
+        label = subsection_label(t)
+        if not label or not cur_ch:
             continue
-        ch, seq = int(m2.group(1)), int(m2.group(2))
-        if ch != cur_ch or seq != expect:
-            bad.append((t[:24], f"应为 {cur_ch}.{expect}"))
-        expect += 1
+        path = tuple(int(n) for n in label[0].split("."))
+        # A child starts at 1. A sibling follows the last item at its depth.
+        if len(path) > len(previous):
+            expected = (*previous, 1)
+        else:
+            depth = len(path) - 1
+            expected = (*previous[:depth], previous[depth] + 1)
+        if path != expected:
+            bad.append((t[:24], "应为 " + ".".join(map(str, expected))))
+        previous = expected
     if not cur_ch:
         rep.skipped.append("L02 节号连续（无编号小节）")
         return
@@ -214,7 +239,7 @@ def check_section_sequence(rep: Report, blocks) -> None:
         rep.issues.append(Issue(
             "L02", "FAIL",
             f"{len(bad)} 处小节编号与所属章不符，例：「{bad[0][0]}」{bad[0][1]}",
-            "小节号由 renumber_subheads(doc) 按「所在章.序」自动重排，不要人工维护"))
+            "按所在章和父标题重排，每一层从 1 开始连续编号"))
     else:
         rep.passed.append("L02 节号连续")
 
