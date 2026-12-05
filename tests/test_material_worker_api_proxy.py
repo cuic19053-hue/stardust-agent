@@ -178,11 +178,8 @@ def test_platform_model_proxy_preserves_confirmation_metering_and_no_secret_echo
     assert "test-only-provider-key" not in response.text
 
 
-@pytest.mark.parametrize(('body', 'refunded'), [
-    ({'choices': [{'message': {'content': ''}}]}, True),
-    ([], False),
-])
-def test_empty_or_malformed_provider_response_records_failure(api, monkeypatch, body, refunded):
+@pytest.mark.parametrize('body', [{'choices': [{'message': {'content': ''}}]}, []])
+def test_empty_or_malformed_provider_response_records_failure(api, monkeypatch, body):
     client, _, _ = api
     calls = setup_proxy(monkeypatch, {
         'id': JOB_ID, 'project_id': PROJECT_ID, 'owner_id': OWNER_ID,
@@ -197,7 +194,7 @@ def test_empty_or_malformed_provider_response_records_failure(api, monkeypatch, 
         'job_id': JOB_ID, 'lease': LEASE, 'request_body': {'messages': [], 'stream': False},
     })
     assert response.status_code == 502
-    assert ('refund' in [action for action, _ in calls]) is refunded
+    assert [action for action, _ in calls if action != 'record_model_interaction'] == ['reserve']
     records = [args for action, args in calls if action == 'record_model_interaction']
     assert records[-1]['status'] == 'failed' and records[-1]['error_code'] == 'MODEL_EMPTY_RESULT'
 
@@ -472,10 +469,10 @@ def test_review_requires_exact_gateway_error_record(monkeypatch, change):
 
 
 @pytest.mark.parametrize(("gateway_status", "kind", "critic"), [
-    (429, "section", True), (503, "section", True), (502, "section", False),
+    (429, "section", True), (429, "outline", False), (503, "section", True), (502, "section", False),
     ("read_timeout", "outline", False), (504, "plan", False),
 ])
-def test_worker_fallback_settles_official_receipt(api, monkeypatch, gateway_status, kind, critic):
+def test_worker_fallback_requires_definite_primary_rejection(api, monkeypatch, gateway_status, kind, critic):
     from datetime import datetime, timezone
     from proposal.openai_adapter import build_request
     from proposal.workflow import AgenticWorkflowEngine, CriticResponse, ProjectBlackboard
@@ -513,6 +510,7 @@ def test_worker_fallback_settles_official_receipt(api, monkeypatch, gateway_stat
         return {"status": "settled"}
 
     def official(req, timeout):
+        assert gateway_status == 429
         assert req.full_url == "https://api.deepseek.com/chat/completions"
         assert req.get_header("Authorization") == "Bearer official-test"
         body = json.loads(req.data)
@@ -543,9 +541,16 @@ def test_worker_fallback_settles_official_receipt(api, monkeypatch, gateway_stat
         body = {"messages": [{"role": "user", "content": "起草测试材料"}]}
     result = client.post("/api/material/internal/model", headers=auth_headers(),
                          json={"job_id": JOB_ID, "lease": LEASE, "request_body": body})
+    money = [(action, data) for action, data in calls if action in {"reserve", "switch", "refund", "settle"}]
+    if gateway_status != 429:
+        assert result.status_code == 502
+        assert [action for action, _ in money] == ["reserve"]
+        assert money[0][1]["api_key_id"] == 17
+        records = [data for action, data in calls if action == "record_model_interaction"]
+        assert records[-1]["status"] == "unknown" and records[-1]["request_id"] == money[0][1]["request_id"]
+        return
     assert result.status_code == 200
     assert "x-material-usage-request-id" not in result.headers
-    money = [(action, data) for action, data in calls if action in {"reserve", "switch", "refund", "settle"}]
     assert [action for action, _ in money] == ["reserve", "switch", "settle"]
     assert len({row["request_id"] for _, row in money}) == 1
     assert money[-1][1] == {"request_id": money[0][1]["request_id"], "amount": 968,

@@ -56,7 +56,12 @@ def evidence(store, retriever, project, question):
     hits = retriever.search(pid, question)
     if not hits.get("results"):
         return [], NO_EVIDENCE
-    documents = store.list_documents(pid)
+    document_ids = dict.fromkeys(hit["document_id"] for hit in hits["results"] if hit.get("document_id"))
+    documents = []
+    for doc_id in document_ids:
+        doc = store.get_document(doc_id, download=False)
+        if doc and doc.get("project_id") == pid:
+            documents.append(doc)
     hits, _ = filter_personal_evidence(skill, project, history, documents, hits)
     docs = {d["id"]: d for d in documents if d.get("project_id") == pid and d.get("confirmed")
             and d.get("confirmation_origin") == "user" and d.get("kind") != "template"}

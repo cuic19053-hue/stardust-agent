@@ -20,10 +20,10 @@ def configured_key(model, platform):
     return ""
 
 
-def retryable(error):
-    if isinstance(error, urllib.error.HTTPError):
-        return error.code in {408, 429, 500, 502, 503, 504}
-    return isinstance(error, TRANSPORT_ERRORS)
+def can_replace_primary(error):
+    # A rate-limit rejection precedes inference. A timeout, disconnect or
+    # gateway error can arrive after the primary accepted the paid request.
+    return isinstance(error, urllib.error.HTTPError) and error.code == 429
 
 
 class DirectRouteUnavailable(RuntimeError):

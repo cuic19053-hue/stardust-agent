@@ -142,13 +142,34 @@ class WorkbenchMeter:
                  usage_request_id=request_id, metadata={"billable": True})
         return result
 
-    def settle_direct(self, request_id: str, response: dict[str, Any]) -> None:
+    def record_unusable_response(
+        self, request_id: str, model: str, direct_response: dict[str, Any] | None = None,
+    ) -> None:
+        # A missing deliverable does not establish zero cost. The relay hold
+        # keeps its original lookup key. Only the direct response carries the
+        # official provider's receipt.
+        self.fail_interaction(request_id, model, "MODEL_EMPTY_RESULT")
+        if direct_response is not None:
+            verified = self._direct_receipt(request_id, direct_response)
+            if verified is not None:
+                amount, receipt = verified
+                logger.warning("Unusable direct result pending review request_id=%s provider_id=%s actual_micro_cny=%d",
+                               request_id, receipt, amount)
+
+    @staticmethod
+    def _direct_receipt(request_id: str, response: dict[str, Any]) -> tuple[int, str] | None:
         try:
-            amount, receipt = direct_flash_receipt(response)
+            return direct_flash_receipt(response)
         except (KeyError, TypeError, ValueError, OverflowError, OSError, NotImplementedError):
             obs.emit("billing.reconciliation_pending", stage="direct_receipt", status="pending",
                      level="warning", usage_request_id=request_id, code="DIRECT_USAGE_UNCONFIRMED")
+            return None
+
+    def settle_direct(self, request_id: str, response: dict[str, Any]) -> None:
+        verified = self._direct_receipt(request_id, response)
+        if verified is None:
             return
+        amount, receipt = verified
         # Retrying an acknowledged provider receipt is idempotent, including
         # a database commit whose HTTP response was lost. Never replay inference.
         for _ in range(2):
