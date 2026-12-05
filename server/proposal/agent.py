@@ -1306,7 +1306,7 @@ class OllamaAgent:
                 from .social_survey_quality import unsupported_survey_table_counts
                 docs = source_documents
                 project_issues = list(dict.fromkeys([
-                    *(["项目日期"] if is_innovation and "项目日期" in workflow_res.missing_facts else []),
+                    *(["项目日期"] if is_innovation and "项目日期" in (result.get("missing_facts") or []) else []),
                     *unsupported_project_numbers(skill, project, student_history, docs, workflow_res.content),
                     *project_fact_contradictions(skill, project, student_history, docs, workflow_res.content),
                     *unsupported_project_references(skill, project, student_history, docs, workflow_res.content),
