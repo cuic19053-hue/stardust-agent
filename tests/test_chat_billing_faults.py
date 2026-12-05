@@ -57,23 +57,44 @@ def test_completed_answer_survives_ledger_outage(tmp_path, monkeypatch, stream):
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_uncertain_timeout_never_replays_paid_inference(tmp_path, monkeypatch, stream):
-    store, _meter, agent = setup_agent(tmp_path, monkeypatch)
+@pytest.mark.parametrize("fault", [408, 500, 502, 503, 504, "read_timeout", "reset", "eof"])
+def test_unknown_primary_keeps_original_hold_for_reconciliation(tmp_path, monkeypatch, stream, fault):
+    store, meter, agent = setup_agent(tmp_path, monkeypatch)
+    monkeypatch.setenv("DEEPSEEK_REVIEW_FALLBACK_KEY", "test-official")
+    monkeypatch.setattr("proposal.deepseek_fallback.open_official", lambda *_: pytest.fail("unexpected fallback"))
     calls = []
 
-    def timeout(*_args, **_kwargs):
-        calls.append(1)
-        raise TimeoutError("inference might already have started")
+    class TimedOutRead(io.BytesIO):
+        def read(self, *args):
+            raise TimeoutError()
 
-    monkeypatch.setattr("proposal.agent.wopally_urlopen", timeout)
+        def __next__(self):
+            raise TimeoutError()
+
+    def primary(request, timeout):
+        calls.append(request.get_header("User-agent"))
+        if isinstance(fault, int):
+            raise urllib.error.HTTPError(request.full_url, fault, "", {}, io.BytesIO())
+        if fault == "reset":
+            raise ConnectionResetError()
+        return TimedOutRead() if fault == "read_timeout" else io.BytesIO()
+
+    monkeypatch.setattr("proposal.agent.wopally_urlopen", primary)
     with pytest.raises(ModelUnavailable):
         if stream:
             list(agent._stream_post({"messages": []}))
         else:
             agent._post("/api/chat", {"messages": []})
-    assert calls == [1]
-    assert len(store.pending_workbench_usage("alice")) == 1
+    hold, = store.pending_workbench_usage("alice")
+    assert calls == ["StardustWorkbench/" + hold["request_id"]]
+    assert hold["api_key_id"] == 692
+    with store.connect() as db:
+        assert db.execute("select direct_fallback from workbench_usage_events").fetchone()[0] == 0
+    assert store.get_workbench_credit_balance("alice")["balance_micro_cny"] == 800_000
     assert not any(t["kind"] == "usage_refund" for t in store.get_workbench_credit_transactions("alice"))
+    # An authoritative relay receipt arriving later can settle that same hold.
+    assert meter.settle(hold["request_id"], hold["model"])["status"] == "settled"
+    assert store.get_workbench_credit_balance("alice")["balance_micro_cny"] == 990_000
 
 
 def test_partial_stream_disconnect_does_not_replay_or_refund(tmp_path, monkeypatch):
@@ -120,7 +141,8 @@ def test_blank_completed_stream_is_rejected_like_nonstream(tmp_path, monkeypatch
                         lambda *_args, **_kw: io.BytesIO(b"data: [DONE]\n\n"))
     with pytest.raises(ModelUnavailable, match="未返回可用正文"):
         list(agent._stream_post({"messages": []}))
-    assert store.pending_workbench_usage("alice") == []
+    hold, = store.pending_workbench_usage("alice")
+    assert hold["api_key_id"] == 692
 
 
 def test_closing_generator_preserves_uncertain_hold_and_releases_connection(tmp_path, monkeypatch):
@@ -371,8 +393,7 @@ def test_long_sse_reply_does_not_query_wallet_per_delta(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("fault", ["rate", "bad_gateway", "timeout", "dropped"])
-def test_official_fallback_reuses_and_settles_one_hold(tmp_path, monkeypatch, stream, fault):
+def test_rate_limited_official_fallback_reuses_and_settles_one_hold(tmp_path, monkeypatch, stream):
     from types import SimpleNamespace
     from proposal.official_pricing import direct_flash_receipt
 
@@ -383,11 +404,7 @@ def test_official_fallback_reuses_and_settles_one_hold(tmp_path, monkeypatch, st
     def gateway(req, timeout):
         sent.append("gateway")
         assert req.get_header("Authorization") == "Bearer test-only-key"
-        if fault in {"rate", "bad_gateway"}:
-            raise urllib.error.HTTPError(req.full_url, 429 if fault == "rate" else 502, "", {}, io.BytesIO())
-        if fault == "dropped":
-            raise ConnectionResetError()
-        raise TimeoutError()
+        raise urllib.error.HTTPError(req.full_url, 429, "", {}, io.BytesIO())
 
     receipt = {
         "model": "deepseek-flash", "id": "test-chat", "created": 1796198400,
@@ -416,3 +433,44 @@ def test_official_fallback_reuses_and_settles_one_hold(tmp_path, monkeypatch, st
     assert store.get_workbench_credit_balance("alice")["balance_micro_cny"] == 1_000_000 - amount
     with store.connect() as db:
         assert [tuple(row) for row in db.execute("select api_key_id,direct_fallback,status from workbench_usage_events")] == [(None, 1, "settled")]
+
+
+@pytest.mark.parametrize(("outcome", "expected_status"), [
+    ("rejected", "refunded"), ("timeout", "reserved"), ("empty_with_receipt", "reserved"),
+])
+def test_official_failure_after_rate_limit(tmp_path, monkeypatch, caplog, outcome, expected_status):
+    from types import SimpleNamespace
+
+    store, _, agent = setup_agent(tmp_path, monkeypatch)
+    monkeypatch.setenv("DEEPSEEK_REVIEW_FALLBACK_KEY", "test-official")
+    calls = []
+
+    def primary(req, timeout):
+        calls.append("primary")
+        raise urllib.error.HTTPError(req.full_url, 429, "", {}, io.BytesIO())
+
+    def official(req, timeout):
+        calls.append("official")
+        if outcome == "rejected":
+            raise urllib.error.HTTPError(req.full_url, 402, "", {}, io.BytesIO())
+        if outcome == "timeout":
+            raise TimeoutError()
+        return io.BytesIO(json.dumps({
+            "id": "fixture-blank", "model": "deepseek-flash", "created": 1796198400, "choices": [],
+            "usage": {"prompt_tokens": 30, "completion_tokens": 5, "total_tokens": 35,
+                      "prompt_cache_hit_tokens": 0, "prompt_cache_miss_tokens": 30},
+        }).encode())
+
+    monkeypatch.setattr("proposal.agent.wopally_urlopen", primary)
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *_: SimpleNamespace(open=official))
+    with pytest.raises(ModelUnavailable):
+        agent._post("/api/chat", {"messages": []})
+    assert calls == ["primary", "official"]
+    with store.connect() as db:
+        row, = db.execute("select request_id, direct_fallback, status from workbench_usage_events")
+        assert (row["direct_fallback"], row["status"]) == (1, expected_status)
+    if outcome == "empty_with_receipt":
+        with store.connect() as db:
+            saved = db.execute("select request_id,provider_id,review_only from workbench_direct_receipts").fetchone()
+        assert tuple(saved) == (row["request_id"], "deepseek_fixture-blank", 1)
+        assert row["request_id"] in caplog.text and "deepseek_fixture-blank" not in caplog.text

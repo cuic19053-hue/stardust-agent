@@ -67,7 +67,8 @@ def run_once(store, rpc=worker_rpc, lookup=inspect_receipt, *, include_alerts=Tr
         try:
             key_id = int(job.get("api_key_id") or 0)
             if key_id <= 0:
-                reason = "invalid_key"
+                outcome = rpc(store, "replay_direct", args)["status"]
+                reason = None
             else:
                 receipt = lookup(job["request_id"], key_id)
                 reason = receipt["status"]

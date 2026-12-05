@@ -51,7 +51,7 @@ jobs:
   java-workbench:
     name: Java 工作台构建与跨服务验收
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -61,14 +61,18 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
-          cache-dependency-path: business/pom.xml
+          cache-dependency-path: |
+            business/pom.xml
+            cloud-business/pom.xml
       - uses: astral-sh/setup-uv@v6
         with:
           version: '0.12.15'
           enable-cache: true
           cache-dependency-glob: uv.lock
       - name: 构建 Spring Boot 并运行单元测试
-        run: mvn --batch-mode --no-transfer-progress -f business/pom.xml package
+        run: |
+          mvn --batch-mode --no-transfer-progress -f business/pom.xml package
+          mvn --batch-mode --no-transfer-progress -f cloud-business/pom.xml package
       - name: 运行工作台配置、跨服务和浏览器回归
         run: |
           test -s business/target/innovation-business-0.1.0.jar
@@ -77,6 +81,14 @@ jobs:
           test -x "$chrome"
           "$chrome" --version
           STARDUST_TEST_CHROME="$chrome" uv run --no-sync python -m pytest business/tests -q -rs
+
+      - name: 验收 35 个云端赛道的 Java 受理、Worker 生成和本人 Word 下载
+        timeout-minutes: 15
+        run: |
+          docker pull postgres:15-alpine
+          docker pull postgrest/postgrest:v13.0.7
+          uv run --no-sync python -u scripts/test_cloud_all_tracks.py
+          RUN_CLOUD_USER_METER_TESTS=1 uv run --no-sync python -m pytest tests/test_cloud_user_meter.py -q
 
   docs-and-tests:
     name: 文档一致性与测试
@@ -162,7 +174,7 @@ jobs:
           node-version: "22"
 
       - name: 前端导出鉴权、状态轮询与上传代理回归
-        run: node --test tests/js/*.test.js infra/storage-worker/worker.test.mjs
+        run: node --test tests/js/*.test.js infra/storage-worker/worker.test.mjs infra/cloud-business-edge/worker.test.mjs
 
       - name: 立项医生原型回归
         run: |
@@ -170,14 +182,14 @@ jobs:
           uv run --no-sync python -m pytest contest/qoder-site/tests/test_model_api.py -q
 
       - name: 隔离 PostgreSQL 存储配置、CAS、RLS 与计费回归
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: |
           docker pull postgres:15-alpine
           RUN_POSTGRES_POLICY_TESTS=1 uv run --no-sync python -m pytest \
-            tests/test_material_postgres.py \
-            tests/test_observability_postgres.py \
+            tests/test_material_postgres.py tests/test_cloud_tasks.py tests/test_java_submission_capability.py tests/test_innovation_request_recovery.py \
+            tests/test_registered_material_postgres.py tests/test_observability_postgres.py \
             tests/test_trial_policy_postgres.py \
-            tests/test_workbench_reconciliation_postgres.py \
+            tests/test_workbench_reconciliation_postgres.py tests/test_direct_receipt_recovery.py \
             tests/test_user_model_config.py -q
 
   model-quality:

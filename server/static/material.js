@@ -80,6 +80,20 @@
   }
   const JOB_STATUS_NOTICE = "暂时无法获取任务状态，任务可能仍在后台运行；请稍后刷新任务列表，不要重复生成。";
   const JOB_SUBMIT_NOTICE = "暂未收到任务提交结果，任务可能已经开始；请先刷新任务列表及费用记录，不要重复提交。";
+  async function readAcceptedJob(jobId, isCurrent, notice = JOB_STATUS_NOTICE) {
+    const url = path(`/jobs/${jobId}`);
+    for (const delay of [0, 1000, 2000]) {
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+      if (!isCurrent()) return null;
+      try {
+        return await waitFor(host.api(url, { method: "GET" }), 15000, notice);
+      } catch (error) {
+        const networkError = !error.status && ["TypeError", "NetworkError", "TimeoutError"].includes(error.name);
+        if (!networkError && ![502, 503, 504].includes(error.status)) throw error;
+      }
+    }
+    throw new Error(notice);
+  }
   function captureWorkspace() {
     const version = mountVersion;
     const project = host?.state.project;
@@ -791,9 +805,10 @@
     const { id, kind, target } = action;
     const previous = action.read();
     if (previous) {
-      const suffix = previous.jobId ? `/jobs/${previous.jobId}` : `/jobs/by-request/${previous.requestId}`;
       try {
-        const job = await waitFor(request(suffix), 15000, JOB_STATUS_NOTICE);
+        const job = previous.jobId
+          ? await readAcceptedJob(previous.jobId, action.current)
+          : await waitFor(request(`/jobs/by-request/${previous.requestId}`), 15000, JOB_STATUS_NOTICE);
         if (!action.current()) throw new Error("项目已切换，请返回原项目查看任务。");
         if (job?.project_id !== id || job.kind !== kind || job.target !== target
             || !/^[a-f0-9]{32}$/.test(job.id) || (previous.jobId && job.id !== previous.jobId))
@@ -888,7 +903,7 @@
       if (!terminalJobs.has(current.status)) {
         await new Promise(resolve => setTimeout(resolve, 2500));
         if (!isCurrent()) throw new Error("任务继续运行，可返回项目查询");
-        current = await waitFor(request(`/jobs/${job.id}`), 15000, JOB_STATUS_NOTICE);
+        current = await readAcceptedJob(job.id, isCurrent);
       }
       if (!isCurrent()) throw new Error("任务可能仍在原项目中执行，请返回原项目查询。");
       if (current.status === "completed") {
@@ -988,7 +1003,7 @@
         return;
       }
       if (!isCurrent()) return;
-      const current = await waitFor(request(`/jobs/${job.id}`), 15000,
+      const current = await readAcceptedJob(job.id, () => host.state.project?.id === id && isCurrent(),
         "暂时无法获取导出状态，文件可能仍在后台生成；请查看任务区，不要重复提交。");
       if (host.state.project?.id !== id || !isCurrent()) return;
       if (current.status === "completed") {
@@ -1035,7 +1050,7 @@
       if (!terminalJobs.has(current.status)) {
         await new Promise(resolve => setTimeout(resolve, 2500));
         if (!action.current()) throw new Error("任务继续执行，请返回项目查询");
-        current = await waitFor(request(`/jobs/${job.id}`), 15000, JOB_STATUS_NOTICE);
+        current = await readAcceptedJob(job.id, action.current);
       }
       if (!action.current()) throw new Error("任务继续执行，请返回项目查询");
       if (current.status === "completed") {

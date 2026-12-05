@@ -530,7 +530,8 @@ def test_pricing_copy_omits_official_discount_but_keeps_reservation_notice(clien
     assert "9 折" not in text
     assert "9折" not in text
     assert "按实际用量" in text
-    assert "预留 5 积分" in page
+    hold = server_app.WorkbenchMeter.TEXT_HOLD_MICRO_CNY // server_app.MICRO_CNY_PER_CREDIT
+    assert f"文字预留 {hold} 积分" in page
     assert "预留 20 积分" in page
 
 

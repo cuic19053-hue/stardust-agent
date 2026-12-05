@@ -14,6 +14,7 @@ from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 
 from utils.docx_common import harden_table
+from utils.layout_audit import subsection_label
 
 from .markdown_tables import is_header_separator, pipe_cells
 from .material_figures import has_current_text_confirmation
@@ -54,11 +55,44 @@ def blocks(content: str) -> list[dict[str, Any]]:
             match = re.fullmatch(r"\[\[figure:([a-zA-Z0-9_-]+)\]\]", line)
             if match:
                 result.append({"type": "figure", "id": match[1]})
+            elif line.startswith("#"):
+                marker = re.match(r"(#{1,6})\s*", line)
+                result.append({"type": "heading", "level": len(marker[1]),
+                               "text": line[marker.end():]})
             else:
-                result.append({"type": "heading" if line.startswith("#") else "paragraph",
-                               "text": re.sub(r"^#{1,6}\s*", "", line)})
+                result.append({"type": "paragraph", "text": line})
         i += 1
     return result
+
+
+_CN_ORDINAL = r"[一二三四五六七八九十百]+"
+_ORDINAL = re.compile(
+    rf"(?:{_CN_ORDINAL}[、．.]|（{_CN_ORDINAL}）|\({_CN_ORDINAL}\)|[1-9]\d{{0,2}}、)\s*"
+    r"|[1-9]\d{0,2}\.\s+"
+)
+
+
+def _number_section_headings(section_blocks: list[dict[str, Any]], chapter: int) -> None:
+    parents: list[tuple[int, tuple[int, ...]]] = []
+    counts: dict[tuple[int, ...], int] = {}
+    for heading in section_blocks:
+        if heading["type"] != "heading":
+            continue
+        level = heading["level"]
+        text = re.sub(r"\*\*(.*?)\*\*", r"\1", heading["text"])
+        while parents and parents[-1][0] >= level:
+            parents.pop()
+        label = _ORDINAL.match(text) or subsection_label(text)
+        if not label or not text[label.end():].strip():
+            continue
+
+        parent_path = parents[-1][1] if parents else (chapter,)
+        seq = counts.get(parent_path, 0) + 1
+        counts[parent_path] = seq
+        path = (*parent_path, seq)
+        heading["text"] = ".".join(map(str, path)) + " " + text[label.end():].lstrip()
+        heading["outline_level"] = len(path) - 1
+        parents.append((level, path))
 
 
 def _font(run, size=12, bold=False, family=None):
@@ -239,7 +273,7 @@ def export_material(store, project_id: str, folder: Path) -> dict[str, Any]:
                     paragraph.paragraph_format.space_before = Pt(3)
                     paragraph.paragraph_format.space_after = Pt(3)
         harden_table(info, header_rows=0)
-        _text(document, "草稿：请核对正式通知、事实、引用及待补充项。")
+        _text(document, "提交前，请对照正式通知核实事实与引用，并补齐缺失信息。")
         document.add_page_break()
         if template and not template_unavailable:
             warnings.append("非 Word 模板不能保留原版式；使用可编辑通用排版，需人工核对")
@@ -345,6 +379,9 @@ def export_material(store, project_id: str, folder: Path) -> dict[str, Any]:
                 heading.style = document.styles["Heading 1"]
         content = project["sections"].get(sid) or "【待补充：本章内容】"
         section_blocks = blocks(content)
+        if sid not in filled:
+            # Only a chapter emitted above has a known Word chapter number.
+            _number_section_headings(section_blocks, index)
         explicit_ids = {b["id"] for b in section_blocks if b["type"] == "figure"}
         for block_index, block in enumerate(section_blocks):
             if block["type"] == "figure":
@@ -369,8 +406,12 @@ def export_material(store, project_id: str, folder: Path) -> dict[str, Any]:
                         cells[k].text = references(value)
                 harden_table(table, keep_together=False, header_rows=block["header_rows"])
             else:
-                _text(container, references(block["text"]), heading=block["type"] == "heading",
-                      size=12.5 if block["type"] == "heading" else None)
+                paragraph = _text(container, references(block["text"]), heading=block["type"] == "heading",
+                                  size=12.5 if block["type"] == "heading" else None)
+                if "outline_level" in block:
+                    outline_level = OxmlElement("w:outlineLvl")
+                    outline_level.set(qn("w:val"), str(block["outline_level"]))
+                    paragraph._p.get_or_add_pPr().append(outline_level)
             for figure in associated:
                 if figure["id"] not in explicit_ids and figure.get("anchor", -1) == block_index:
                     insert_figure(container, figure)

@@ -1,6 +1,7 @@
 """HTTP acceptance against a built Java jar, real FastAPI, and a temporary SQLite workspace."""
 import io
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -24,10 +25,20 @@ from java_chapter_worker import deliver, generate, run_once, save_receipt
 from proposal.storage import Store
 
 
-def free_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+def ready_gateway_port(log_path, processes, password):
+    deadline = time.monotonic() + 20
+    with httpx.Client(auth=("student", password), timeout=1, trust_env=False) as probe:
+        while time.monotonic() < deadline and all(p.poll() is None for p in processes):
+            match = re.search(r"Tomcat started on port (\d+) \(http\)", log_path.read_text(errors="replace"))
+            if match:
+                port = int(match[1])
+                try:
+                    if probe.get(f"http://127.0.0.1:{port}/api/config").json().get("java_chapters"):
+                        return port
+                except (ValueError, httpx.TransportError):
+                    pass
+            time.sleep(0.2)
+    pytest.fail("workbench did not become ready\n" + log_path.read_text(errors="replace")[-5000:])
 
 
 @pytest.fixture
@@ -47,49 +58,48 @@ def running_workbench(tmp_path, password, limit=1, ollama_host=None):
     if not jar.is_file():
         pytest.skip("build the Java workbench jar to run its cross-service acceptance tests")
     store = Store(tmp_path)
-    port, backend = free_port(), free_port()
     gateway_token, token = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG", "TMPDIR") if k in os.environ}
-    env.update(PROPOSAL_AGENT_DATA_DIR=str(tmp_path), STARDUST_PORT=str(port), STARDUST_PYTHON_PORT=str(backend),
+    env.update(PROPOSAL_AGENT_DATA_DIR=str(tmp_path),
                STARDUST_CHAPTER_LIMIT=str(limit), PYTHONPATH=os.pathsep.join(map(str, (ROOT, ROOT / "server"))))
     java = java_executable()
-    with (tmp_path / "process.log").open("w+") as log:
-        def spawn(args, **extra):
-            return subprocess.Popen(args, cwd=ROOT, env={**env, **extra}, stdout=log, stderr=subprocess.STDOUT)
-        api = spawn([sys.executable, "-m", "uvicorn", "app:app", "--port", str(backend)], STARDUST_LOCAL_GATEWAY_TOKEN=gateway_token)
+    log_path = tmp_path / "process.log"
+    with log_path.open("w") as log:
+        def spawn(args, *, pass_fds=(), **extra):
+            return subprocess.Popen(args, cwd=ROOT, env={**env, **extra}, pass_fds=pass_fds,
+                                    stdout=log, stderr=subprocess.STDOUT)
+
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            backend = listener.getsockname()[1]
+            fd = listener.fileno()
+            api = spawn([sys.executable, "-m", "uvicorn", "app:app", "--fd", str(fd)],
+                        pass_fds=(fd,), STARDUST_LOCAL_GATEWAY_TOKEN=gateway_token)
         processes = [api]
-        base = f"http://127.0.0.1:{port}"
         try:
-            gateway = spawn([java, "-jar", str(jar)], STARDUST_PASSWORD=password,
+            gateway = spawn([java, "-jar", str(jar)], STARDUST_PORT="0", STARDUST_PYTHON_PORT=str(backend),
+                            STARDUST_PASSWORD=password,
                             STARDUST_WORKER_TOKEN=token, STARDUST_LOCAL_GATEWAY_TOKEN=gateway_token)
             processes.append(gateway)
+            port = ready_gateway_port(log_path, processes, password)
+            base = f"http://127.0.0.1:{port}"
             with httpx.Client(base_url=base, auth=("student", password), timeout=45, trust_env=False) as student, \
                  httpx.Client(base_url=base, auth=("worker", token), timeout=45, trust_env=False) as worker:
-                for _ in range(100):
-                    try:
-                        if student.get("/api/config").json().get("java_chapters"):
-                            break
-                    except (ValueError, httpx.TransportError):
-                        pass
-                    if api.poll() is not None or gateway.poll() is not None:
-                        break
-                    time.sleep(0.2)
-                else:
-                    pytest.fail("gateway did not become ready")
-                if api.poll() is not None or gateway.poll() is not None:
-                    log.seek(0)
-                    pytest.fail(log.read()[-5000:])
-                assert student.get("/api/config").json()["java_chapters"]
                 assert httpx.get(f"http://127.0.0.1:{backend}/api/config").status_code == 403
                 if ollama_host is not None:
                     processes.append(spawn([sys.executable, str(ROOT / "server/java_chapter_worker.py")],
-                                           STARDUST_WORKER_TOKEN=token, OLLAMA_HOST=ollama_host))
+                                           STARDUST_PORT=str(port), STARDUST_WORKER_TOKEN=token, OLLAMA_HOST=ollama_host))
                 yield student, worker, store
         finally:
             for process in processes:
                 process.terminate()
             for process in processes:
-                process.wait(timeout=15)
+                try:
+                    process.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
 
 
 def project_with_material(student):

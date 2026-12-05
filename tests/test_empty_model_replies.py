@@ -26,7 +26,7 @@ def make_agent(tmp_path, *, paid=True):
 
 
 @pytest.mark.parametrize("content", [None, "", " \n\t"])
-def test_reasoning_only_or_blank_reply_refunds_before_settlement(tmp_path, monkeypatch, content):
+def test_reasoning_only_or_blank_reply_keeps_hold_for_provider_receipt(tmp_path, monkeypatch, content):
     store, meter, agent = make_agent(tmp_path)
     calls = []
 
@@ -48,11 +48,12 @@ def test_reasoning_only_or_blank_reply_refunds_before_settlement(tmp_path, monke
     assert calls[0]["thinking"] == {"type": "disabled"}
     assert calls[0]["max_tokens"] == 2048
     wallet = store.get_workbench_credit_balance("alice")
-    assert wallet["balance_micro_cny"] == 1_000_000
+    assert wallet["balance_micro_cny"] == 800_000
     assert wallet["total_spent_micro_cny"] == 0
-    assert store.pending_workbench_usage("alice") == []
+    hold, = store.pending_workbench_usage("alice")
+    assert hold["api_key_id"] == 684
     transactions = store.get_workbench_credit_transactions("alice")
-    assert any(tx["kind"] == "usage_refund" for tx in transactions)
+    assert not any(tx["kind"] == "usage_refund" for tx in transactions)
     assert not any(tx["kind"] == "usage_settle" for tx in transactions)
 
 

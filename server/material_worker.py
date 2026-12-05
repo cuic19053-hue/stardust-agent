@@ -28,7 +28,8 @@ repo_root = str(Path(__file__).resolve().parents[1])
 if repo_root not in sys.path:
     sys.path.insert(0, repo_root)
 
-from proposal.material_jobs import MaterialJobs, checked_bundle
+from proposal import cloud_business
+from proposal.material_jobs import MaterialJobs, checked_bundle, java_job_snapshot, snapshot_skill
 from proposal.material_figures import FigureSpec, render_svg, render_python, compose_text, check_scene_text, image_prompt
 from proposal.material_export import export_material, check_pages
 from proposal.materials import MaterialConflict
@@ -88,6 +89,24 @@ class SnapshotRetriever(ProjectRetriever):
         return super().search(project_id, query, top_k)
 
 
+class MaterialBalanceRejected(RuntimeError):
+    """A platform relay confirmed a failed hold before sending this model request."""
+
+    @classmethod
+    def check(cls, response, job):
+        if response.status_code != 402 or job.get("payload", {}).get("platform") is not True:
+            return
+        # An edge-generated 402 cannot establish this account's ledger outcome.
+        try:
+            rejection = json.loads(response.content) if len(response.content) <= 512 else None
+        except (ValueError, UnicodeError):
+            return
+        if isinstance(rejection, dict) and rejection.get("detail") in (
+            "积分不足", "可用积分不足", "积分不足，本次模型请求未发送。",
+        ):
+            raise cls("积分不足，本次模型请求未发送。")
+
+
 class CloudQueue:
     def __init__(self):
         self.url = os.environ["SUPABASE_URL"].rstrip("/")
@@ -95,6 +114,15 @@ class CloudQueue:
         self.secret = os.environ["MATERIAL_WORKER_SECRET"]
 
     def call(self, action, job=None, **args):
+        if cloud_business.enabled() and (action == "claim" or job and java_job_snapshot(job["payload"])):
+            if action not in {"claim", "heartbeat", "checkpoint", "finish"}:
+                raise ValueError("unsupported worker operation")
+            scoped = {**args, **({"id": job["id"], "lease": job["lease"]} if job else {})}
+            try:
+                return cloud_business.call("/v1/worker/" + action, scoped, token=self.secret)
+            except cloud_business.CloudBusinessError as exc:
+                # Preserve the existing bounded heartbeat retry and lost-lease policy.
+                raise urllib.error.HTTPError("worker", exc.status, "worker operation failed", {}, None) from None
         from proposal.supabase_http import supabase_urlopen
         payload = {"p_secret": self.secret, "p_action": action,
                    "p_args": {**({"id": job["id"], "lease": job["lease"]} if job else {}), **args}}
@@ -149,6 +177,7 @@ class CloudQueue:
                 {"request_body": request_body},
                 timeout=min(timeout, 55),
             )
+            MaterialBalanceRejected.check(response, job)
             if response.status_code >= 300:
                 raise urllib.error.HTTPError(
                     request.full_url, response.status_code, "model proxy rejected request",
@@ -181,6 +210,7 @@ class CloudQueue:
             {"prompt": prompt[:2000]},
             timeout=58,
         )
+        MaterialBalanceRejected.check(response, job)
         if response.status_code >= 300:
             raise RuntimeError("概念图片生成失败，请核对该步骤后重试")
         try:
@@ -342,6 +372,8 @@ def hydrate(job, folder, local_source=None):
 
 def execute(job, workspace, checkpoint, local_source=None, queue=None):
     payload = job["payload"]
+    if snapshot_skill(payload) is None:
+        raise ValueError("任务快照缺少已注册的申报赛道。")
     output = workspace / "output"
     output.mkdir()
     checkpoint("preparing_inputs")
@@ -408,7 +440,7 @@ def execute(job, workspace, checkpoint, local_source=None, queue=None):
             response = original_post(*args, **kwargs)
             # Preserve deliverable draft if a later critic/settlement step fails.
             request_body = args[1] if len(args) > 1 else {}
-            if not isinstance(request_body.get("format"), dict):
+            if job["kind"] != "section" and not isinstance(request_body.get("format"), dict):
                 checkpoint("draft_saved", partial={"partial_content": str(response.get("message", {}).get("content", ""))[:40000]})
             return response
         candidate._post = guarded_post
@@ -437,7 +469,10 @@ def execute(job, workspace, checkpoint, local_source=None, queue=None):
                 "input_snapshot": payload["input_snapshot"]}
     if job["kind"] == "section":
         checkpoint("writing_and_existing_review")
-        result = candidate.generate_section(job["project_id"], job["target"], persist=False)
+        result = candidate.generate_section(
+            job["project_id"], job["target"], persist=False,
+            on_draft=lambda content: checkpoint("draft_saved", partial={"partial_content": content[:40000]}),
+        )
         from proposal.material_export import blocks
         result["blocks"] = blocks(result["content"])
         result["input_snapshot"] = payload["input_snapshot"]
@@ -511,7 +546,12 @@ def run_one(local_store=None, queue=None):
         return False
     stop, lost = threading.Event(), threading.Event()
 
+    requests_started = 0
+
     def update(action, **args):
+        nonlocal requests_started
+        if action == "checkpoint" and args.get("step") == "model_request":
+            requests_started += 1
         if lost.is_set():
             raise MaterialConflict("任务租约已失效")
         if action == "checkpoint":
@@ -552,19 +592,25 @@ def run_one(local_store=None, queue=None):
             update("finish", status="completed", result=result)
     except Exception as exc:
         # Do not expose provider keys, signed URLs, raw responses or project materials.
-        code, status = error_code(exc)
+        balance_rejected = isinstance(exc, MaterialBalanceRejected)
+        known_free = balance_rejected and requests_started <= 1 and not job.get("calls")
+        code, status = ("INSUFFICIENT_CREDITS", 402) if balance_rejected else error_code(exc)
         log.warning("job=%s error_code=%s upstream_status=%s", job["id"], code, status)
         public_errors = {
-            SNAPSHOT_CONFLICT,
+            SNAPSHOT_CONFLICT, "任务快照缺少已注册的申报赛道。",
             "中文字体不可用，拒绝生成可能乱码的图片",
             "指定字体缺少图表所需字形，请更换有授权的完整中文字体",
             "原始底图不可用", "真实上传图片不存在", "图片尺寸超限",
         }
         try:
-            update("finish", status="needs_review" if job["payload"].get("paid") else "failed",
+            message = "执行未完成，请核对该步骤；已发生的模型调用按原规则结算，不自动重复调用"
+            if known_free:
+                message = "积分不足，本次生成未扣费。"
+            elif balance_rejected or str(exc) in public_errors:
+                message = str(exc)
+            update("finish", status="needs_review" if job["payload"].get("paid") and not known_free else "failed",
                    result={"error_code": code, "http_status": status, "worker_version": os.environ.get("APP_VERSION", "unknown")},
-                   error=str(exc) if str(exc) in public_errors else
-                   "执行未完成，请核对该步骤；已发生的模型调用按原规则结算，不自动重复调用")
+                   error=message)
         except Exception:
             pass  # Lost lease/cancelled: never overwrite terminal state.
     finally:

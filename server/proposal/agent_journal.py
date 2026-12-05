@@ -214,11 +214,12 @@ class AgentJournal:
             raise JournalConflict("本轮执行租约已失效，请查看原任务。")
         db.execute("UPDATE agent_turns SET lease_until=? WHERE id=?", (time.time() + 120, self.task_id))
 
-    def begin(self, kind, request):
+    def begin(self, kind, request, *, keyed_trial=False):
         idx, self.index = self.index, self.index + 1
         fingerprint = digest(request)
         if self.cloud:
-            return idx, self.rpc("begin", idx=idx, kind=kind, request_hash=fingerprint)
+            return idx, self.rpc("begin", idx=idx, kind=kind, request_hash=fingerprint,
+                                 **({"keyed_trial": True} if keyed_trial else {}))
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             self._fence(db)

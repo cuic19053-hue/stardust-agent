@@ -189,6 +189,11 @@ class ReviewMeterStore:
     def __init__(self, rpc):
         self.rpc = rpc
 
+    def capture_direct_receipt(self, user_id, request_id, amount, provider_id, review_only):
+        from .direct_receipt_recovery import capture_cloud
+        return capture_cloud(self.rpc.url, self.rpc.key, user_id, request_id, amount, provider_id,
+                             review_only, kind="review", job=self.rpc.job["id"], worker=self.rpc.secret)
+
     def switch_workbench_to_direct(self, user_id, request_id, key_id):
         return switch_cloud_hold(user_id, request_id, key_id, job_kind="review",
                                  job_id=self.rpc.job["id"], lease=self.rpc.job["lease"])

@@ -32,11 +32,11 @@ def sql(text: str) -> None:
             input=text, text=True, stdout=subprocess.DEVNULL)
 
 
-def jwt(sub: str, role: str = "authenticated") -> str:
+def jwt(sub: str, role: str = "authenticated", *, lifetime: int = 600) -> str:
     def b64(raw: bytes) -> str:
         return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
     header = b64(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
-    payload = b64(json.dumps({"sub": sub, "role": role, "exp": int(time.time()) + 600}, separators=(",", ":")).encode())
+    payload = b64(json.dumps({"sub": sub, "role": role, "exp": int(time.time()) + lifetime}, separators=(",", ":")).encode())
     signature = b64(hmac.new(SECRET.encode(), f"{header}.{payload}".encode(), hashlib.sha256).digest())
     return f"{header}.{payload}.{signature}"
 
