@@ -14,7 +14,7 @@ from .section_grounding import is_personal_skill
 
 
 _LABELLED_NAME = re.compile(
-    r"(?m)(?:^|\]|\|)\s*(?:申请人姓名|学生姓名|姓名|申请人)\s*(?:[：:=]|\|)\s*"
+    r"(?m)(?:^|[\]|，,；;。！？!?：:])\s*(?:申请人姓名|学生姓名|姓名|申请人)\s*(?:[：:=]|\|)\s*"
     r"([\u4e00-\u9fffA-Za-z·]{2,24})(?=\s*(?:\||[，,；;。！？!?（(\r\n]|$))"
 )
 _NAME = re.compile(r"[\u4e00-\u9fffA-Za-z·]{2,24}")
@@ -55,7 +55,7 @@ def filter_personal_evidence(
                 or not doc.get("confirmed") or doc.get("confirmation_origin") != "user"):
             continue
         text = doc.get("extracted_text")
-        if not isinstance(text, str) or len(text) > 100_000:
+        if not isinstance(text, str):
             continue
         names = {match.group(1).casefold() for match in _LABELLED_NAME.finditer(text)}
         if names and names != {applicant} and doc.get("id"):

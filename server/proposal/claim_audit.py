@@ -173,7 +173,7 @@ def source_version(evidence):
             if k in evidence}
 
 
-def _located_hits(hits, documents):
+def located_hits(hits, documents):
     """A retrieved chunk can span several labeled lines, paragraphs or pages."""
     originals = {doc["id"]: doc["extracted_text"] for doc in documents}
     for hit in hits:
@@ -303,7 +303,7 @@ def audit_claims(project, sections, documents, *, retrieved=None, public_hits=No
             break
 
     if retrieved is not None:
-        retrieved = list(_located_hits(retrieved, documents))
+        retrieved = list(located_hits(retrieved, documents))
     by_claim, comparisons, names, readings = _private_evidence(rows, documents, retrieved)
     policies = _policy_evidence(project, store, public_hits) if any(set(r["kinds"]) & POLICY for r in rows) else {}
 

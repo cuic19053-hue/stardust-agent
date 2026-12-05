@@ -43,9 +43,11 @@ def is_personal_skill(skill: dict[str, Any]) -> bool:
     return skill.get("category") in PERSONAL_CATEGORIES or skill.get("id") in PERSONAL_SKILL_IDS
 
 
-def personal_section_privacy_notice(skill: dict[str, Any], title: str, history: list[dict[str, Any]]) -> str:
+def personal_section_privacy_notice(
+    skill: dict[str, Any], title: str, history: list[dict[str, Any]], *, material_question: bool = False,
+) -> str:
     """Avoid sending stored personal material to a model after an explicit opt-out."""
-    if not is_personal_skill(skill) or not PERSONAL_SECTION.search(title):
+    if not material_question and (not is_personal_skill(skill) or not PERSONAL_SECTION.search(title)):
         return ""
     from .chat_context import _income_omission_requested, _income_use_requested
 
@@ -65,7 +67,7 @@ def personal_section_privacy_notice(skill: dict[str, Any], title: str, history: 
             income_allowed = True
     if not personal_allowed:
         return "你要求不使用个人资料，因此暂不自动生成这一部分。你可以手动编辑，或明确说明可以重新使用资料。"
-    if skill.get("id") in {"grant-application", "motivation-scholarship"} and not income_allowed:
+    if not income_allowed and (material_question or skill.get("id") in {"grant-application", "motivation-scholarship"}):
         return "你要求不写家庭收入；为避免带入已保存的收入，暂不自动生成这一部分。你可以手动编辑。"
     return ""
 

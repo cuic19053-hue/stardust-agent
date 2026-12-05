@@ -2271,6 +2271,16 @@ def _clear_removed_document_references(document: dict[str, Any]) -> None:
 def chat(project_id: str, payload: ChatInput, request: Request) -> dict[str, Any]:
     project = _safe_project(project_id)
     text = payload.message.strip()
+    from proposal import material_questions
+    if text.startswith(material_questions.PREFIX):
+        from proposal.agent_chat_api import durable_chat
+        question = text.removeprefix(material_questions.PREFIX).strip()
+        if not 2 <= len(question) <= 300:
+            raise HTTPException(422, "请输入 2–300 字的材料问题。")
+        if not (payload.idempotency_key or payload.resume_turn_id):
+            raise HTTPException(422, "请携带本次材料问答的请求编号。")
+        return durable_chat(store, project_id, payload, request,
+                            lambda: _material_question_reply(project, question, payload, request))
     state = dict(project["state"])
     fields: dict[str, Any] = {}
     recent_messages = store.messages(project_id, limit=8)
@@ -2424,7 +2434,29 @@ def _chat_reply(project_id, payload, request, project, state, fields, previous_a
     return _chat_model_response(project_id, payload, request, fields)
 
 
-def _chat_model_response(project_id, payload, request, fields):
+def _material_question_reply(project, question, payload, request):
+    from proposal import material_questions
+    from proposal.agent_journal import active_journal
+    project_id = project["id"]
+    sources, notice = active_journal.get().execute(
+        "tool", {"name": "search_project_materials", "question": question, "project_id": project_id},
+        lambda: material_questions.evidence(store, retriever, project, question))
+    if sources:
+        return _chat_model_response(project_id, payload, request, {},
+                                    material_answer=lambda model: material_questions.answer(model, project_id, question, sources))
+    result = {"message": notice, "sources": [], "model": "evidence-only",
+              "tool_calls": ["search_project_materials"], "free_chat": False}
+    if not (payload.stream or request.headers.get("accept") == "text/event-stream"
+            or request.query_params.get("stream") == "true"):
+        return result
+
+    def events():
+        for event in material_questions.reply_events(result):
+            yield f"event: {event['type']}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+    return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+
+def _chat_model_response(project_id, payload, request, fields, *, material_answer=None):
     from proposal.agent_chat_api import trial_operation, refund_legacy_trial
     from proposal.agent_journal import active_journal
     text = payload.message.strip()
@@ -2473,7 +2505,12 @@ def _chat_model_response(project_id, payload, request, fields):
         def sse_event_generator():
             observability.emit("model.stream", stage="invoke", status="started")
             try:
-                for event in stream_candidate.chat_stream(project_id, text):
+                if material_answer is not None:
+                    from proposal.material_questions import reply_events
+                    events = reply_events(material_answer(stream_candidate))
+                else:
+                    events = stream_candidate.chat_stream(project_id, text)
+                for event in events:
                     if event.get("type") in {"done", "error"}:
                         failed = event["type"] == "error"
                         observability.emit("model.stream", stage="result_returned", status="failed" if failed else "completed",
@@ -2519,14 +2556,14 @@ def _chat_model_response(project_id, payload, request, fields):
                 platform_transport=True,
             )
             observability.emit("model.execution", stage="invoke", status="started", metadata={"billable": False})
-            result = candidate.chat(project_id, text)
+            result = material_answer(candidate) if material_answer else candidate.chat(project_id, text)
             observability.emit("model.execution", stage="result_returned", metadata={"billable": False})
             result["free_chat"] = True
             result["free_chats_remaining"] = remaining_free
         else:
             result = _metered_invoke(
                 payload.llm_config, request, "chat", project_id,
-                lambda model: model.chat(project_id, text),
+                material_answer or (lambda model: model.chat(project_id, text)),
             )
             result["free_chat"] = False
             bal = store.get_workbench_credit_balance(user_id)
@@ -3563,7 +3600,7 @@ def material_worker_model_proxy(payload: MaterialWorkerProxyInput, request: Requ
             primary_deadline = min(deadline, time.monotonic() + primary_timeout)
             raw, status = read_response(opener(upstream, timeout=primary_timeout), primary_deadline)
         except deepseek_fallback.TRANSPORT_ERRORS as primary_error:
-            if direct_key and deepseek_fallback.retryable(primary_error):
+            if direct_key and deepseek_fallback.can_replace_primary(primary_error):
                 if isinstance(primary_error, urllib.error.HTTPError):
                     primary_error.close()
                 direct = True
@@ -3630,6 +3667,7 @@ def material_worker_model_proxy(payload: MaterialWorkerProxyInput, request: Requ
         # hold so the existing reconciliation path can verify its real charge.
         raise HTTPException(502, "模型请求结果暂未确认，费用正在核对") from None
 
+    decoded = None
     try:
         decoded = json.loads(raw)
         if not isinstance(decoded, dict):
@@ -3646,17 +3684,12 @@ def material_worker_model_proxy(payload: MaterialWorkerProxyInput, request: Requ
             (isinstance(message.get("content"), str) and message["content"].strip())
             or message.get("tool_calls")
         ):
-            if meter and request_id:
-                try:
-                    meter.refund(request_id)
-                except Exception:
-                    pass
             raise ValueError
     except (TypeError, ValueError, IndexError, json.JSONDecodeError):
         observability.emit("model.worker_relay", stage="upstream_validated", status="failed", level="error",
                            usage_request_id=request_id, code="MODEL_EMPTY_RESULT")
         if meter and request_id:
-            meter.fail_interaction(request_id, model, "MODEL_EMPTY_RESULT")
+            meter.record_unusable_response(request_id, model, decoded if direct and isinstance(decoded, dict) else None)
         raise HTTPException(502, "模型未返回可用正文，请稍后重试") from None
 
     if direct:
