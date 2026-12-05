@@ -33,12 +33,15 @@ class DirectEngine {
     private final URI origin;
     private final String secret;
     private final ObjectMapper json;
+    private final boolean localQaEnabled;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4))
             .followRedirects(HttpClient.Redirect.NEVER).build();
     private static final int MAX_JSON = 16 * 1024 * 1024;
 
     DirectEngine(@Value("${STARDUST_AI_ENGINE_URL}") String url,
-                 @Value("${STARDUST_BUSINESS_SECRET}") String secret, ObjectMapper json) {
+                 @Value("${STARDUST_BUSINESS_SECRET}") String secret, ObjectMapper json,
+                 @Value("${STARDUST_MATERIAL_QA_MODEL:}") String localQaModel) {
+        localQaEnabled = !localQaModel.isBlank();
         origin = URI.create(url);
         boolean loopback = "http".equals(origin.getScheme()) && "127.0.0.1".equals(origin.getHost());
         if (!(loopback || "https".equals(origin.getScheme())) || origin.getHost() == null
@@ -126,11 +129,15 @@ class DirectEngine {
         @Override public void onError(Throwable error) { result.completeExceptionally(error); }
     }
 
+    boolean localMaterialQaEnabled() { return localQaEnabled; }
+
     void invoke(String operation, HttpServletRequest incoming, HttpServletResponse outgoing) throws IOException {
         if (!operation.matches("[a-z0-9-]+(?:/[a-z0-9-]+)*")) throw new IllegalArgumentException("Invalid AI operation");
         String path = "/internal/direct/ai/" + operation;
         if ("true".equals(incoming.getParameter("stream"))) path += "?stream=true";
         var destination = request(incoming.getHeader("Authorization"), path);
+        if (localQaEnabled && operation.matches("projects/[a-f0-9]{32}/chat"))
+            destination.header("X-Stardust-Local-Material-QA", "enabled");
         for (String header : List.of("Content-Type","Accept","X-Private-Rag-Consent","X-Private-Rag-Project"))
             if (incoming.getHeader(header) != null) destination.header(header,incoming.getHeader(header));
         var body = HttpRequest.BodyPublishers.noBody();

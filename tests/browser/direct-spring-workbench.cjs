@@ -54,7 +54,7 @@ async function setup(t, direct) {
       const filename = p === "/" ? "index.html" : p.slice(8);
       return route.fulfill({ path: path.join(root, "server/static", filename) });
     }
-    if (p === "/api/config") return json({ ...(direct ? { direct_spring: true } : { cloud_mode: true }),
+    if (p === "/api/config") return json({ ...(direct ? { direct_spring: true, spring_material_qa: true } : { cloud_mode: true }),
       supabase_url: "https://fixture.supabase.invalid", supabase_publishable_key: "sb_publishable_fixture",
       storage_upload_endpoint: "/uploads/resumable", max_upload_bytes: 50000000 });
     if (p === "/api/skills") return json({ skills: catalogue });
@@ -88,6 +88,14 @@ async function setup(t, direct) {
     if (p === base) return json(project);
     if (p === base + "/material") return json({ context: { revision: 1, requirements: { priority: [] } },
       requirements: [], plans: [], jobs: [], worker_ready: project.material.worker_ready });
+    if (p === base + "/chat") {
+      const body = req.postDataJSON();
+      assert.equal(body.message, "本地材料问答：实验用什么传感器？");
+      assert.ok(body.idempotency_key && body.stream && !("llm_config" in body));
+      const message = "“使用光照传感器。”〔实验记录.txt · 段落 1〕";
+      return route.fulfill({ contentType: "text/event-stream", body:
+        "event: done\ndata: " + JSON.stringify({ type: "done", message }) + "\n\n" });
+    }
     if (p === base + "/chat-drafts") return json({ items: [] });
     if (p === base + "/material/jobs") {
       const body = req.postDataJSON();
@@ -144,7 +152,12 @@ for (const direct of [true, false]) {
     await page.reload();
     await page.waitForFunction(() => document.querySelector("#projectHeading")?.textContent === "测试申请");
     assert.ok(calls.some(c => c.query === "?grant_type=refresh_token"));
+    const localQuestion = page.getByRole("button", { name: "用本地模型回答", exact: true });
+    assert.equal(await localQuestion.isVisible(), direct);
     if (direct) {
+      await page.locator("#privateRagQuery").fill("实验用什么传感器？");
+      await localQuestion.click();
+      await page.locator("#chatMessages").getByText("“使用光照传感器。”〔实验记录.txt · 段落 1〕").waitFor();
       await page.locator("#fileInput").setInputFiles({ name: "fixture.txt", mimeType: "text/plain",
         buffer: Buffer.concat([Buffer.alloc(4_000_001, 32), Buffer.from("local file contents")]) });
       await page.waitForFunction(() => document.querySelector("#uploadResult")?.textContent.startsWith("上传结果"));

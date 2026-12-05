@@ -97,6 +97,7 @@ class DirectWorkbench {
     @GetMapping("/api/config")
     ObjectNode config() {
         var settings = json.createObjectNode().put("cloud_mode",true).put("direct_spring",true)
+                .put("spring_material_qa", engine.localMaterialQaEnabled())
                 .put("supabase_url",env.getRequiredProperty("SUPABASE_URL"))
                 .put("supabase_publishable_key",env.getRequiredProperty("SUPABASE_PUBLISHABLE_KEY"))
                 .put("turnstile_site_key",env.getProperty("TURNSTILE_SITE_KEY",""))
