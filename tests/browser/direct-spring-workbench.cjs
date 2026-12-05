@@ -24,7 +24,7 @@ function session(sequence) {
     refresh_token: "refresh-" + sequence, user };
 }
 
-async function setup(t, direct) {
+async function setup(t, direct, savedDeepSeek = false) {
   const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
   t.after(() => browser.close());
   const context = await browser.newContext({ serviceWorkers: "block" });
@@ -54,7 +54,7 @@ async function setup(t, direct) {
       const filename = p === "/" ? "index.html" : p.slice(8);
       return route.fulfill({ path: path.join(root, "server/static", filename) });
     }
-    if (p === "/api/config") return json({ ...(direct ? { direct_spring: true, spring_material_qa: true } : { cloud_mode: true }),
+    if (p === "/api/config") return json({ ...(direct ? { direct_spring: true, spring_material_qa: !savedDeepSeek } : { cloud_mode: true }),
       supabase_url: "https://fixture.supabase.invalid", supabase_publishable_key: "sb_publishable_fixture",
       storage_upload_endpoint: "/uploads/resumable", max_upload_bytes: 50000000 });
     if (p === "/api/skills") return json({ skills: catalogue });
@@ -82,7 +82,9 @@ async function setup(t, direct) {
     }
     if (p === "/api/auth/proxy/user") return json(user);
     if (p === "/api/user/balance") return json({ user_id: uid, credits: 0, transactions: [] });
-    if (p === "/api/user/llm-config") return json({ config: null });
+    if (p === "/api/user/llm-config") return json({ config: savedDeepSeek ? {
+      provider: "openai_compatible", model: "deepseek-chat", base_url: "https://api.deepseek.com", api_key: "fixture-only-key",
+    } : null });
     if (p === "/api/projects") return json({ projects: [project] });
     if (p === "/api/health") return json({});
     if (p === base) return json(project);
@@ -90,7 +92,7 @@ async function setup(t, direct) {
       requirements: [], plans: [], jobs: [], worker_ready: project.material.worker_ready });
     if (p === base + "/chat") {
       const body = req.postDataJSON();
-      assert.equal(body.message, "本地材料问答：实验用什么传感器？");
+      assert.equal(body.message, (savedDeepSeek ? "DeepSeek 材料问答：" : "本地材料问答：") + "实验用什么传感器？");
       assert.ok(body.idempotency_key && body.stream && !("llm_config" in body));
       const message = "“使用光照传感器。”〔实验记录.txt · 段落 1〕";
       return route.fulfill({ contentType: "text/event-stream", body:
@@ -179,6 +181,21 @@ for (const direct of [true, false]) {
     assert.deepEqual(errors, []);
   });
 }
+
+test("a saved DeepSeek account can ask Spring without a configured Ollama model", async t => {
+  const { page, calls, errors } = await setup(t, true, true);
+  await page.goto(origin);
+  await page.locator("#authEmail").fill(user.email);
+  await page.locator("#authPassword").fill("fixture-only");
+  await page.locator("#authSubmitBtn").click();
+  await page.waitForFunction(() => document.querySelector("#projectHeading")?.textContent === "测试申请");
+  assert.equal(await page.locator("#askLocalMaterialQuestion").isVisible(), false);
+  await page.locator("#privateRagQuery").fill("实验用什么传感器？");
+  await page.getByRole("button", { name: "用我的 DeepSeek 回答" }).click();
+  await page.locator("#chatMessages").getByText("“使用光照传感器。”〔实验记录.txt · 段落 1〕").waitFor();
+  assert.equal(calls.filter(c => c.p === base + "/chat").length, 1);
+  assert.deepEqual(errors, []);
+});
 
 test("worker outage with saved classic attempts never starts a legacy generation or download", async t => {
   const { page, calls, errors, project } = await setup(t, true);

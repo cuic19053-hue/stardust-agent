@@ -39,12 +39,15 @@ class DirectAccountConfig {
 
     @GetMapping
     ObjectNode get(@RequestHeader("Authorization") String authorization) {
+        return json.createObjectNode().set("config", saved(authorization));
+    }
+
+    JsonNode saved(String authorization) {
         String owner = CloudIdentity.userId();
         JsonNode rows = db.get(CloudIdentity.token(authorization), "user_model_configs",
                 Map.of("owner_id", "eq." + owner, "select", "ciphertext", "limit", "1"));
         if (!rows.isArray() || rows.size() > 1) throw SupabaseClient.unavailable();
-        ObjectNode result = json.createObjectNode();
-        if (rows.isEmpty()) return result.putNull("config");
+        if (rows.isEmpty()) return json.nullNode();
         try {
             byte[] raw = Base64.getUrlDecoder().decode(rows.get(0).path("ciphertext").asText());
             if (raw.length < 28) throw new IllegalArgumentException();
@@ -52,7 +55,7 @@ class DirectAccountConfig {
             byte[] plain = cipher(owner, nonce, Cipher.DECRYPT_MODE).doFinal(raw, 12, raw.length - 12);
             JsonNode config = json.readTree(plain);
             if (!config.isObject()) throw new IllegalArgumentException();
-            return result.set("config", config);
+            return config;
         } catch (Exception e) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "云端配置读取失败，请稍后重试。");
         }

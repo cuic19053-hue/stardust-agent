@@ -1,0 +1,39 @@
+{
+  "name": "stardust-workbench",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-10-19",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    {
+      "pattern": "https://agent.stardust.website/",
+      "zone_name": "stardust.website"
+    },
+    {
+      "pattern": "https://agent.stardust.website/api/*",
+      "zone_name": "stardust.website"
+    },
+    {
+      "pattern": "https://agent.stardust.website/static/*",
+      "zone_name": "stardust.website"
+    },
+    {
+      "pattern": "https://agent.stardust.website/auth/v1/*",
+      "zone_name": "stardust.website"
+    },
+    {
+      "pattern": "https://agent.stardust.website/student-intake*",
+      "zone_name": "stardust.website"
+    }
+  ],
+  "observability": {
+    "enabled": false,
+    "logs": {
+      "enabled": false,
+      "invocation_logs": false
+    },
+    "traces": {
+      "enabled": false
+    }
+  }
+}

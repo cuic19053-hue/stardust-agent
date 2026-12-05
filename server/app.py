@@ -2321,23 +2321,25 @@ def chat(project_id: str, payload: ChatInput, request: Request) -> dict[str, Any
     project = _safe_project(project_id)
     text = payload.message.strip()
     from proposal import material_questions
-    local_material = text.startswith(material_questions.LOCAL_PREFIX)
-    if local_material:
-        from proposal.direct_engine import engine_only
-        if not engine_only() or request.headers.get("x-stardust-local-material-qa") != "enabled":
-            raise HTTPException(503, "本地材料问答未启用。")
-        # An independent local-model turn never needs the user's cloud model credentials.
-        payload = payload.model_copy(update={"llm_config": None})
-    if local_material or text.startswith(material_questions.PREFIX):
+    prefixes = (material_questions.PREFIX, material_questions.LOCAL_PREFIX, material_questions.DEEPSEEK_PREFIX)
+    prefix = next((p for p in prefixes if text.startswith(p)), None)
+    if prefix:
         from proposal.agent_chat_api import durable_chat
-        prefix = material_questions.LOCAL_PREFIX if local_material else material_questions.PREFIX
+        if prefix != material_questions.PREFIX:
+            from proposal.direct_engine import engine_only
+            if not engine_only():
+                raise HTTPException(503, "Spring 材料问答未启用。")
+            if prefix == material_questions.LOCAL_PREFIX and request.headers.get("x-stardust-local-material-qa") != "enabled":
+                raise HTTPException(503, "本地材料问答未启用。")
+            # Only Spring needs the saved credential. Ignore any config supplied by the browser.
+            payload = payload.model_copy(update={"llm_config": None})
         question = text.removeprefix(prefix).strip()
         if not 2 <= len(question) <= 300:
             raise HTTPException(422, "请输入 2–300 字的材料问题。")
         if not (payload.idempotency_key or payload.resume_turn_id):
             raise HTTPException(422, "请携带本次材料问答的请求编号。")
         return durable_chat(store, project_id, payload, request,
-                            lambda: _material_question_reply(project, question, payload, request, local=local_material))
+                            lambda: _material_question_reply(project, question, payload, request, prefix=prefix))
     state = dict(project["state"])
     fields: dict[str, Any] = {}
     recent_messages = store.messages(project_id, limit=8)
@@ -2492,14 +2494,17 @@ def _chat_reply(project_id, payload, request, project, state, fields, previous_a
     return _chat_model_response(project_id, payload, request, fields)
 
 
-def _material_question_reply(project, question, payload, request, *, local=False):
+def _material_question_reply(project, question, payload, request, *, prefix):
     from proposal import material_questions
     from proposal.agent_journal import active_journal
     project_id = project["id"]
     sources, notice = active_journal.get().execute(
         "tool", {"name": "search_project_materials", "question": question, "project_id": project_id},
         lambda: material_questions.evidence(store, retriever, project, question))
-    if sources and not local:
+    deepseek = prefix == material_questions.DEEPSEEK_PREFIX
+    if deepseek:
+        sources = material_questions.deepseek_sources(sources, question)
+    if sources and prefix == material_questions.PREFIX:
         return _chat_model_response(project_id, payload, request, {},
                                     material_answer=lambda model: material_questions.answer(model, project_id, question, sources))
     result = {"message": notice, "sources": [], "model": "evidence-only",
@@ -2507,12 +2512,28 @@ def _material_question_reply(project, question, payload, request, *, local=False
     if sources:
         # Retrieval already checked project, user confirmation, source location and privacy choices.
         inputs = {"project_id": project_id, "question": question, "sources": [s["text"] for s in sources]}
+        engine = "spring-ai-ollama"
+        if deepseek:
+            inputs["provider"] = "deepseek"
+            engine = "spring-ai-deepseek"
+
+        def ask_spring():
+            started = time.monotonic()
+            reply = cloud_business.call("/v1/engine/material-answer", inputs, token=store._identity()["access_token"], timeout=70)
+            if deepseek:
+                usage = reply.pop("usage", {})
+                store.record_token_usage(project_id, "chat", reply["model"], prompt_tokens=usage.get("prompt_tokens") or 0,
+                                         completion_tokens=usage.get("completion_tokens") or 0, total_tokens=usage.get("total_tokens") or 0,
+                                         latency_ms=int((time.monotonic() - started) * 1000), key_fingerprint="user-provided")
+            return reply
+
         try:
-            reply = active_journal.get().execute(
-                "model", {"engine": "spring-ai-ollama", **inputs},
-                lambda: cloud_business.call("/v1/engine/material-answer", inputs,
-                                            token=store._identity()["access_token"], timeout=70))
+            reply = active_journal.get().execute("model", {"engine": engine, **inputs}, ask_spring)
         except cloud_business.CloudBusinessError as exc:
+            if deepseek and exc.status == 422:
+                raise HTTPException(422, "请在当前账号的模型设置中保存 DeepSeek 官方 API 地址、模型和 Key。") from None
+            if deepseek and exc.status == 503:
+                raise HTTPException(503, "未能取得 DeepSeek 的回答，请刷新并查看本轮记录。") from None
             if exc.status == 503:
                 raise HTTPException(503, "未能取得本地材料模型的回答，请刷新并查看本轮记录。") from None
             raise

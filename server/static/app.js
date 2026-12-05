@@ -590,8 +590,21 @@
     $("#workbenchImageControls")?.classList.toggle("hidden", !canImage);
   }
 
+  function usesSavedDeepSeek() {
+    const config = state.llmConfig;
+    return state.authConfig?.direct_spring && config.provider === "openai_compatible" && config.api_key
+      && /^https:\/\/api\.deepseek\.com(?::443)?(?:\/v1)?\/?$/i.test(config.base_url?.trim())
+      && /^deepseek-[A-Za-z0-9._-]{1,150}$/.test(config.model);
+  }
+
   function storeLlmConfig(config) {
     state.llmConfig = config;
+    const questionButton = $("#askMaterialQuestion");
+    if (questionButton) {
+      const deepseek = usesSavedDeepSeek();
+      questionButton.textContent = deepseek ? "用我的 DeepSeek 回答" : "用当前模型回答";
+      questionButton.title = deepseek ? "将本次问题和匹配的已确认材料原句发送给 DeepSeek，使用当前账号保存的 Key，由 DeepSeek 计费。" : "";
+    }
     try {
       if (state.cloudMode) sessionStorage.removeItem(llmConfigKey);
       else sessionStorage.setItem(llmConfigKey, JSON.stringify(config));
@@ -1177,8 +1190,7 @@
     renderCreditTransactions([]);
     renderFreeChatsIndicator();
     modelConfigRevision++;
-    state.llmConfig = { provider: "preset", model: "workbench-bundle", api_key: "", base_url: "" };
-    try { sessionStorage.removeItem(llmConfigKey); } catch {}
+    storeLlmConfig({ provider: "preset", model: "workbench-bundle", api_key: "", base_url: "" });
     $("#customModelKey").value = "";
     $("#customImageKey").value = "";
     $$("dialog[open]").forEach(dialog => dialog.close());
@@ -5885,8 +5897,8 @@
     const message = messageOverride === null ? input.value.trim() : messageOverride.trim();
     if (!message || !state.project || !chatProjectIsActive(state.project.id)) return;
     if (state.chatSending) return toast("上一条请求还未完成，请勿重复发送。", true);
-    const localMaterial = message.startsWith("本地材料问答：");
-    if (!localMaterial && state.cloudMode && ["loading", "error"].includes(state.modelConfigSyncStatus))
+    const springMaterial = message.startsWith("本地材料问答：") || message.startsWith("DeepSeek 材料问答：");
+    if (!springMaterial && state.cloudMode && ["loading", "error"].includes(state.modelConfigSyncStatus))
       return toast("云端模型配置尚未同步完成，请稍候或在模型设置中重试同步。", true);
     // A new instruction may change what belongs in the document. Revoke old
     // local download links immediately, even before the request completes.
@@ -5896,12 +5908,12 @@
     const accountId = state.authSession?.user?.id || null;
     const requestEpoch = chatRecoveryEpoch;
     // Keep the request id with the same recoverable input; never store API keys.
-    const legacyKey = "agent-chat-request:" + JSON.stringify(localMaterial ? [accountId, projectId, message] : [
+    const legacyKey = "agent-chat-request:" + JSON.stringify(springMaterial ? [accountId, projectId, message] : [
       accountId, projectId, message, state.llmConfig.provider, state.llmConfig.model, state.llmConfig.base_url,
       state.llmConfig.api_key?.slice(-4),
     ]);
     let requestStorageKey = legacyKey;
-    if (localMaterial || message.startsWith("材料问答：")) {
+    if (springMaterial || message.startsWith("材料问答：")) {
       const sources = state.documents.filter(doc => doc.confirmed && doc.kind !== "template")
         .map(doc => [doc.id, doc.review_revision]).sort(([a], [b]) => a.localeCompare(b));
       requestStorageKey += ":" + JSON.stringify(sources);
@@ -6037,8 +6049,8 @@
     let finalResult = null;
     let streamReader = null;
     let serverErrorEvent = false;
-    const uncertainReply = localMaterial ? "连接已中断，请刷新后查看或恢复本轮材料问答。" : "连接已中断，回复未完成，结果和计费状态尚未确认。请先刷新对话并查看积分流水，再决定是否重新发送；系统不会自动重复发送。";
-    const waitingTimeoutReply = localMaterial ? "本地模型尚未返回，请刷新后查看或恢复本轮材料问答。" : "等待时间过长，已停止等待；任务可能仍在处理，结果和计费状态尚未确认。请先刷新对话并查看积分流水，再决定是否重新发送；系统不会自动重复发送。";
+    const uncertainReply = springMaterial ? "连接已中断，请刷新后查看或恢复本轮材料问答。" : "连接已中断，回复未完成，结果和计费状态尚未确认。请先刷新对话并查看积分流水，再决定是否重新发送；系统不会自动重复发送。";
+    const waitingTimeoutReply = springMaterial ? "模型尚未返回，请刷新后查看或恢复本轮材料问答。" : "等待时间过长，已停止等待；任务可能仍在处理，结果和计费状态尚未确认。请先刷新对话并查看积分流水，再决定是否重新发送；系统不会自动重复发送。";
     const chatAbort = new AbortController();
     let chatTimedOut = false;
     let inactivityTimer;
@@ -6072,7 +6084,7 @@
         ...(resumeTurnId ? { resume_turn_id: resumeTurnId } : { idempotency_key: idempotencyKey }),
         stream: true,
       };
-      if (!localMaterial) body.llm_config = { ...state.llmConfig };
+      if (!springMaterial) body.llm_config = { ...state.llmConfig };
 
       let response;
       try {
@@ -6787,7 +6799,7 @@
       if (mobileLayout?.matches) showMobileWorkspaceView("chat");
       return sendChat(null, prefix + question);
     };
-    $("#askMaterialQuestion")?.addEventListener("click", () => askMaterial("材料问答："));
+    $("#askMaterialQuestion")?.addEventListener("click", () => askMaterial(usesSavedDeepSeek() ? "DeepSeek 材料问答：" : "材料问答："));
     $("#askLocalMaterialQuestion")?.addEventListener("click", () => askMaterial("本地材料问答："));
     $("#privateRagSearch")?.addEventListener("click", async () => {
       if (!state.project?.id) return;

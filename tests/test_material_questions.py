@@ -176,3 +176,63 @@ def test_named_competition_must_match_the_quote_or_its_file():
     assert selected_quotes(answer, sources, "玉兔杯获奖记录是什么？") == (NO_EVIDENCE, [])
     text, refs = selected_quotes(answer, sources, "青叶杯获奖记录是什么？")
     assert refs and "青叶杯获奖记录为银奖。" in text
+
+
+def test_saved_deepseek_uses_only_matching_evidence_and_the_existing_turn_journal(workbench, monkeypatch):
+    from proposal.material_questions import DEEPSEEK_PREFIX
+
+    client, store, regular_model_calls = workbench
+    pid = store.create_project()["id"]
+    other = store.create_project()["id"]
+    question = "纸箱放在哪里？"
+    passage = "纸箱放在书架旁。"
+    add_source(store, other, "纸箱放在车库。")
+    add_source(store, pid, "纸箱另有放置地点。", confirmed=False)
+    did = add_source(store, pid, passage + "学生电话为测试号码。", name="私有文件名.txt")
+    store.add_message(pid, "user", "私有聊天历史。")
+    url = f"/internal/direct/ai/projects/{pid}/chat"
+    secret = "local-test-service-credential-long-enough"
+    monkeypatch.setenv("STARDUST_ENGINE_ONLY", "true")
+    monkeypatch.setenv("STARDUST_BUSINESS_URL", "http://127.0.0.1:1")
+    monkeypatch.setenv("STARDUST_BUSINESS_SECRET", secret)
+    monkeypatch.setenv("SUPABASE_URL", "http://127.0.0.1:1")
+    monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY", "fixture")
+    monkeypatch.setattr(store, "_identity", lambda: {"access_token": "owner-jwt"}, raising=False)
+    calls = []
+
+    def spring(path, payload, *, token, timeout):
+        assert (path, token) == ("/v1/engine/material-answer", "owner-jwt")
+        calls.append(payload)
+        if "再确认" in payload["question"]:
+            raise app.cloud_business.CloudBusinessError(503)
+        return {"model": "deepseek-chat", "usage": {"prompt_tokens": 9, "completion_tokens": 4, "total_tokens": 13},
+                "selection": {"coverage": "full", "quotes": [{"source": 1, "text": passage}]}}
+
+    monkeypatch.setattr(app.cloud_business, "call", spring)
+    headers = {"X-Stardust-Engine": secret}
+    payload = {"message": DEEPSEEK_PREFIX + question, "idempotency_key": "saved-key-turn",
+               "llm_config": {"provider": "openai_compatible", "api_key": "browser-secret"}}
+    first = client.post(url, json=payload, headers=headers)
+    assert first.status_code == 200, first.text
+    result = first.json()
+    assert not result["free_chat"] and result["model"] == "deepseek-chat"
+    assert result["sources"] == [{"document_id": did, "source_name": "私有文件名.txt", "source_ref": "段落 1", "text": passage}]
+    assert calls == [{"project_id": pid, "question": question, "provider": "deepseek", "sources": [passage]}]
+    replay = client.post(url, json={**payload, "stream": True, "llm_config": {"provider": "preset"}}, headers=headers)
+    assert replay.status_code == 200 and result["turn_id"] in replay.text and '"replayed": true' in replay.text
+    assert len(calls) == 1
+    empty = client.post(url, json={**payload, "message": DEEPSEEK_PREFIX + "器材何时购置？",
+                                   "idempotency_key": "no-matching-sentences"}, headers=headers)
+    assert empty.status_code == 200 and empty.json()["message"] == NO_EVIDENCE and len(calls) == 1
+    with store.connect() as db:
+        for table in ("workbench_credit_wallets", "workbench_credit_transactions", "workbench_usage_events"):
+            assert db.execute(f"select count(*) from {table}").fetchone()[0] == 0
+        rows = db.execute("select prompt_tokens, completion_tokens, total_tokens, key_fingerprint from token_usages where project_id=?", (pid,))
+        assert [tuple(row) for row in rows] == [(9, 4, 13, "user-provided")]
+        assert [r[0] for r in db.execute("select kind from agent_operations where turn_id=? order by idx",
+                                         (result["turn_id"],))] == ["tool", "model"]
+
+    failed = {**payload, "message": DEEPSEEK_PREFIX + "再确认，" + question, "idempotency_key": "uncertain"}
+    assert client.post(url, json=failed, headers=headers).status_code == 503
+    assert client.post(url, json=failed, headers=headers).status_code == 409
+    assert len(calls) == 2 and not regular_model_calls
