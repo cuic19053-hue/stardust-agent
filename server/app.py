@@ -117,6 +117,11 @@ class RouteRequest(BaseModel):
     query: str = Field(min_length=1, max_length=4000)
 
 
+class PaperSearchInput(BaseModel):
+    query: str = ""
+    limit: int = 5
+
+
 class ConversationSkillInput(BaseModel):
     skill_id: str = Field(min_length=1, max_length=100)
 
@@ -3063,12 +3068,12 @@ def generate_project_image(
 
 
 @app.post("/api/projects/{project_id}/search/papers")
-def search_papers(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+def search_papers(project_id: str, payload: PaperSearchInput) -> dict[str, Any]:
     _safe_project(project_id)
-    query = str(payload.get("query", "")).strip()
+    query = payload.query.strip()
     if len(query) < 2:
         raise HTTPException(status_code=400, detail="请输入论文主题关键词")
-    return tools.search_papers(query, int(payload.get("limit", 5)))
+    return tools.search_papers(query, payload.limit)
 
 @app.post("/api/projects/{project_id}/search/knowledge")
 def search_public_knowledge(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:

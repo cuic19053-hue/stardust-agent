@@ -21,6 +21,11 @@ def test_workbench_paper_shortcut_returns_and_replays_metadata(tmp_path, monkeyp
     assert all(PAPER_PROMPT in (static / name).read_text() for name in ("app.js", "index.html"))
     store = Store(tmp_path)
     project = store.create_project("校园阅览室座位观察")
+    store.update_project(project["id"], state={**project["state"], "confirmed_facts": {
+        "project_name": project["title"],
+        "problem": "比较两个阅览区的空座比例", "goal": "估算分时段占用率",
+        "method": "分层抽样", "leader_name": "仅供表单使用的姓名",
+    }})
     tools = ProposalTools(store, ProjectRetriever(store))
     agent = OllamaAgent(store, tools, provider="openai_compatible", base_url="https://api.deepseek.com",
                         model="deepseek-v4-flash", api_key="fixture")
@@ -33,7 +38,10 @@ def test_workbench_paper_shortcut_returns_and_replays_metadata(tmp_path, monkeyp
         calls.append("model")
         body = json.loads(request.data)
         assert body["thinking"] == {"type": "disabled"} and body["max_tokens"] <= 256
-        assert "校园阅览室座位观察" in body["messages"][-1]["content"]
+        topic = body["messages"][-1]["content"]
+        assert all(value in topic for value in ("校园阅览室座位观察", "比较两个阅览区的空座比例", "估算分时段占用率", "分层抽样"))
+        assert topic.count("校园阅览室座位观察") == 1
+        assert "仅供表单使用的姓名" not in topic
         assert "tools" not in body and timeout <= 25
         return io.BytesIO(json.dumps({"choices": [{"message": {
             "role": "assistant", "content": "academic library seating occupancy observation"
@@ -49,6 +57,7 @@ def test_workbench_paper_shortcut_returns_and_replays_metadata(tmp_path, monkeyp
             {"title": ["Seat occupancy"], "DOI": "10.1234/test", "author": [{"name": "Library Research Group"}],
              "published": {"date-parts": [[2021]]}, "abstract": "<jats:p>Observed seat usage.</jats:p>"},
             {"title": ["Library seating"], "DOI": "10.1234/other"},
+            {"title": ["A long abstract"], "abstract": "x" * 2200},
         ]
         return io.BytesIO(json.dumps({"message": {"items": items}}).encode())
     monkeypatch.setattr("proposal.tools.urllib.request.urlopen", crossref)
@@ -67,9 +76,24 @@ def test_workbench_paper_shortcut_returns_and_replays_metadata(tmp_path, monkeyp
     for value in ("Seat occupancy", "Library Research Group", "2021", "https://doi.org/10.1234/test",
                   "Observed seat usage.", "Crossref 未提供摘要"):
         assert value in result["message"]
+    assert "x" * 1999 + "…" in result["message"]
     replay = client.post(path, json={**body, "stream": False}).json()
     assert replay["replayed"] and replay["message"] == result["message"]
     assert calls == ["model", "crossref"]
+
+
+@pytest.mark.parametrize("body", [{"query": "测试论文", "limit": None}, {"query": "测试论文", "limit": "five"}, {"query": None}])
+def test_invalid_paper_search_input_is_a_client_error(tmp_path, monkeypatch, body):
+    store = Store(tmp_path)
+    project = store.create_project("检索参数测试")
+    monkeypatch.setattr(app, "store", store)
+    monkeypatch.setattr(app, "CLOUD_MODE", False)
+    def unexpected_search(*args):
+        pytest.fail("无效输入不应触发外部查询")
+    monkeypatch.setattr(app.tools, "search_papers", unexpected_search)
+    response = TestClient(app.app, raise_server_exceptions=False).post(
+        f"/api/projects/{project['id']}/search/papers", json=body)
+    assert response.status_code == 422
 
 
 def test_rate_limited_index_returns_keywords_without_a_second_model_call(tmp_path, monkeypatch):

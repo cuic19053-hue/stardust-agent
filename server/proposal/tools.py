@@ -345,7 +345,8 @@ class ProposalTools:
             doi = item.get("DOI", "")
             abstract = html.unescape(re.sub(r"<[^>]+>", " ", item.get("abstract", "")))
             abstract = re.sub(r"\s+", " ", abstract).strip()
-            abstract = abstract[:2000]
+            if len(abstract) > 2000:
+                abstract = abstract[:1999].rstrip() + "…"
             items.append(
                 {
                     "title": title,
