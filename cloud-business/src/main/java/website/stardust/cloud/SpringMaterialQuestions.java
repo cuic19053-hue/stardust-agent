@@ -9,9 +9,13 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.net.Proxy;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Pattern;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.prompt.Prompt;
@@ -41,14 +45,18 @@ class SpringMaterialQuestions {
             """;
     private final SupabaseClient db;
     private final ObjectMapper json;
+    private final DirectAccountConfig accounts;
+    private final DeepSeekMaterialChat deepSeek;
     private final String modelName;
     private final OllamaChatModel model;
 
-    SpringMaterialQuestions(SupabaseClient db, ObjectMapper json,
+    SpringMaterialQuestions(SupabaseClient db, ObjectMapper json, DirectAccountConfig accounts, DeepSeekMaterialChat deepSeek,
                             @Value("${STARDUST_MATERIAL_QA_MODEL:}") String modelName,
                             @Value("${STARDUST_MATERIAL_QA_OLLAMA_PORT:11434}") int port) {
         this.db = db;
         this.json = json;
+        this.accounts = accounts;
+        this.deepSeek = deepSeek;
         this.modelName = modelName.strip();
         if (this.modelName.isEmpty()) {
             model = null;
@@ -81,21 +89,40 @@ class SpringMaterialQuestions {
     @PostMapping("/v1/engine/material-answer")
     ObjectNode answer(@RequestHeader("Authorization") String authorization, @RequestBody ObjectNode input)
             throws JsonProcessingException {
-        if (model == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "本地材料问答未启用。");
         DirectAi.own(db, authorization, input.path("project_id").asText(""));
         String question = input.path("question").asText("").strip();
         JsonNode sources = input.path("sources");
         if (question.length() < 2 || question.codePointCount(0, question.length()) > 300 || !sources.isArray())
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "材料问题或依据无效。");
 
+        String provider = input.has("provider") ? input.path("provider").asText("") : "ollama";
+        if (!List.of("deepseek", "ollama").contains(provider))
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "材料问答模型无效。");
         List<Sentence> sentences = sentences(sources);
-        ObjectNode result = json.createObjectNode().put("model", modelName);
+        if ("deepseek".equals(provider)) {
+            // Retrieval verifies provenance. Java selects the actual external request from its candidates.
+            Set<String> terms = terms(question.replaceAll("什么|多少|哪里|是否|请问|材料中", " "));
+            sentences = sentences.stream().filter(s -> !Collections.disjoint(terms, terms(s.text())))
+                    .limit(MAX_PASSAGES).toList();
+        }
+        ObjectNode result = json.createObjectNode().put("model", sentences.isEmpty() ? "evidence-only" : modelName);
         if (sentences.isEmpty()) return result.set("selection", json.valueToTree(Map.of("coverage", "none", "quotes", List.of())));
         ArrayNode candidates = json.createArrayNode();
         for (int i = 0; i < sentences.size(); i++) {
             candidates.addObject().put("id", i + 1).put("text", sentences.get(i).text());
         }
         var evidence = json.createObjectNode().put("question", question).set("sentences", candidates);
+        if ("deepseek".equals(provider)) {
+            String evidenceJson = json.writeValueAsString(evidence);
+            var answer = accounts.brokered()
+                    ? deepSeek.brokered(accounts, json, authorization, input.get("project_id").textValue(), INSTRUCTION, evidenceJson)
+                    : deepSeek.answer(accounts.saved(authorization), INSTRUCTION, evidenceJson);
+            var usage = answer.usage();
+            if (usage != null) result.putObject("usage").put("prompt_tokens", usage.promptTokens())
+                    .put("completion_tokens", usage.completionTokens()).put("total_tokens", usage.totalTokens());
+            return result.put("model", answer.model()).set("selection", selection(answer.text(), sentences));
+        }
+        if (model == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "本地材料问答未启用。");
         var prompt = new Prompt(List.of(new SystemMessage(INSTRUCTION), new UserMessage(json.writeValueAsString(evidence))));
         String output;
         try {
@@ -104,6 +131,20 @@ class SpringMaterialQuestions {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "本地材料模型未返回结果。");
         }
         return result.set("selection", selection(output, sentences));
+    }
+
+    private static final Pattern WORDS = Pattern.compile("[a-z0-9][a-z0-9_.+-]*|[一-鿿]+");
+
+    // Match the retrieval index's Latin words and Chinese bigrams.
+    private static Set<String> terms(String input) {
+        var terms = new HashSet<String>();
+        var words = WORDS.matcher(input.toLowerCase(Locale.ROOT));
+        while (words.find()) {
+            String word = words.group();
+            if (word.charAt(0) < '一' || word.length() == 1) terms.add(word);
+            else for (int i = 1; i < word.length(); i++) terms.add(word.substring(i - 1, i + 1));
+        }
+        return terms;
     }
 
     record Sentence(int source, String text) {}

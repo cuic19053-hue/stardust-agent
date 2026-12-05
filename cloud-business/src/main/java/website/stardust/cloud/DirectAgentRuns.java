@@ -36,9 +36,34 @@ class DirectAgentRuns {
     private JsonNode journal(String auth, String action, ObjectNode args) {
         String project = args.path("project_id").asText("");
         DirectAi.own(db,auth,project);
+        if (engine.brokerEnabled()) {
+            journalContract(action, args);
+            return engine.compute(auth, "ops-journal-" + action.replace('_', '-'), args);
+        }
         var body = json.createObjectNode().put("p_action",action).put("p_secret",secret());
         body.set("p_args",args);
         return db.rpc(CloudIdentity.token(auth),"proposal_agent_turn",body);
+    }
+
+    private static void journalContract(String action, ObjectNode args) {
+        switch (action) {
+            case "recent", "detail" -> CloudTasksInput.fields(args, "project_id", "id", "offset");
+            case "resolve" -> CloudTasksInput.fields(args, "project_id", "id", "lease");
+            case "lookup" -> CloudTasksInput.fields(args, "project_id", "id", "lease", "key_hash", "request_hash", "message");
+            case "open", "open_v2" -> {
+                CloudTasksInput.fields(args, "project_id", "id", "lease", "key_hash", "request_hash", "message", "snapshot", "input_digest");
+                CloudTasksInput.require(args.at("/snapshot/project/id").equals(args.path("project_id")));
+            }
+            case "begin" -> CloudTasksInput.fields(args, "project_id", "id", "lease", "idx", "kind", "request_hash", "keyed_trial");
+            case "record" -> CloudTasksInput.fields(args, "project_id", "id", "lease", "idx", "result");
+            case "complete" -> CloudTasksInput.fields(args, "project_id", "id", "lease", "result");
+            case "suspend" -> CloudTasksInput.fields(args, "project_id", "id", "lease");
+            default -> throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+        if (Set.of("detail", "resolve", "begin", "record", "complete", "suspend").contains(action))
+            CloudTasksInput.match(args, "id", CloudTasksInput.ID);
+        if (!Set.of("recent", "detail", "resolve", "lookup").contains(action))
+            CloudTasksInput.match(args, "lease", "[a-f0-9]{64}");
     }
 
     @PostMapping("/v1/engine/journal/{action}")
@@ -63,8 +88,8 @@ class DirectAgentRuns {
 
     private boolean reviewsEnabled() {
         return env.getProperty("CLOUD_REVIEW_ENABLED", Boolean.class, false)
-                && env.getProperty("REVIEW_WORKER_SECRET","").length()==64
-                && env.getProperty("WORKBENCH_BACKEND_SECRET","").length()==64;
+                && (engine.brokerEnabled() || env.getProperty("REVIEW_WORKER_SECRET","").length()==64
+                && env.getProperty("WORKBENCH_BACKEND_SECRET","").length()==64);
     }
 
     private ObjectNode schedulerIdentity() {
@@ -73,11 +98,12 @@ class DirectAgentRuns {
     }
 
     @GetMapping("/api/reviews/capabilities")
-    Map<String,Object> capabilities() {
+    Map<String,Object> capabilities(@RequestHeader("Authorization") String auth) {
         boolean ready = reviewsEnabled();
         if (ready) {
             try {
-                ready = db.rpc(db.publicKey(), "proposal_review_scheduler_ready", schedulerIdentity()).asBoolean(false);
+                ready = (engine.brokerEnabled() ? engine.compute(auth, "ops-review-ready", json.createObjectNode())
+                        : db.rpc(db.publicKey(), "proposal_review_scheduler_ready", schedulerIdentity())).asBoolean(false);
             } catch (ResponseStatusException ex) { ready=false; }
         }
         boolean ai = false;
@@ -93,6 +119,23 @@ class DirectAgentRuns {
         if (!reviewsEnabled()) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"草稿预审尚未启用");
         DirectAi.own(db,auth,project);
         args.put("project_id",project);
+        if (engine.brokerEnabled()) {
+            switch (action) {
+                case "list" -> CloudTasksInput.fields(args, "project_id");
+                case "get" -> {
+                    CloudTasksInput.fields(args, "project_id", "id");
+                    CloudTasksInput.match(args, "id", CloudTasksInput.ID);
+                }
+                case "submit", "followup" -> {
+                    CloudTasksInput.fields(args, "project_id", "key", "fingerprint", "mode", "parent_id", "origin", "graph_version");
+                    CloudTasksInput.text(args, "key", 1, 160);
+                    CloudTasksInput.match(args, "fingerprint", "[a-f0-9]{64}");
+                    if (args.hasNonNull("parent_id")) CloudTasksInput.match(args, "parent_id", CloudTasksInput.ID);
+                }
+                default -> throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            }
+            return engine.compute(auth, "ops-review-" + action, args);
+        }
         if (action.equals("submit")) {
             var rpc = schedulerIdentity().put("p_secret", secret());
             rpc.set("p_args", args);
@@ -137,6 +180,13 @@ class DirectAgentRuns {
         return result;
     }
 
+    JsonNode savedReview(String auth, ObjectNode args) {
+        CloudTasksInput.require("rules".equals(args.path("mode").asText()));
+        return review(auth, args.path("project_id").asText(), "followup", args);
+    }
+
+    boolean brokerEnabled() { return engine.brokerEnabled(); }
+
     private static boolean flag(JsonNode value) {
         return value.isTextual() ? !value.textValue().isEmpty() : value.asBoolean(false);
     }
@@ -146,15 +196,21 @@ class DirectAgentRuns {
         if (action.equals("submit")) {
             // Automatic follow-up can schedule free rule checks only.
             CloudTasksInput.require("rules".equals(args.path("mode").asText()));
+            if (engine.brokerEnabled()) return savedReview(auth, args);
         }
         return review(auth, args.path("project_id").asText(), action, args);
     }
 
     @PostMapping("/api/admin/configure-review-scheduler")
     JsonNode configure(@RequestHeader(name="X-Review-Ops-Token", defaultValue="") String token, @RequestBody ObjectNode body) {
-        DirectEngineResults.credential(token, env.getProperty("REVIEW_CONFIGURE_SECRET", ""));
         CloudTasksInput.fields(body, "enabled");
         CloudTasksInput.require(body.path("enabled").isBoolean());
+        if (engine.brokerEnabled()) {
+            if (token.length() < 32 || token.length() > 4096 || !token.matches("[!-~]+"))
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+            return engine.compute("Bearer " + token, "ops-review-configure", body);
+        }
+        DirectEngineResults.credential(token, env.getProperty("REVIEW_CONFIGURE_SECRET", ""));
         String worker = env.getProperty("REVIEW_WORKER_SECRET", "");
         if (worker.length() != 64) throw SupabaseClient.unavailable();
         boolean enabled = body.get("enabled").booleanValue();
@@ -171,6 +227,12 @@ class DirectAgentRuns {
         String id = CloudTasksInput.match(body, "delivery_id", "[0-9a-f-]{36}");
         if (!time.matches("[0-9]{10,12}") || Math.abs(Instant.now().getEpochSecond()-Long.parseLong(time)) > 90)
             throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if (engine.brokerEnabled()) {
+            CloudTasksInput.fields(body, "delivery_id");
+            if (!signature.matches("[a-f0-9]{64}")) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+            return engine.compute(null, "ops-review-tick", json.createObjectNode().put("delivery_id", id)
+                    .put("timestamp", time).put("signature", signature));
+        }
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(env.getRequiredProperty("REVIEW_WORKER_SECRET").getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
@@ -183,6 +245,8 @@ class DirectAgentRuns {
     @PostMapping("/v1/worker/review-engine/{action}")
     JsonNode worker(@RequestHeader("Authorization") String auth,@PathVariable String action,@RequestBody ObjectNode args) {
         if (!reviewsEnabled()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        // Broker workers execute the lease-bound commands locally inside the sealed engine.
+        if (engine.brokerEnabled()) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         DirectEngineResults.credential(CloudIdentity.token(auth), env.getProperty("REVIEW_WORKER_SECRET", ""));
         if (action.equals("switch")) {
             CloudWorker.lease(args);

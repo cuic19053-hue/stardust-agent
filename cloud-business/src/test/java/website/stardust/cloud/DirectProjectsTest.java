@@ -54,7 +54,7 @@ class DirectProjectsTest {
             return row.put("material_revision",row.path("material_revision").asInt()+1).deepCopy();
         });
         DirectProjectStore store=new DirectProjectStore(new CloudProjects(db),db,new MockEnvironment());
-        var files = new DirectProjectFiles(store,json,"http://127.0.0.1","unneeded");
+        var files = new DirectProjectFiles(store,json,engine,"http://127.0.0.1","unneeded");
         var identity = new CloudIdentity("s".repeat(32),"w".repeat(32),db,json);
         ReflectionTestUtils.setField(identity,"directWorkbench",true);
         mvc=MockMvcBuilders.standaloneSetup(new DirectProjects(store,json),new DirectEditingSections(store),

@@ -2,6 +2,7 @@ package website.stardust.cloud;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import jakarta.annotation.PreDestroy;
 import jakarta.servlet.*;
 import jakarta.servlet.http.*;
 import java.io.IOException;
@@ -9,6 +10,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -28,23 +34,41 @@ class DirectAccountAudit extends OncePerRequestFilter {
     private final DirectBillingSettings settings;
     private final SupabaseClient db;
 
-    DirectAccountAudit(DirectBillingSettings settings, SupabaseClient db) {
+    private final DirectEngine engine;
+    // compute also serves long-running model calls. Cap the time and concurrency spent on telemetry.
+    private final ThreadPoolExecutor writes = new ThreadPoolExecutor(0, 8, 30, TimeUnit.SECONDS,
+            new SynchronousQueue<>(), task -> {
+                var thread = new Thread(task, "account-audit-append");
+                thread.setDaemon(true);
+                return thread;
+            });
+
+    DirectAccountAudit(DirectBillingSettings settings, SupabaseClient db, DirectEngine engine) {
         this.settings = settings;
         this.db = db;
+        this.engine = engine;
     }
 
+    @PreDestroy void close() { writes.shutdownNow(); }
+
     @Override protected boolean shouldNotFilter(HttpServletRequest request) {
-        if (!settings.enabled("OBSERVABILITY_ENABLED") || !"POST".equals(request.getMethod())) return true;
+        String flag = settings.value("OBSERVABILITY_ENABLED");
+        boolean enabled = flag.isEmpty() ? engine.brokerEnabled() : "true".equalsIgnoreCase(flag);
+        if (!enabled || !"POST".equals(request.getMethod())) return true;
         String path = request.getRequestURI();
-        return !(path.startsWith("/api/pay/") || path.startsWith("/api/auth/") || path.startsWith("/auth/v1/"));
+        if (path.startsWith("/api/auth/") || path.startsWith("/auth/v1/"))
+            return !DirectAccountAuth.handlesOwnAuthentication("POST", path);
+        return !Set.of("/api/pay/card-fingerprint", "/api/pay/create", "/api/pay/notify", "/api/pay/redeem").contains(path);
     }
 
     @Override protected void doFilterInternal(HttpServletRequest req,HttpServletResponse res,FilterChain chain)
             throws IOException,ServletException {
         String trace = UUID.randomUUID().toString().replace("-", "");
-        String kind = req.getRequestURI().startsWith("/api/pay/") ? "billing.recharge" : "auth.operation";
+        boolean billing = req.getRequestURI().startsWith("/api/pay/");
+        String kind = billing ? "billing.recharge" : "auth.operation";
         long start = System.nanoTime();
-        ObjectNode received = event(trace,kind,"received","started");
+        Instant startedAt = Instant.now();
+        ObjectNode received = event(trace,kind,"received","started",startedAt);
         res.setHeader("X-Request-ID",trace);
         res.setHeader("X-Trace-ID",trace);
         var reply = new HttpServletResponseWrapper(res) {
@@ -67,7 +91,7 @@ class DirectAccountAudit extends OncePerRequestFilter {
             complete = true;
         } finally {
             int status = complete ? reply.getStatus() : 500;
-            ObjectNode finished = event(trace,kind,complete ? "response_returned" : "response_interrupted",status < 400 ? "completed" : "failed")
+            ObjectNode finished = event(trace,kind,complete ? "response_returned" : "response_interrupted",status < 400 ? "completed" : "failed",Instant.now())
                     .put("http_status",status).put("duration_ms",(System.nanoTime() - start) / 1_000_000)
                     .put("level",status >= 500 ? "error" : status >= 400 ? "warning" : "info");
             Object owner = req.getAttribute("stardust.verified.user");
@@ -76,25 +100,56 @@ class DirectAccountAudit extends OncePerRequestFilter {
                 received.put("owner_id",id);
                 finished.put("owner_id",id);
             }
-            ObjectNode args = instance.objectNode();
-            args.putArray("events").add(received).add(finished);
-            try {
-                ObjectNode params = instance.objectNode().put("p_key",settings.value("OBSERVABILITY_WRITE_KEY")).put("p_action","append");
-                params.set("p_args",args);
-                JsonNode result = db.rpc(db.publicKey(),"observability_api",params,Duration.ofSeconds(3));
-                if (result == null || result.path("written").asInt() != 2) log.warn("Account audit persistence gap {}",args);
-            } catch (RuntimeException e) {
-                log.warn("Account audit unavailable {}",args);
-            }
+            persist(received, finished, billing, startedAt, complete);
         }
     }
 
-    private ObjectNode event(String trace,String kind,String stage,String status) {
+    private void persist(ObjectNode received, ObjectNode finished, boolean billing, Instant startedAt, boolean complete) {
+        ObjectNode args = instance.objectNode();
+        args.putArray("events").add(received).add(finished);
+        try {
+            JsonNode result;
+            if (engine.brokerEnabled()) {
+                ObjectNode summary = instance.objectNode().put("category", billing ? "billing" : "auth")
+                        .put("started_ms", startedAt.toEpochMilli()).put("interrupted", !complete);
+                for (String field : Set.of("trace_id", "http_status", "duration_ms", "version", "owner_id")) {
+                    if (finished.has(field)) summary.set(field, finished.get(field));
+                }
+                result = brokerAppend(summary);
+                if (result != null && result.path("disabled").booleanValue()) return;
+            } else {
+                ObjectNode params = instance.objectNode().put("p_key", settings.value("OBSERVABILITY_WRITE_KEY"))
+                        .put("p_action", "append");
+                params.set("p_args", args);
+                result = db.rpc(db.publicKey(), "observability_api", params, Duration.ofSeconds(3));
+            }
+            if (result == null || result.path("written").asInt() != 2)
+                log.warn("Account audit persistence gap {}", args);
+        } catch (RuntimeException e) {
+            log.warn("Account audit unavailable {}", args);
+        }
+    }
+
+    private JsonNode brokerAppend(ObjectNode summary) {
+        var call = writes.submit(() -> engine.compute(null, "account-audit-append", summary));
+        try {
+            return call.get(3, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException | TimeoutException e) {
+            // The caller records only the content-free event pair on a gap.
+        } finally {
+            if (!call.isDone()) call.cancel(true);
+        }
+        return null;
+    }
+
+    private ObjectNode event(String trace,String kind,String stage,String status,Instant occurredAt) {
         String version = settings.value("VERCEL_GIT_COMMIT_SHA");
         if (version.isEmpty()) version = settings.value("APP_VERSION");
         String env = settings.value("VERCEL_ENV");
         return instance.objectNode().put("event_id",UUID.randomUUID().toString()).put("trace_id",trace)
-                .put("http_request_id",trace).put("occurred_at",Instant.now().toString()).put("event",kind)
+                .put("http_request_id",trace).put("occurred_at",occurredAt.toString()).put("event",kind)
                 .put("stage",stage).put("status",status).put("level","info")
                 .put("version",version.matches("[a-f0-9]{7,40}") ? version : "unknown")
                 .put("environment",Set.of("production","preview","local","test").contains(env) ? env : "local");

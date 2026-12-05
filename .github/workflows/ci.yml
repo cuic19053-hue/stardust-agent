@@ -75,6 +75,8 @@ jobs:
         run: |
           mvn --batch-mode --no-transfer-progress -f business/pom.xml package
           mvn --batch-mode --no-transfer-progress -f cloud-business/pom.xml package
+          python3 -m unittest discover -s infra/cloud-business -p test_release.py
+          python3 infra/cloud-business/package.py --mode direct
       - name: 运行工作台配置、跨服务和浏览器回归
         run: |
           test -s business/target/innovation-business-0.1.0.jar
@@ -202,7 +204,7 @@ jobs:
           node-version: "22"
 
       - name: 前端导出鉴权、状态轮询与上传代理回归
-        run: node --test tests/js/*.test.js infra/storage-worker/worker.test.mjs infra/cloud-business-edge/worker.test.mjs
+        run: node --test tests/js/*.test.js infra/storage-worker/worker.test.mjs infra/cloud-business-edge/worker.test.mjs infra/workbench-ingress/worker.test.mjs
 
       - name: 立项医生原型回归
         run: |

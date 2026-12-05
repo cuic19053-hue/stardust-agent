@@ -28,6 +28,11 @@ atexit.register(_client.close)
 
 
 def call(path: str, payload: dict, *, token: str | None = None, timeout: float | None = None):
+    if path.startswith(("/v1/worker/review-engine/", "/v1/worker/receipt/")):
+        from .direct_operations_broker import NOT_HANDLED, local_worker_call
+        result = local_worker_call(path, payload, token)
+        if result is not NOT_HANDLED:
+            return result
     base = os.environ.get("STARDUST_BUSINESS_URL", "").rstrip("/")
     secret = os.environ.get("STARDUST_BUSINESS_SECRET", "")
     url = urlsplit(base)

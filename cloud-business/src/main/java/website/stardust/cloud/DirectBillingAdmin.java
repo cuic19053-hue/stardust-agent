@@ -2,6 +2,7 @@ package website.stardust.cloud;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import static website.stardust.cloud.DirectBillingBroker.Operation.*;
 import jakarta.servlet.http.HttpServletRequest;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -9,6 +10,7 @@ import java.time.Instant;
 import java.util.*;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 import static com.fasterxml.jackson.databind.node.JsonNodeFactory.instance;
@@ -16,13 +18,15 @@ import static com.fasterxml.jackson.databind.node.JsonNodeFactory.instance;
 @RestController
 @ConditionalOnProperty(name="stardust.direct-workbench", havingValue="true")
 class DirectBillingAdmin {
+    private final DirectBillingBroker broker;
     private final DirectBillingSettings settings;
     private final DirectBillingProvider provider;
     private final DirectBillingReceipts receipts;
     private final SupabaseClient db;
     private final DirectBillingUsage usage;
 
-    DirectBillingAdmin(DirectBillingSettings settings, DirectBillingProvider provider, DirectBillingReceipts receipts, SupabaseClient db, DirectBillingUsage usage) {
+    DirectBillingAdmin(DirectBillingSettings settings, DirectBillingProvider provider, DirectBillingReceipts receipts, SupabaseClient db, DirectBillingUsage usage, DirectBillingBroker broker) {
+        this.broker = broker;
         this.usage = usage;
         this.settings = settings;
         this.provider = provider;
@@ -31,22 +35,35 @@ class DirectBillingAdmin {
     }
 
     @GetMapping("/api/admin/profit-summary")
-    void profit(HttpServletRequest req) {
+    ResponseEntity<ObjectNode> profit(HttpServletRequest req) {
+        if (broker.enabled()) return broker.call(PROFIT, req);
         dashboard(req);
         throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"真实卡密销售与上游成本对账尚未接通，暂不提供利润结论");
     }
 
     @GetMapping("/api/admin/usage-details")
-    ObjectNode details(HttpServletRequest req, @RequestParam(defaultValue="50") int limit,
+    ResponseEntity<ObjectNode> details(HttpServletRequest req, @RequestParam(defaultValue="50") int limit,
             @RequestParam(defaultValue="0") int offset, @RequestParam(name="project_id",required=false) String project) {
+        if (broker.enabled()) {
+            Map<String,String> query = new HashMap<>();
+            query.put("limit", Integer.toString(Math.max(1, Math.min(200, limit))));
+            query.put("offset", Integer.toString(Math.max(0, offset)));
+            if (project != null) query.put("project_id", project);
+            return broker.exchange(DETAILS, req, Map.copyOf(query), null);
+        }
         dashboard(req);
         String jwt = CloudIdentity.token(req.getHeader("Authorization"));
-        return usage.report(jwt,project,limit,offset,true).put("billing_status","provider_cost_reconciliation_pending");
+        return ResponseEntity.ok(usage.report(jwt,project,limit,offset,true).put("billing_status","provider_cost_reconciliation_pending"));
     }
 
     @GetMapping("/api/admin/provider-health")
-    ObjectNode health(HttpServletRequest req) {
+    ResponseEntity<ObjectNode> health(HttpServletRequest req) {
+        if (broker.enabled()) return broker.call(HEALTH, req);
         dashboard(req);
+        return ResponseEntity.ok(providerHealth());
+    }
+
+    private ObjectNode providerHealth() {
         long key = settings.keyId();
         var result = instance.objectNode().put("account_login",false).put("usage_query",false)
                 .put("key_bound",false).put("preset_enabled",settings.presetEnabled());
@@ -94,22 +111,32 @@ class DirectBillingAdmin {
     }
 
     @PostMapping("/api/admin/provider-usage")
-    ObjectNode inspect(HttpServletRequest req,@RequestBody ObjectNode input) {
-        operator(req);
+    ResponseEntity<ObjectNode> inspect(HttpServletRequest req,@RequestBody ObjectNode input) {
+        if (!broker.enabled()) operator(req);
         String id = input.path("request_id").asText("");
         if (!id.matches(DirectBillingReceipts.REQUEST_ID)) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"用量编号无效");
+        if (broker.enabled()) {
+            CloudTasksInput.fields(input, "request_id");
+            return broker.json(INSPECT, req, instance.objectNode().put("request_id", id));
+        }
         if (settings.keyId() <= 0) throw SupabaseClient.unavailable();
-        return receipts.inspect(id,settings.keyId());
+        return ResponseEntity.ok(receipts.inspect(id,settings.keyId()));
     }
 
     @PostMapping("/api/admin/configure-reconcile-scheduler")
-    JsonNode configure(HttpServletRequest req) {
+    ResponseEntity<? extends JsonNode> configure(HttpServletRequest req) {
+        if (broker.enabled()) return broker.call(CONFIGURE, req);
         operator(req);
-        return worker("configure_scheduler",instance.objectNode());
+        return ResponseEntity.ok(worker("configure_scheduler",instance.objectNode()));
     }
 
     @PostMapping("/api/admin/reconcile-usage")
-    ObjectNode reconcile(HttpServletRequest req) {
+    ResponseEntity<ObjectNode> reconcile(HttpServletRequest req) {
+        if (broker.enabled()) return broker.call(RECONCILE, req);
+        return ResponseEntity.ok(reconcileLocal(req));
+    }
+
+    private ObjectNode reconcileLocal(HttpServletRequest req) {
         String secret = requireConfigured("BILLING_DIAGNOSTIC_TOKEN");
         boolean background;
         if (equal(secret,req.getHeader("x-billing-probe-token"))) {

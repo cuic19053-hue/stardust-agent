@@ -80,6 +80,7 @@
     diagrams: [],
     editingDiagramId: "",
     llmConfig: readSavedLlmConfig(),
+    savedModelStatus: null,
     chatCollapsed: false,
     cloudMode: false,
     privateRagConsentProjectId: null,
@@ -433,11 +434,15 @@
       headers.set("X-Private-RAG-Project", state.project.id);
     }
     const usesLlm = method === "POST" && /\/api\/projects\/[^/]+\/(?:chat|outline\/generate|sections\/[^/]+\/generate|diagrams\/propose|facts\/propose|intake\/propose|images\/generate)$/.test(path);
-    if (usesLlm) {
+    const paidMaterialJob = method === "POST" && /^\/api\/projects\/[^/]+\/material\/jobs$/.test(path)
+      && JSON.parse(requestOptions.body || "{}").confirm_paid === true;
+    if (usesLlm || paidMaterialJob) {
       if (state.cloudMode && state.modelConfigSyncStatus === "loading")
         throw new Error("正在同步你的云端模型配置，请稍候再试。");
       if (state.cloudMode && state.modelConfigSyncStatus === "error")
         throw new Error("云端模型配置尚未同步，请在模型设置中重试同步或明确保存新配置。");
+    }
+    if (usesLlm) {
       let body = {};
       if (typeof requestOptions.body === "string" && requestOptions.body) {
         try { body = JSON.parse(requestOptions.body); } catch {}
@@ -500,7 +505,8 @@
       return;
     }
     if (state.llmConfig.provider === "openai_compatible") {
-      const imgTag = state.llmConfig.image_model ? ` + ${state.llmConfig.image_model}` : "";
+      const imageModel = (state.savedModelStatus || state.llmConfig).image_model;
+      const imgTag = imageModel ? ` + ${imageModel}` : "";
       status.textContent = `自定义 API · ${state.llmConfig.model || "未设置模型"}${imgTag}`;
       status.classList.remove("offline");
       status.classList.add("remote-warning");
@@ -558,17 +564,21 @@
   }
 
   function syncModelSettingsForm() {
-    const config = state.llmConfig;
+    const config = { ...state.llmConfig, ...state.savedModelStatus };
     if ($("#providerPreset")) $("#providerPreset").checked = config.provider === "preset";
     $("#providerOllama").checked = config.provider === "ollama";
     $("#providerCustom").checked = config.provider === "openai_compatible";
     $("#localModelName").value = config.provider === "ollama" ? config.model : "qwen2.5:7b";
     $("#customModelBase").value = config.provider === "openai_compatible" ? config.base_url : "";
     $("#customModelName").value = config.provider === "openai_compatible" ? config.model : "";
-    $("#customModelKey").value = config.provider === "openai_compatible" ? config.api_key : "";
+    $("#customModelKey").value = config.provider === "openai_compatible" ? config.api_key || "" : "";
+    $("#customModelKey").placeholder = config.has_api_key ? "已保存；输入新 Key 可替换" : "输入文本 API Key";
     if ($("#customImageModel")) $("#customImageModel").value = config.image_model || "";
     if ($("#customImageBase")) $("#customImageBase").value = config.image_base_url || "";
-    if ($("#customImageKey")) $("#customImageKey").value = config.image_api_key || "";
+    if ($("#customImageKey")) {
+      $("#customImageKey").value = config.image_api_key || "";
+      $("#customImageKey").placeholder = config.has_image_api_key ? "已保存；输入新 Key 可替换" : "输入图像 API Key";
+    }
     if ($("#customImageReuseText")) {
       $("#customImageReuseText").checked = Boolean(config.image_reuse_text);
       $("#customImageSeparateFields")?.classList.toggle("hidden", Boolean(config.image_reuse_text));
@@ -590,8 +600,33 @@
     $("#workbenchImageControls")?.classList.toggle("hidden", !canImage);
   }
 
+  function usesSavedDeepSeek() {
+    const config = state.llmConfig;
+    if (state.savedModelStatus) return config.provider === "openai_compatible"
+      && state.savedModelStatus.has_api_key && state.savedModelStatus.deepseek_ready === true;
+    return state.authConfig?.direct_spring && config.provider === "openai_compatible" && config.api_key
+      && /^https:\/\/api\.deepseek\.com(?::443)?(?:\/v1)?\/?$/i.test(config.base_url?.trim())
+      && /^deepseek-[A-Za-z0-9._-]{1,150}$/.test(config.model);
+  }
+
   function storeLlmConfig(config) {
-    state.llmConfig = config;
+    // Only the selector is shared with chat, chapter jobs and review. The form
+    // also needs the masked flags and image settings returned by the account API.
+    if (state.authConfig?.direct_spring && typeof config.has_api_key === "boolean") {
+      const { provider, base_url, model, has_api_key, has_image_api_key, deepseek_ready,
+        image_model, image_base_url, image_reuse_text } = config;
+      state.llmConfig = { provider, base_url, model };
+      state.savedModelStatus = { has_api_key, has_image_api_key, deepseek_ready, image_model, image_base_url, image_reuse_text };
+    } else {
+      state.llmConfig = config;
+      state.savedModelStatus = null;
+    }
+    const questionButton = $("#askMaterialQuestion");
+    if (questionButton) {
+      const deepseek = usesSavedDeepSeek();
+      questionButton.textContent = deepseek ? "用我的 DeepSeek 回答" : "用当前模型回答";
+      questionButton.title = deepseek ? "将本次问题和匹配的已确认材料原句发送给 DeepSeek，使用当前账号保存的 Key，由 DeepSeek 计费。" : "";
+    }
     try {
       if (state.cloudMode) sessionStorage.removeItem(llmConfigKey);
       else sessionStorage.setItem(llmConfigKey, JSON.stringify(config));
@@ -609,10 +644,20 @@
     feedback.className = "model-config-feedback";
     testButton.disabled = true;
     try {
+      let testConfig = config;
+      if (state.authConfig?.direct_spring) {
+        const { provider, base_url, model, api_key } = config;
+        const matchesSaved = state.savedModelStatus?.has_api_key && base_url === state.llmConfig.base_url
+          && model === state.llmConfig.model;
+        if (provider === "openai_compatible" && !api_key && !matchesSaved)
+          throw new Error("请先保存更改的模型配置，或输入 Key 后测试。");
+        testConfig = { provider, base_url, model };
+        if (api_key) testConfig.api_key = api_key;
+      }
       const result = await api("/api/model-config/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(config),
+        body: JSON.stringify(testConfig),
       });
       feedback.textContent = `连接成功：${result.model}`;
       feedback.className = "model-config-feedback success";
@@ -638,6 +683,7 @@
         provider: "preset", model: "workbench-bundle", base_url: "", api_key: "",
       });
       state.modelConfigSyncStatus = "ready";
+      return true;
     } catch {
       if (revision === modelConfigRevision && account === state.authSession?.user?.id) {
         state.modelConfigSyncStatus = "error";
@@ -653,7 +699,7 @@
       $("#modelConfigFeedback").className = "model-config-feedback error";
       return;
     }
-    if (config.provider === "openai_compatible" && (!config.base_url || !config.model || !config.api_key)) {
+    if (config.provider === "openai_compatible" && (!config.base_url || !config.model || !(config.api_key || state.savedModelStatus?.has_api_key))) {
       $("#modelConfigFeedback").textContent = "请填写文本 API 地址、模型名称和 API Key。";
       $("#modelConfigFeedback").className = "model-config-feedback error";
       return;
@@ -665,14 +711,33 @@
     try {
       if (state.cloudMode) {
         if (!account) throw new Error("请先登录。");
+        if (state.authConfig?.direct_spring) {
+          if (!config.api_key) delete config.api_key;
+          if (!config.image_api_key) delete config.image_api_key;
+        }
         await api("/api/user/llm-config", {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify(config),
         });
       }
       if (revision !== modelConfigRevision || account !== state.authSession?.user?.id) return;
-      storeLlmConfig(config);
-      state.modelConfigSyncStatus = "ready";
+      if (state.authConfig?.direct_spring) {
+        delete config.api_key;
+        delete config.image_api_key;
+        $("#customModelKey").value = "";
+        $("#customImageKey").value = "";
+        if (!await loadCloudModelConfig()) {
+          if (account === state.authSession?.user?.id && state.modelConfigSyncStatus === "error") {
+            $("#modelConfigFeedback").textContent = "配置已保存，请重试同步云端配置。";
+            $("#modelConfigFeedback").className = "model-config-feedback error";
+          }
+          return;
+        }
+        syncModelSettingsForm();
+      } else {
+        storeLlmConfig(config);
+        state.modelConfigSyncStatus = "ready";
+      }
     } catch {
       $("#modelConfigFeedback").textContent = "保存失败，原配置未更改，请重试。";
       $("#modelConfigFeedback").className = "model-config-feedback error";
@@ -1177,8 +1242,7 @@
     renderCreditTransactions([]);
     renderFreeChatsIndicator();
     modelConfigRevision++;
-    state.llmConfig = { provider: "preset", model: "workbench-bundle", api_key: "", base_url: "" };
-    try { sessionStorage.removeItem(llmConfigKey); } catch {}
+    storeLlmConfig({ provider: "preset", model: "workbench-bundle", api_key: "", base_url: "" });
     $("#customModelKey").value = "";
     $("#customImageKey").value = "";
     $$("dialog[open]").forEach(dialog => dialog.close());
@@ -1195,6 +1259,7 @@
       return;
     }
     // 未验证用户前不使用标签页遗留的凭据，避免换账号继承。
+    state.savedModelStatus = null;
     state.llmConfig = { provider: "preset", model: "workbench-bundle", base_url: "", api_key: "" };
     try { sessionStorage.removeItem(llmConfigKey); } catch {}
     const localBadge = $(".sidebar-footer .local-badge");
@@ -1216,7 +1281,7 @@
     if (config.preset_enabled) {
       // Preserve an intentional BYOK choice for this tab; otherwise the
       // platform bundle is the zero-configuration default.
-      if (state.llmConfig.provider !== "openai_compatible" || !state.llmConfig.api_key) {
+      if (state.llmConfig.provider !== "openai_compatible" || !(state.savedModelStatus?.has_api_key || state.llmConfig.api_key)) {
         storeLlmConfig({ provider: "preset", model: "workbench-bundle", base_url: "", api_key: "" });
       }
     } else {
@@ -5885,8 +5950,8 @@
     const message = messageOverride === null ? input.value.trim() : messageOverride.trim();
     if (!message || !state.project || !chatProjectIsActive(state.project.id)) return;
     if (state.chatSending) return toast("上一条请求还未完成，请勿重复发送。", true);
-    const localMaterial = message.startsWith("本地材料问答：");
-    if (!localMaterial && state.cloudMode && ["loading", "error"].includes(state.modelConfigSyncStatus))
+    const springMaterial = message.startsWith("本地材料问答：") || message.startsWith("DeepSeek 材料问答：");
+    if (!message.startsWith("本地材料问答：") && state.cloudMode && ["loading", "error"].includes(state.modelConfigSyncStatus))
       return toast("云端模型配置尚未同步完成，请稍候或在模型设置中重试同步。", true);
     // A new instruction may change what belongs in the document. Revoke old
     // local download links immediately, even before the request completes.
@@ -5896,12 +5961,12 @@
     const accountId = state.authSession?.user?.id || null;
     const requestEpoch = chatRecoveryEpoch;
     // Keep the request id with the same recoverable input; never store API keys.
-    const legacyKey = "agent-chat-request:" + JSON.stringify(localMaterial ? [accountId, projectId, message] : [
+    const legacyKey = "agent-chat-request:" + JSON.stringify(springMaterial ? [accountId, projectId, message] : [
       accountId, projectId, message, state.llmConfig.provider, state.llmConfig.model, state.llmConfig.base_url,
       state.llmConfig.api_key?.slice(-4),
     ]);
     let requestStorageKey = legacyKey;
-    if (localMaterial || message.startsWith("材料问答：")) {
+    if (springMaterial || message.startsWith("材料问答：")) {
       const sources = state.documents.filter(doc => doc.confirmed && doc.kind !== "template")
         .map(doc => [doc.id, doc.review_revision]).sort(([a], [b]) => a.localeCompare(b));
       requestStorageKey += ":" + JSON.stringify(sources);
@@ -6037,8 +6102,8 @@
     let finalResult = null;
     let streamReader = null;
     let serverErrorEvent = false;
-    const uncertainReply = localMaterial ? "连接已中断，请刷新后查看或恢复本轮材料问答。" : "连接已中断，回复未完成，结果和计费状态尚未确认。请先刷新对话并查看积分流水，再决定是否重新发送；系统不会自动重复发送。";
-    const waitingTimeoutReply = localMaterial ? "本地模型尚未返回，请刷新后查看或恢复本轮材料问答。" : "等待时间过长，已停止等待；任务可能仍在处理，结果和计费状态尚未确认。请先刷新对话并查看积分流水，再决定是否重新发送；系统不会自动重复发送。";
+    const uncertainReply = springMaterial ? "连接已中断，请刷新后查看或恢复本轮材料问答。" : "连接已中断，回复未完成，结果和计费状态尚未确认。请先刷新对话并查看积分流水，再决定是否重新发送；系统不会自动重复发送。";
+    const waitingTimeoutReply = springMaterial ? "模型尚未返回，请刷新后查看或恢复本轮材料问答。" : "等待时间过长，已停止等待；任务可能仍在处理，结果和计费状态尚未确认。请先刷新对话并查看积分流水，再决定是否重新发送；系统不会自动重复发送。";
     const chatAbort = new AbortController();
     let chatTimedOut = false;
     let inactivityTimer;
@@ -6072,7 +6137,7 @@
         ...(resumeTurnId ? { resume_turn_id: resumeTurnId } : { idempotency_key: idempotencyKey }),
         stream: true,
       };
-      if (!localMaterial) body.llm_config = { ...state.llmConfig };
+      if (!springMaterial) body.llm_config = { ...state.llmConfig };
 
       let response;
       try {
@@ -6787,7 +6852,7 @@
       if (mobileLayout?.matches) showMobileWorkspaceView("chat");
       return sendChat(null, prefix + question);
     };
-    $("#askMaterialQuestion")?.addEventListener("click", () => askMaterial("材料问答："));
+    $("#askMaterialQuestion")?.addEventListener("click", () => askMaterial(usesSavedDeepSeek() ? "DeepSeek 材料问答：" : "材料问答："));
     $("#askLocalMaterialQuestion")?.addEventListener("click", () => askMaterial("本地材料问答："));
     $("#privateRagSearch")?.addEventListener("click", async () => {
       if (!state.project?.id) return;
@@ -6946,6 +7011,12 @@
       $("#modelSettingsDialog").showModal();
     });
     $("#closeModelSettingsBtn").addEventListener("click", () => $("#modelSettingsDialog").close());
+    $("#modelSettingsDialog").addEventListener("close", () => {
+      if (state.authConfig?.direct_spring) {
+        $("#customModelKey").value = "";
+        $("#customImageKey").value = "";
+      }
+    });
     $$('input[name="llmProvider"]').forEach((input) => input.addEventListener("change", updateModelFields));
     $("#testModelConfigBtn").addEventListener("click", testSelectedLlmConfig);
     $("#saveModelConfigBtn").addEventListener("click", saveSelectedLlmConfig);

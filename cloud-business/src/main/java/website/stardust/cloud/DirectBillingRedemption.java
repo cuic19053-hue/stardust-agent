@@ -2,6 +2,8 @@ package website.stardust.cloud;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import static website.stardust.cloud.DirectBillingBroker.Operation.*;
+import jakarta.servlet.http.HttpServletRequest;
 import java.math.BigDecimal;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -23,13 +25,15 @@ import static com.fasterxml.jackson.databind.node.JsonNodeFactory.instance;
 @RestController
 @ConditionalOnProperty(name="stardust.direct-workbench", havingValue="true")
 class DirectBillingRedemption {
+    private final DirectBillingBroker broker;
     private final DirectBillingSettings settings;
     private final DirectBillingLedger ledger;
     private final DirectBillingProvider provider;
     private final CloudAccounts accounts;
     private final SecureRandom random = new SecureRandom();
 
-    DirectBillingRedemption(DirectBillingSettings settings, DirectBillingLedger ledger, DirectBillingProvider provider, CloudAccounts accounts) {
+    DirectBillingRedemption(DirectBillingSettings settings, DirectBillingLedger ledger, DirectBillingProvider provider, CloudAccounts accounts, DirectBillingBroker broker) {
+        this.broker = broker;
         this.settings = settings;
         this.ledger = ledger;
         this.provider = provider;
@@ -37,10 +41,15 @@ class DirectBillingRedemption {
     }
 
     @PostMapping("/api/pay/redeem")
-    ResponseEntity<ObjectNode> redeem(@RequestHeader("Authorization") String authorization, @RequestBody ObjectNode body) {
+    ResponseEntity<ObjectNode> redeem(@RequestHeader("Authorization") String authorization, @RequestBody ObjectNode body, HttpServletRequest request) {
         String jwt = CloudIdentity.token(authorization), owner = CloudIdentity.userId();
         String input = DirectAccountAuth.field(body, "code", 1, 512);
         boolean paired = input.toUpperCase(Locale.ROOT).contains("AGT1-");
+        if (broker.enabled()) {
+            CloudTasksInput.fields(body, "code");
+            if (paired) DirectBilling.voucherHash(input);
+            return broker.json(REDEEM, request, instance.objectNode().put("code", input));
+        }
         String digest, code, encrypted;
         long expectedMicro = 0;
         if (paired) {

@@ -2459,6 +2459,29 @@ test("cloud keys are memory-only; cloud deletion and account switch cannot resto
   assert.equal(h.ui.state.llmConfig.provider, "preset");
 });
 
+test("masked account state exposes only a public selector to project tools and honors server readiness", async () => {
+  const h = harness();
+  const state = h.ui.state;
+  state.cloudMode = true;
+  state.authConfig = {direct_spring:true};
+  state.authSession = {user:{id:"A"}};
+  const selector = {provider:"openai_compatible", base_url:"https://api.deepseek.com", model:"deepseek-chat"};
+  const config = {...selector, has_api_key:true, has_image_api_key:true, deepseek_ready:false,
+    api_key:"discard-fixture-text", image_api_key:"discard-fixture-image"};
+  h.ui.setApi(async () => ({config}));
+  await h.ui.loadCloudModelConfig();
+  assert.deepEqual(JSON.parse(JSON.stringify(state.llmConfig)), selector);
+  assert.doesNotMatch(JSON.stringify(state.savedModelStatus), /discard-fixture/);
+  assert.equal(h.element("#askMaterialQuestion").textContent, "用当前模型回答");
+  config.deepseek_ready = true;
+  await h.ui.loadCloudModelConfig();
+  assert.equal(h.element("#askMaterialQuestion").textContent, "用我的 DeepSeek 回答");
+  h.ui.setApi(async () => ({config:null}));
+  await h.ui.loadCloudModelConfig();
+  assert.equal(state.savedModelStatus, null);
+  assert.equal(h.element("#askMaterialQuestion").textContent, "用当前模型回答");
+});
+
 test("login initialization no longer awaits the public catalog or pricing", () => {
   const source = readFileSync(resolve(__dirname, "../../server/static/app.js"), "utf8");
   const init = source.slice(source.indexOf("  async function init()"));

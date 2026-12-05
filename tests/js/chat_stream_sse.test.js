@@ -546,3 +546,31 @@ test("local material questions retry independently of cloud model credentials", 
   assert.equal(bodies[0].idempotency_key, bodies[1].idempotency_key);
   assert.ok(bodies.every(body => !("llm_config" in body)));
 });
+
+test("saved DeepSeek material questions use the account key on the server and reuse the turn after disconnection", async () => {
+  const h = harnessContext.makeHarness();
+  const state = h.ui.state;
+  state.project = { id: "spring-project" };
+  state.cloudMode = true;
+  state.authConfig = { direct_spring: true, spring_material_qa: false };
+  const config = { provider: "openai_compatible", model: "deepseek-chat",
+    api_key: "account-secret", image_api_key: "image-secret", base_url: "https://api.deepseek.com/v1/" };
+  h.ui.storeLlmConfig(config);
+  assert.equal(h.element("#askMaterialQuestion").textContent, "用我的 DeepSeek 回答");
+  h.ui.setChatRefresh(async () => {});
+  const bodies = [];
+  h.context.fetch = async (_, opts) => {
+    bodies.push(JSON.parse(opts.body));
+    throw new TypeError("connection lost");
+  };
+  const ask = () => h.ui.sendChat(null, "DeepSeek 材料问答：研究周期？");
+  await ask();
+  h.ui.storeLlmConfig({ ...config, api_key: "rotated-secret" });
+  await ask();
+  assert.ok(bodies[0].idempotency_key);
+  assert.deepEqual(bodies[1], bodies[0]);
+  assert.ok(!("llm_config" in bodies[0]));
+  assert.doesNotMatch(JSON.stringify([bodies, [...h.session]]), /secret|api\.deepseek\.com/);
+  h.ui.storeLlmConfig({ ...config, base_url: "https://api.deepseek.com.other.invalid" });
+  assert.equal(h.element("#askMaterialQuestion").textContent, "用当前模型回答");
+});

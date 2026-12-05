@@ -47,7 +47,7 @@ if str(ROOT) not in sys.path:
 if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
-from proposal import cloud_business, deepseek_fallback, review_standby
+from proposal import cloud_business, deepseek_fallback, material_acceptance, review_standby
 from proposal.agent import DEFINITE_HTTP_REJECTIONS, ModelUnavailable, OllamaAgent, _watch_stream_deadline
 from proposal.document_selection import document_removal_fields
 from proposal.notice_citations import document_citation
@@ -374,6 +374,7 @@ async def validation_error(request: Request, exc: RequestValidationError):
 @app.middleware("http")
 async def require_supabase_session(request: Request, call_next):
     from proposal.direct_engine import ai_policy_path, authorize
+    from proposal.direct_billing_broker import billing_policy_path
     rejection = authorize(request)
     if rejection is not None:
         return rejection
@@ -383,7 +384,8 @@ async def require_supabase_session(request: Request, call_next):
             request.headers.get("x-stardust-gateway", "").encode(), gateway_token.encode()
         ):
             return JSONResponse({"detail": "请从本地 Java 工作台进入。"}, status_code=403)
-    path = ai_policy_path(request.method, request.url.path) or request.url.path
+    path = (ai_policy_path(request.method, request.url.path)
+            or billing_policy_path(request.method, request.url.path) or request.url.path)
     request.state.policy_path = path
     allowed_path = bool(
         request.method == "PATCH" and re.fullmatch(r"/api/documents/[a-f0-9]{32}/confirm", path)
@@ -449,6 +451,7 @@ async def material_conflict(request: Request, exc: MaterialConflict):
 async def _require_supabase_session(request: Request, call_next):
     if not CLOUD_MODE:
         return await call_next(request)
+    from proposal.direct_operations_broker import WORKER_PATHS
     path = getattr(request.state, "policy_path", request.url.path)
     if (
         path in {"/", "/student-intake", "/student-intake/local", "/student-intake/local/rules"}
@@ -461,7 +464,9 @@ async def _require_supabase_session(request: Request, call_next):
             "/api/admin/configure-review-scheduler", "/api/reviews/internal/tick",
             "/api/auth/login", "/api/auth/signup",
             "/api/ping", "/internal/direct/engine-capabilities", "/internal/direct/review-tick",
+            "/internal/direct/account-audit-append",
         }
+        or path in WORKER_PATHS
         or path.startswith("/static/")
         or path.startswith("/api/auth/proxy/")
         or path.startswith("/api/material/internal/")
@@ -533,6 +538,17 @@ def _agent_for_config(
 ) -> OllamaAgent:
     if config is None:
         return agent
+    if config.provider == "openai_compatible" and not config.api_key.strip():
+        from proposal import direct_model_broker
+        if direct_model_broker._enabled() and request_identity.get():
+            # After refresh the browser has public metadata only. Resolve the entire saved
+            # profile inside its authenticated account so the destination stays bound to the key.
+            saved = store.get_model_config()
+            if (not saved or saved.get("provider") != config.provider
+                    or saved.get("model") != config.model
+                    or saved.get("base_url", "").rstrip("/") != config.base_url.rstrip("/")):
+                raise HTTPException(422, "当前模型配置与云端不一致，请同步或重新保存。")
+            config = LLMConfigInput(**saved)
     model = config.model.strip()
     if config.provider == "preset":
         if not _platform_bundle_ready():
@@ -670,6 +686,9 @@ def student_intake_local_rules():
 
 @app.post("/internal/direct/review-tick")
 def engine_review_delivery(payload: dict):
+    from proposal.direct_operations_broker import enabled as broker_enabled
+    if broker_enabled():
+        raise HTTPException(404, "未找到操作")
     from proposal.cloud_review import cloud_review_enabled, run_delivery
     if not cloud_review_enabled():
         raise HTTPException(404, "检查服务未启用")
@@ -681,7 +700,8 @@ def engine_review_delivery(payload: dict):
 
 @app.post("/internal/direct/engine-capabilities")
 def direct_engine_capabilities():
-    return {"preset_enabled": _platform_bundle_ready(), "private_embedding_configured": private_embedding_configured()}
+    from proposal.direct_billing_broker import billing_capabilities
+    return {**billing_capabilities(app_config()), "private_embedding_configured": private_embedding_configured()}
 
 
 @app.get("/api/config")
@@ -2321,23 +2341,28 @@ def chat(project_id: str, payload: ChatInput, request: Request) -> dict[str, Any
     project = _safe_project(project_id)
     text = payload.message.strip()
     from proposal import material_questions
-    local_material = text.startswith(material_questions.LOCAL_PREFIX)
-    if local_material:
-        from proposal.direct_engine import engine_only
-        if not engine_only() or request.headers.get("x-stardust-local-material-qa") != "enabled":
-            raise HTTPException(503, "本地材料问答未启用。")
-        # An independent local-model turn never needs the user's cloud model credentials.
-        payload = payload.model_copy(update={"llm_config": None})
-    if local_material or text.startswith(material_questions.PREFIX):
+    prefixes = (material_questions.PREFIX, material_questions.LOCAL_PREFIX, material_questions.DEEPSEEK_PREFIX)
+    prefix = next((p for p in prefixes if text.startswith(p)), None)
+    if prefix:
+        if material_acceptance.enabled(project_id) and (prefix != material_questions.DEEPSEEK_PREFIX
+                or os.getenv("STARDUST_CREDENTIAL_BROKER", "").lower() != "true"):
+            raise HTTPException(422, "验收项目的材料问答需要使用个人 DeepSeek 凭据代办。")
         from proposal.agent_chat_api import durable_chat
-        prefix = material_questions.LOCAL_PREFIX if local_material else material_questions.PREFIX
+        if prefix != material_questions.PREFIX:
+            from proposal.direct_engine import engine_only
+            if not engine_only():
+                raise HTTPException(503, "Spring 材料问答未启用。")
+            if prefix == material_questions.LOCAL_PREFIX and request.headers.get("x-stardust-local-material-qa") != "enabled":
+                raise HTTPException(503, "本地材料问答未启用。")
+            # Only Spring needs the saved credential. Ignore any config supplied by the browser.
+            payload = payload.model_copy(update={"llm_config": None})
         question = text.removeprefix(prefix).strip()
         if not 2 <= len(question) <= 300:
             raise HTTPException(422, "请输入 2–300 字的材料问题。")
         if not (payload.idempotency_key or payload.resume_turn_id):
             raise HTTPException(422, "请携带本次材料问答的请求编号。")
         return durable_chat(store, project_id, payload, request,
-                            lambda: _material_question_reply(project, question, payload, request, local=local_material))
+                            lambda: _material_question_reply(project, question, payload, request, prefix=prefix))
     state = dict(project["state"])
     fields: dict[str, Any] = {}
     recent_messages = store.messages(project_id, limit=8)
@@ -2492,14 +2517,17 @@ def _chat_reply(project_id, payload, request, project, state, fields, previous_a
     return _chat_model_response(project_id, payload, request, fields)
 
 
-def _material_question_reply(project, question, payload, request, *, local=False):
+def _material_question_reply(project, question, payload, request, *, prefix):
     from proposal import material_questions
     from proposal.agent_journal import active_journal
     project_id = project["id"]
     sources, notice = active_journal.get().execute(
         "tool", {"name": "search_project_materials", "question": question, "project_id": project_id},
         lambda: material_questions.evidence(store, retriever, project, question))
-    if sources and not local:
+    deepseek = prefix == material_questions.DEEPSEEK_PREFIX
+    if deepseek:
+        sources = material_questions.deepseek_sources(sources, question)
+    if sources and prefix == material_questions.PREFIX:
         return _chat_model_response(project_id, payload, request, {},
                                     material_answer=lambda model: material_questions.answer(model, project_id, question, sources))
     result = {"message": notice, "sources": [], "model": "evidence-only",
@@ -2507,12 +2535,28 @@ def _material_question_reply(project, question, payload, request, *, local=False
     if sources:
         # Retrieval already checked project, user confirmation, source location and privacy choices.
         inputs = {"project_id": project_id, "question": question, "sources": [s["text"] for s in sources]}
+        engine = "spring-ai-ollama"
+        if deepseek:
+            inputs["provider"] = "deepseek"
+            engine = "spring-ai-deepseek"
+
+        def ask_spring():
+            started = time.monotonic()
+            reply = cloud_business.call("/v1/engine/material-answer", inputs, token=store._identity()["access_token"], timeout=70)
+            if deepseek:
+                usage = reply.pop("usage", {})
+                store.record_token_usage(project_id, "chat", reply["model"], prompt_tokens=usage.get("prompt_tokens") or 0,
+                                         completion_tokens=usage.get("completion_tokens") or 0, total_tokens=usage.get("total_tokens") or 0,
+                                         latency_ms=int((time.monotonic() - started) * 1000), key_fingerprint="user-provided")
+            return reply
+
         try:
-            reply = active_journal.get().execute(
-                "model", {"engine": "spring-ai-ollama", **inputs},
-                lambda: cloud_business.call("/v1/engine/material-answer", inputs,
-                                            token=store._identity()["access_token"], timeout=70))
+            reply = active_journal.get().execute("model", {"engine": engine, **inputs}, ask_spring)
         except cloud_business.CloudBusinessError as exc:
+            if deepseek and exc.status == 422:
+                raise HTTPException(422, "请在当前账号的模型设置中保存 DeepSeek 官方 API 地址、模型和 Key。") from None
+            if deepseek and exc.status == 503:
+                raise HTTPException(503, "未能取得 DeepSeek 的回答，请刷新并查看本轮记录。") from None
             if exc.status == 503:
                 raise HTTPException(503, "未能取得本地材料模型的回答，请刷新并查看本轮记录。") from None
             raise
@@ -3498,7 +3542,15 @@ from proposal.direct_workbench_engine import router as direct_workbench_router, 
 
 app.include_router(direct_workbench_router)
 from proposal.direct_engine import register_ai_operations
+from proposal.direct_billing_broker import register_billing_operations
+from proposal.direct_model_broker import model_broker_router
+from proposal.direct_operations_broker import operations_router
 register_ai_operations(app)
+from proposal.direct_audit_broker import register_account_audit
+register_billing_operations(app)
+register_account_audit(app)
+app.include_router(model_broker_router(lambda: store))
+app.include_router(operations_router(lambda: store, lambda: _platform_bundle_ready(require_ledger=False)))
 app.include_router(draft_engine_router(lambda: store))
 app.include_router(direct_document_router)
 app.include_router(stored_document_router(lambda: store))
@@ -3556,6 +3608,16 @@ def _worker_context_payload(context: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(payload, dict) or payload.get("paid") is not True:
         raise HTTPException(403, "此任务未确认模型调用")
     return payload
+
+
+def _worker_saved_model(context: dict[str, Any]) -> LLMConfigInput:
+    payload = _worker_context_payload(context)
+    if payload.get("config") == {"provider": "saved_byok"}:
+        from proposal.direct_model_broker import worker_model_config
+        config = worker_model_config(store, context)
+    else:
+        config = decrypt_config(context["owner_id"], payload["config_ciphertext"])
+    return LLMConfigInput(**config)
 
 
 def _worker_storage_url(url: str, *, path: str, upload: bool = False) -> str:
@@ -3620,6 +3682,10 @@ def material_worker_model_proxy(payload: MaterialWorkerProxyInput, request: Requ
 
     job_payload = _worker_context_payload(context)
     platform = job_payload.get("platform") is True
+    limited = material_acceptance.enabled(context.get("project_id"))
+    if limited and job_payload.get("platform") is not False:
+        raise HTTPException(422, "验收项目的文本推理需要个人 BYOK。")
+    acceptance_data = None
     meter = None
     request_id = ""
     if platform:
@@ -3649,7 +3715,7 @@ def material_worker_model_proxy(payload: MaterialWorkerProxyInput, request: Requ
         if not ciphertext:
             raise HTTPException(503, "用户模型配置不可用")
         try:
-            config = LLMConfigInput(**decrypt_config(context["owner_id"], ciphertext))
+            config = _worker_saved_model(context)
             if config.provider != "openai_compatible":
                 raise ValueError
             candidate = _agent_for_config(config, project_id=context["project_id"])
@@ -3660,6 +3726,8 @@ def material_worker_model_proxy(payload: MaterialWorkerProxyInput, request: Requ
         api_key = candidate.api_key
         body["model"] = model
         opener = safe_urlopen
+        if limited:
+            acceptance_data = material_acceptance.encode(base_url, body, output_limit=2048)
         try:
             bridge.authorize_byok(secrets.token_hex(16), "text")
         except MaterialWorkerBridgeError as exc:
@@ -3672,7 +3740,7 @@ def material_worker_model_proxy(payload: MaterialWorkerProxyInput, request: Requ
         raise HTTPException(422, "模型消息数量超出限制")
     upstream = urllib.request.Request(
         _worker_openai_endpoint(base_url),
-        data=json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+        data=acceptance_data or json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
         headers={
             "Content-Type": "application/json",
             "Authorization": f"Bearer {api_key}",
@@ -3897,7 +3965,7 @@ def material_worker_image_proxy(payload: MaterialWorkerImageInput, request: Requ
         if not ciphertext:
             raise HTTPException(503, "用户图片模型配置不可用")
         try:
-            config = LLMConfigInput(**decrypt_config(context["owner_id"], ciphertext))
+            config = _worker_saved_model(context)
             if config.provider != "openai_compatible":
                 raise ValueError
             try:

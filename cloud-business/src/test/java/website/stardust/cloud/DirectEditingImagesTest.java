@@ -72,7 +72,7 @@ class DirectEditingImagesTest {
             exchange.close();
         });
         http.start();
-        var files=new DirectProjectFiles(storageStore,json,"http://127.0.0.1:"+http.getAddress().getPort(),"unused");
+        var files=new DirectProjectFiles(storageStore,json,engine,"http://127.0.0.1:"+http.getAddress().getPort(),"unused");
         figures=new DirectEditingDiagrams(store,files,engine,"fixture");
         doAnswer(inv -> project.deepCopy()).when(store).find(AUTH,ID);
     }

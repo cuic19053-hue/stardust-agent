@@ -32,8 +32,8 @@ class DirectBillingTest {
     private MockMvc mvc;
 
     @BeforeEach void setup() {
-        mvc = MockMvcBuilders.standaloneSetup(new DirectBilling(json,accounts,ledger,settings,receipts,db),
-                new DirectBillingRedemption(settings,ledger,provider,accounts)).setControllerAdvice(new CloudErrors()).build();
+        mvc = MockMvcBuilders.standaloneSetup(new DirectBilling(json,accounts,ledger,settings,receipts,db,mock(DirectBillingBroker.class)),
+                new DirectBillingRedemption(settings,ledger,provider,accounts,mock(DirectBillingBroker.class))).setControllerAdvice(new CloudErrors()).build();
     }
     private ObjectNode object(String text) throws Exception { return (ObjectNode)json.readTree(text); }
 

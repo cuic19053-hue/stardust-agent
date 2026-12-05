@@ -10,6 +10,12 @@ const ROUTES = new Set([
   ...["claim", "heartbeat", "checkpoint", "finish", "context", "byok", "interaction",
       "reserve", "settle", "refund", "switch"].map(op => "worker/" + op),
 ]);
+const DIRECT_ROUTES = new Set([...ROUTES,
+  ...["material-answer", "messages", "token-usage", "interaction", "receipt"].map(op => "engine/" + op),
+  ...["list", "get", "submit"].map(op => "engine/reviews/" + op),
+  ...["recent", "detail", "resolve", "lookup", "open", "open_v2", "begin", "record", "complete", "suspend"]
+    .map(op => "engine/journal/" + op),
+]);
 const JSON_TYPE = /^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i;
 const SAFE_HEADERS = {
   "Content-Type": "application/json; charset=utf-8",
@@ -69,11 +75,19 @@ async function readBody(request) {
   return body;
 }
 
-export async function relay(request, send = fetch) {
+export function relay(request, send = fetch) {
+  return businessCommand(request, send, INGRESS, PREFIX, ROUTES);
+}
+
+export function directRelay(request, send = fetch) {
+  return businessCommand(request, send, "https://compute.stardust.website", "/stardust-direct-service/v1/", DIRECT_ROUTES);
+}
+
+async function businessCommand(request, send, ingress, prefix, routes) {
   const url = new URL(request.url);
-  const route = url.pathname.slice(PREFIX.length);
+  const route = url.pathname.slice(prefix.length);
   // Equality also excludes userinfo, queries, fragments, and noncanonical paths.
-  if (!ROUTES.has(route) || request.url !== INGRESS + PREFIX + route) return error(404);
+  if (!routes.has(route) || request.url !== ingress + prefix + route) return error(404);
   if (request.method !== "POST") return error(405);
   // Current callers are backend services, including pre-login auth exchange.
   if (request.headers.has("Origin")) return error(403);
@@ -92,12 +106,12 @@ export async function relay(request, send = fetch) {
   }
   const headers = new Headers({ "Content-Type": "application/json", "X-Stardust-Business": service });
   if (bearer !== null) headers.set("Authorization", bearer);
-  const destination = UPSTREAM + PREFIX + route;
+  const destination = UPSTREAM + prefix + route;
   let upstream;
   try {
     upstream = await send(destination, {
       method: "POST", headers, body, redirect: "manual", cache: "no-store",
-      signal: AbortSignal.timeout(24_000),
+      signal: AbortSignal.timeout(route === "engine/material-answer" ? 65_000 : 24_000),
     });
   } catch {
     return error(502);

@@ -2,6 +2,7 @@ package website.stardust.cloud;
 
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import static website.stardust.cloud.DirectBillingBroker.Operation.*;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -17,12 +18,14 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 @ConditionalOnProperty(name="stardust.direct-workbench", havingValue="true")
 class DirectBilling {
+    private final DirectBillingBroker broker;
     private final ObjectMapper json;
     private final CloudAccounts accounts;
     private final DirectBillingLedger ledger;
@@ -32,7 +35,8 @@ class DirectBilling {
     private static final Pattern VOUCHER = Pattern.compile("(?<![A-Z0-9])AGT1-(?:[0-9A-F]{8}-){3}[0-9A-F]{8}(?![A-Z0-9])");
 
     DirectBilling(ObjectMapper json, CloudAccounts accounts, DirectBillingLedger ledger, DirectBillingSettings settings,
-            DirectBillingReceipts receipts, SupabaseClient db) {
+            DirectBillingReceipts receipts, SupabaseClient db, DirectBillingBroker broker) {
+        this.broker = broker;
         this.json = json;
         this.accounts = accounts;
         this.ledger = ledger;
@@ -42,10 +46,12 @@ class DirectBilling {
     }
 
     @GetMapping("/api/user/balance")
-    ObjectNode balance(@RequestHeader("Authorization") String authorization) {
+    ResponseEntity<ObjectNode> balance(@RequestHeader("Authorization") String authorization, HttpServletRequest request) {
+        if (broker.enabled() && !settings.enabled("BILLING_BACKGROUND_RECONCILIATION"))
+            return broker.call(BALANCE, request);
         if (settings.presetEnabled() && !settings.enabled("BILLING_BACKGROUND_RECONCILIATION"))
             reconcilePending(CloudIdentity.token(authorization),CloudIdentity.userId());
-        return accounts.balance(authorization);
+        return ResponseEntity.ok(accounts.balance(authorization));
     }
 
     private void reconcilePending(String jwt, String owner) {
@@ -106,11 +112,13 @@ class DirectBilling {
     void order() { throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "云端支付账本尚未接通"); }
 
     @PostMapping("/api/pay/notify")
-    ObjectNode notify(HttpServletRequest request) throws IOException {
-        String secret = settings.value("SUB2_PAYMENT_WEBHOOK_SECRET");
-        if (secret.isEmpty()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "付款回调尚未配置");
+    ResponseEntity<ObjectNode> notify(HttpServletRequest request) throws IOException {
+        boolean sealed = broker.enabled();
+        String secret = sealed ? "" : settings.value("SUB2_PAYMENT_WEBHOOK_SECRET");
+        if (!sealed && secret.isEmpty()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "付款回调尚未配置");
         byte[] body = request.getInputStream().readNBytes(65537);
         if (body.length > 65536) throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "请求过大");
+        if (sealed) return broker.exchange(NOTIFY, request, Map.of(), body);
         String signature = request.getHeader("X-Sub2-Payment-Signature");
         String supplied = signature == null ? "" : signature.strip().toLowerCase(Locale.ROOT).replaceFirst("^sha256=", "");
         if (!supplied.matches("[0-9a-f]{64}") || !MessageDigest.isEqual(
@@ -142,9 +150,9 @@ class DirectBilling {
         JsonNode receipt = ledger.payment(json.createObjectNode().put("p_user_id", owner)
                 .put("p_event_id", id).put("p_amount_micro_cny", micro));
         if (!receipt.path("duplicate").isBoolean()) throw SupabaseClient.unavailable();
-        return json.createObjectNode().put("success", true).put("duplicate", receipt.get("duplicate").booleanValue())
+        return ResponseEntity.ok(json.createObjectNode().put("success", true).put("duplicate", receipt.get("duplicate").booleanValue())
                 .put("workbench_user_id", owner).put("credits_added", credits(units(receipt, "credited_micro_cny")))
-                .put("balance", credits(units(receipt, "balance_micro_cny")));
+                .put("balance", credits(units(receipt, "balance_micro_cny"))));
     }
 
     static long units(JsonNode object, String field) {

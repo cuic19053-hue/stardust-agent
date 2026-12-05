@@ -2,11 +2,14 @@ package website.stardust.cloud;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -14,6 +17,8 @@ import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -23,17 +28,22 @@ import java.util.concurrent.TimeoutException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
 
 /** Private fixed-origin transport. Each caller chooses a specific engine operation. */
 @Component
 @ConditionalOnProperty(name="stardust.direct-workbench", havingValue="true")
-class DirectEngine {
+class DirectEngine implements DirectBillingBroker.Transport {
     private final URI origin;
     private final String secret;
     private final ObjectMapper json;
     private final boolean localQaEnabled;
+    @Value("${STARDUST_CREDENTIAL_BROKER:false}")
+    private boolean credentialBroker;
+
+    boolean brokerEnabled() { return credentialBroker; }
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4))
             .followRedirects(HttpClient.Redirect.NEVER).build();
     private static final int MAX_JSON = 16 * 1024 * 1024;
@@ -53,10 +63,38 @@ class DirectEngine {
 
     private HttpRequest.Builder request(String authorization, String path) {
         boolean info = path.equals("/internal/direct/engine-capabilities") || path.equals("/internal/direct/ai/models/preset");
-        var request = HttpRequest.newBuilder(origin.resolve(path)).timeout(info ? Duration.ofSeconds(3) : Duration.ofMinutes(4))
+        var request = HttpRequest.newBuilder(origin.resolve(path)).timeout(info ? Duration.ofSeconds(credentialBroker ? 8 : 3) : Duration.ofMinutes(4))
                 .header("X-Stardust-Engine", secret);
         if (authorization != null) request.header("Authorization", authorization);
         return request;
+    }
+
+    @Override
+    public ResponseEntity<ObjectNode> exchange(DirectBillingBroker.Operation op, Map<String,String> headers,
+                                               Map<String,String> query, byte[] body) {
+        if (!credentialBroker || !op.headers.containsAll(headers.keySet())
+                || (!query.isEmpty() && (op != DirectBillingBroker.Operation.DETAILS
+                    || !Set.of("limit", "offset", "project_id").containsAll(query.keySet()))))
+            throw new IllegalArgumentException("Invalid billing operation");
+        String path = op.path;
+        if (!query.isEmpty()) {
+            path += "?" + query.entrySet().stream().map(e -> e.getKey() + "="
+                    + URLEncoder.encode(e.getValue(), StandardCharsets.UTF_8)).collect(Collectors.joining("&"));
+        }
+        var builder = request(null, path).header("Content-Type", "application/json");
+        headers.forEach(builder::header);
+        var response = send(builder.method(op.method, body == null ? HttpRequest.BodyPublishers.noBody()
+                : HttpRequest.BodyPublishers.ofByteArray(body)).build());
+        try (var input = response.body()) {
+            if (response.statusCode() / 100 != 2) throw engineFailure(response.statusCode());
+            byte[] bytes = input.readNBytes(MAX_JSON + 1);
+            if (bytes.length > MAX_JSON) throw engineFailure(502);
+            var node = json.readTree(bytes);
+            if (!(node instanceof ObjectNode result)) throw engineFailure(502);
+            return ResponseEntity.status(response.statusCode()).body(result);
+        } catch (IOException e) {
+            throw engineFailure(502);
+        }
     }
 
     JsonNode compute(String authorization, String operation, JsonNode body) {
@@ -85,7 +123,7 @@ class DirectEngine {
         try {
             // The future completes only after the entire body. Cancelling the original
             // HTTP exchange also releases a stalled connection on JDK 17.
-            var response = exchange.get(1, TimeUnit.SECONDS);
+            var response = exchange.get(credentialBroker ? 8 : 1, TimeUnit.SECONDS);
             if (response.statusCode() / 100 != 2) throw engineFailure(response.statusCode());
             JsonNode flags = json.readTree(response.body());
             if (flags == null || !flags.isObject()) throw engineFailure(502);

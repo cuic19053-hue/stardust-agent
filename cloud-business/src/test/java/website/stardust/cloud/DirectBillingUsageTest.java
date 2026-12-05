@@ -27,7 +27,7 @@ class DirectBillingUsageTest {
 
     @BeforeEach void setup() {
         var usage = new DirectBillingUsage(db,projects);
-        mvc = MockMvcBuilders.standaloneSetup(usage,new DirectBillingAdmin(new DirectBillingSettings(env),provider,receipts,db,usage))
+        mvc = MockMvcBuilders.standaloneSetup(usage,new DirectBillingAdmin(new DirectBillingSettings(env),provider,receipts,db,usage,mock(DirectBillingBroker.class)))
                 .setControllerAdvice(new CloudErrors()).build();
     }
 

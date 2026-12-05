@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -39,6 +40,7 @@ class DirectWorkbench {
     private final ObjectNode skills;
     private final ObjectMapper json;
     private final String integrity;
+    private final String appScriptVersion;
 
     DirectWorkbench(Environment env, DirectEngine engine, ObjectMapper json, DirectBillingSettings billing) throws Exception {
         this.env = env; this.engine = engine; this.json = json; this.billing = billing;
@@ -53,6 +55,8 @@ class DirectWorkbench {
         }
         skills = json.createObjectNode().put("total",items.size());
         skills.set("skills",items);
+        byte[] appScript = new ClassPathResource("workbench/ui/app.js").getContentAsByteArray();
+        appScriptVersion = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(appScript), 0, 8);
         byte[] bytes = new ClassPathResource("workbench/ui/student-intake-local.js").getContentAsByteArray();
         integrity = "sha256-" + Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes));
     }
@@ -66,6 +70,8 @@ class DirectWorkbench {
         };
         String page = new ClassPathResource("workbench/ui/"+file).getContentAsString(StandardCharsets.UTF_8);
         var reply = ResponseEntity.ok().cacheControl(CacheControl.noCache()).header("Referrer-Policy","no-referrer");
+        if (file.equals("index.html"))
+            page = page.replace("/static/app.js\"", "/static/app.js?v=" + appScriptVersion + "\"");
         if (file.equals("student-intake-local.html")) {
             page = page.replace("data-intake-script", "integrity=\"" + integrity + "\"");
             reply.header("Content-Security-Policy","default-src 'self'; script-src '" + integrity +
@@ -102,14 +108,14 @@ class DirectWorkbench {
                 .put("supabase_publishable_key",env.getRequiredProperty("SUPABASE_PUBLISHABLE_KEY"))
                 .put("turnstile_site_key",env.getProperty("TURNSTILE_SITE_KEY",""))
                 .put("payment_enabled",false).put("max_upload_bytes",50_000_000)
-                .put("storage_upload_endpoint","").put("card_redemption_enabled",billing.cardRedemptionEnabled())
-                .put("voucher_redemption_enabled",billing.voucherRedemptionEnabled()).put("card_shop_url",billing.cardShopUrl());
+                .put("storage_upload_endpoint","");
         JsonNode caps;
         try {
             caps = engine.capabilities();
         } catch (ResponseStatusException unavailable) {
             caps = json.createObjectNode();
         }
+        billing.publicRedemptionSettings(settings, engine.brokerEnabled() ? caps : null);
         for (String capability : new String[]{"preset_enabled","private_embedding_configured"})
             settings.put(capability,caps.path(capability).booleanValue());
         return settings;

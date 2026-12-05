@@ -1,6 +1,6 @@
 # Stardust cloud business service
 
-The workbench runs on Vercel. Its server calls `https://moblm.com/stardust-business/v1/…` over TLS. Nginx maps this prefix to the Spring Boot service at `127.0.0.1:18091/v1/…`. Only the host exposes `GET /health` on the loopback listener. The business location accepts JSON envelopes up to 16 MiB.
+In compatibility mode the workbench runs on Vercel. Its server calls `https://moblm.com/stardust-business/v1/…` over TLS. Nginx maps this prefix to the Spring Boot service at `127.0.0.1:18091/v1/…`. Only the host exposes `GET /health` on the loopback listener. The business location accepts JSON envelopes up to 16 MiB.
 
 ## Build and verify the release
 
@@ -11,7 +11,7 @@ mvn -f cloud-business/pom.xml clean verify
 python3 infra/cloud-business/package.py
 ```
 
-The packager reads `cloud-business/target/cloud-business.jar` and writes `infra/cloud-business/dist/<manifest-sha256>/`. The directory includes the executable JAR, systemd unit, journal configuration, Nginx location, bootstrap, read-only probes, release environment and checksums. Build the complete material worker image separately with `infra/material-worker/Dockerfile` from the same reviewed commit as the JVM release. A local build with uncommitted inputs has a `-dirty` source label.
+The packager reads `cloud-business/target/cloud-business.jar` and writes `infra/cloud-business/dist/<manifest-sha256>/`. The default compatibility bundle includes the executable JAR, systemd unit, JVM launcher, journal configuration, Nginx location, bootstrap, read-only probes, release environment and checksums. Build the complete material worker image separately with `infra/material-worker/Dockerfile` from the same reviewed commit as the JVM release. A local build with uncommitted inputs has a `-dirty` source label.
 
 Transfer the bundle to a fresh root-owned `/opt/stardust-cloud-business/releases/<manifest-sha256>/` directory. Give the service read/traverse access to release files and directories. Compare `sha256sum SHA256SUMS` with the build fingerprint and run `sha256sum -c SHA256SUMS`. Retain the previous release, unit, location and worker launch definition for rollback.
 
@@ -47,7 +47,39 @@ subprocess.run(
 
 Spring Boot submits and applies material tasks directly through Supabase. It also sends reserve, switch, settle and refund commands to `material_java_worker_meter` after verifying the inference relay’s signed decision. The Python switch endpoint remains available for older releases during the upgrade.
 
-## Install and cut over
+## Direct candidate
+
+`package.py --mode direct` builds a separate `stardust-cloud-business-direct.service`. Both modes scan application classes, resources and nested libraries. The packager uses the build JDK’s `javap` to verify the runtime class annotation on each approved direct credential reader. The service unit fixes the Spring workbench mode on the JVM command line.
+
+The candidate uses its own dynamic user, journal namespace and release pointer at `/opt/stardust-cloud-business-direct/current`. Its default listener is `127.0.0.1:18092`. The compatibility service continues on port 18091. Install the candidate’s journal configuration as `journald@stardust-cloud-business-direct.conf`. The candidate can start and undergo loopback acceptance before any ingress change.
+
+The five existing files in `/etc/stardust-cloud-business/runtime/` suffice for basic startup. Each optional `--credential NAME` adds one systemd `LoadCredential` from `/etc/stardust-cloud-business/direct/NAME`. The build takes only names. Provision the selected root-private source files through the installation's credential manager, using the values registered for the corresponding database, provider or engine. A site-specific direct unit drop-in can also add these individual `LoadCredential` entries. The launcher checks the credential directory and supplies Spring with this config tree. The worker client overlay keeps its original worker-only transport key.
+
+When the existing production credentials are sealed on Vercel, set `STARDUST_CREDENTIAL_BROKER=true` on the direct JVM and its private Vercel engine. The direct unit uses its five baseline credential files. Deploy the engine in the existing Vercel project and production environment with `STARDUST_ENGINE_ONLY=true` and a separate HTTPS alias. The JVM and document worker use that alias for `STARDUST_AI_ENGINE_URL`. The engine and worker address the JVM at `https://moblm.com/stardust-direct-service` with their respective service identities.
+
+In this mode Spring AI selects the evidence and validates the model output. Vercel resolves the authenticated owner's saved DeepSeek configuration and sends the fixed material-question request to DeepSeek. For an accepted chapter Vercel seals the configuration to the owner, project, job and target. Its worker callback opens the snapshot after checking the lease. Billing, review and account operations use the original credentials only inside their fixed private handlers. The public workbench keeps its own domain during candidate acceptance. Check the capability flags and open an actual exported Word file before completing the cutover.
+
+For a candidate using the service access token flow, the grants for preset models, provider cards and paired vouchers can be packaged together.
+
+```sh
+python3 infra/cloud-business/package.py --mode direct \
+  --credential WORKBENCH_BACKEND_SECRET --credential WORKBENCH_REDEEM_ENCRYPTION_KEY \
+  --credential WOPALLY_SERVICE_ACCESS_TOKEN --credential WOPALLY_WORKBENCH_API_KEY \
+  --credential WOPALLY_WORKBENCH_API_KEY_ID
+```
+
+| Direct feature | Inputs selected by the operator |
+|---|---|
+| Preset models | Use the service access token or select both `WOPALLY_SERVICE_EMAIL` and `WOPALLY_SERVICE_PASSWORD` for login. Set the provider origins, model URL, key ID, service account ID and the current `WORKBENCH_MODEL_BUNDLE_READY/PAUSED` settings. The private engine advertises its preset capability independently. |
+| Provider cards and paired vouchers | Use the scoped backend capability and the existing redemption encryption key. Carry forward the approved/paused flags for both card redemption and vouchers, the verified provider flag, allowed card values, shop URL, redeem/history paths and shop-link setting. The service uses the publishable database key and scoped backend RPCs for these features. |
+| Materials and account-owned models | Select `MATERIAL_SUBMIT_SECRET` for material reads and `USER_CONFIG_ENCRYPTION_KEY` for the account model store shared with the engine. Carry forward the material pipeline, hardened, worker and platform readiness flags. Account-owned DeepSeek uses the authenticated user’s saved configuration. The launcher accepts the material QA provider, model and Ollama port settings. |
+| Review and billing scheduling | Select `WORKBENCH_BACKEND_SECRET`, `REVIEW_WORKER_SECRET` and `REVIEW_CONFIGURE_SECRET` for review, or the backend capability and `BILLING_DIAGNOSTIC_TOKEN` for reconciliation. Supply the current readiness flags and `STARDUST_SCHEDULER_PUBLIC_ORIGIN`. Keep existing scheduled jobs pointed at the approved origin during candidate acceptance. |
+
+Use `[Service]` / `Environment=NAME=value` entries in the **direct** unit drop-in for nonsecret settings. For example, `STARDUST_BUSINESS_PORT` selects the candidate port and `STARDUST_AI_ENGINE_URL` selects its private engine (default `http://127.0.0.1:8000`). The key ID can be supplied as a direct setting or a credential file. A selected file takes precedence. The launcher forwards the public options listed in `DIRECT_SETTINGS` in `start.py`. Running `package.py --help` lists the optional private grants. The service role key and the Python review provider’s standby key stay outside the JVM credential contract.
+
+From the verified candidate directory, use `smoke.py host --port 18092` with the commit and secret-file options shown below. Check the candidate’s `/api/config` for `direct_spring`, `preset_enabled`, `card_redemption_enabled` and `voucher_redemption_enabled` against the intended settings. For local regression tests, build the module and run `python3 -m unittest discover -s infra/cloud-business -p test_release.py`. The real-JAR test uses loopback services and synthetic credentials.
+
+## Install and cut over the compatibility service
 
 1. Record the existing deployment IDs and release targets. Verify space for the candidate and retained rollback bundle, the host Java 17 executable in the unit, and availability of the loopback port. Recheck application baselines before the ingress change.
 2. Set `release` to the absolute path of the verified bundle. Stage the release pointer and unit as root. These commands leave the unit inactive on a first installation.

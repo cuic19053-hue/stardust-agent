@@ -168,10 +168,24 @@ class SupabaseStore:
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise RuntimeError("无法连接 Supabase 云端数据库。") from exc
 
-    def _service_rpc(self, function: str, payload: dict[str, Any]) -> Any:
+    @staticmethod
+    def _sealed_billing_rpc(function: str) -> bool:
         from .direct_engine import engine_only
-        if engine_only():
+        if not engine_only():
+            return False
+        from .direct_billing_broker import allows_ledger_rpc
+        if not allows_ledger_rpc(function):
             raise PermissionError("引擎的账务命令需通过 Spring。")
+        return True
+
+    def _service_rpc(self, function: str, payload: dict[str, Any]) -> Any:
+        sealed = self._sealed_billing_rpc(function)
+        payment = function == "workbench_grant_payment_credits"
+        card = sealed and not payment
+        if card:
+            owner = self._identity()["user_id"]
+            if payload.get("p_user_id", owner) != owner:
+                raise PermissionError("用户身份不匹配。")
         if function == "workbench_record_model_interaction":
             if not self.backend_secret:
                 raise RuntimeError("云端对话留存未配置服务端密钥。")
@@ -182,7 +196,7 @@ class SupabaseStore:
             })
             payload = {**payload, "p_server_secret": self.backend_secret}
             function = "workbench_backend_record_model_interaction"
-        elif self.service_role_key:
+        elif self.service_role_key and not (card and self.backend_secret):
             headers = {
                 "apikey": self.service_role_key,
                 "Authorization": f"Bearer {self.service_role_key}",
@@ -1204,7 +1218,10 @@ class SupabaseStore:
         return result
 
     def get_workbench_redemption_intent(self, intent_id: str, user_id: str) -> dict[str, Any] | None:
-        if not self.service_role_key and self.backend_secret:
+        sealed = self._sealed_billing_rpc("workbench_get_intent")
+        if sealed and user_id != self._identity()["user_id"]:
+            raise PermissionError("用户身份不匹配。")
+        if self.backend_secret and (sealed or not self.service_role_key):
             row = self._rpc_result(self._service_rpc(
                 "workbench_get_intent",
                 {"p_intent_id": intent_id, "p_user_id": user_id},

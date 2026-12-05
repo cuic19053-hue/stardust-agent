@@ -50,8 +50,13 @@ class DirectMaterialReview {
             ObjectNode args = JSON.objectNode().put("project_id",pid).put("mode","rules").put("key",key)
                     .put("fingerprint",fp).put("origin",origin).put("graph_version","proposal-review-cloud-v2")
                     .put("parent_id",parent);
-            ObjectNode params = JSON.objectNode().put("p_action","submit").put("p_secret",secret).set("p_args",args);
-            JsonNode run = db.rpc(CloudIdentity.token(auth),"proposal_review_api",params);
+            JsonNode run;
+            if (reviews.brokerEnabled()) {
+                run = reviews.savedReview(auth, args);
+            } else {
+                ObjectNode params = JSON.objectNode().put("p_action","submit").put("p_secret",secret).set("p_args",args);
+                run = db.rpc(CloudIdentity.token(auth),"proposal_review_api",params);
+            }
             if (run != null && run.path("id").isTextual() && run.path("status").isTextual())
                 return status(run.get("status").textValue()).put("run_id",run.get("id").textValue());
         } catch (ResponseStatusException unavailable) {

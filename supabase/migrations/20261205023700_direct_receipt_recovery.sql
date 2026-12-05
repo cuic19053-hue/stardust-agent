@@ -73,8 +73,14 @@ declare
 begin
   select pg_get_functiondef(oid) into strict definition from pg_proc
     where oid=routine and prosecdef and proconfig=array['search_path=""']
-      and encode(sha256(convert_to(prosrc,'UTF8')),'hex')=
-          'af2c94db2148b74eec81085c9816f8fa69e316162802ae3bfa87dec709e8eaba';
+      and encode(sha256(convert_to(prosrc,'UTF8')),'hex') in (
+          'af2c94db2148b74eec81085c9816f8fa69e316162802ae3bfa87dec709e8eaba',
+          'c52646a0cd12dd17cf9f577b3dc83fbd29cd5aa1738e695e395d7f8812cacdcc');
+  -- The second hash identifies the same SQL tokens with production whitespace.
+  if strpos(definition,marker)=0 or strpos(definition,'p_action in (''complete'',''defer'')')=0
+     or strpos(definition,'''invalid_key'',''incomplete_scan''')=0 then
+    raise exception 'Unexpected reconciliation definition';
+  end if;
   definition := replace(definition, 'p_action in (''complete'',''defer'')',
                                     'p_action in (''complete'',''defer'',''replay_direct'')');
   definition := replace(definition, '''invalid_key'',''incomplete_scan''',

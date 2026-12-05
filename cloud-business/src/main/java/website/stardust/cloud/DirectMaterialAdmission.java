@@ -45,7 +45,16 @@ class DirectMaterialAdmission {
         String target = body.has("target") ? text(body, "target", 0, 80) : "";
         String key = text(body, "idempotency_key", 1, 120);
         long revision = number(body, "revision", 0);
-        require(!body.hasNonNull("llm_config") || body.get("llm_config").isObject());
+        // The settings screen may submit its masked account view. Status flags are display-only.
+        if (body.get("llm_config") instanceof ObjectNode profile) {
+            for (String flag : Set.of("deepseek_ready", "has_api_key", "has_image_api_key")) {
+                if (profile.has(flag)) require(profile.remove(flag).isBoolean() && engine.brokerEnabled());
+            }
+        }
+        ObjectNode requestedConfig = body.hasNonNull("llm_config")
+                ? fields(body.get("llm_config"), "provider", "model", "base_url", "api_key",
+                        "image_model", "image_base_url", "image_api_key", "image_reuse_text")
+                : JSON.objectNode().put("provider", "preset");
         for (String flag : Set.of("confirm_paid", "allow_empty_draft"))
             require(!body.has(flag) || body.get(flag).isBoolean());
         ObjectNode project = data.project(auth, pid);
@@ -90,13 +99,23 @@ class DirectMaterialAdmission {
         boolean platform = false;
         if (model) {
             if (!body.path("confirm_paid").asBoolean()) throw DirectProjectStore.invalid("请明确确认本轮模型调用");
-            config = body.hasNonNull("llm_config")
-                    ? fields(body.get("llm_config"), "provider","model","base_url","api_key","image_model","image_base_url","image_api_key","image_reuse_text")
-                    : JSON.objectNode().put("provider", "preset");
+            config = requestedConfig;
             String provider = config.path("provider").asText("preset");
             require(Set.of("preset", "openai_compatible").contains(provider));
             platform = provider.equals("preset");
             if (platform) unavailableUnless(platformReady, "平台材料模型任务暂不可用");
+        }
+        String id = DirectProjectStore.newId();
+        String savedSnapshot = null;
+        if (model && !platform && engine.brokerEnabled()) {
+            // A chapter can reference the current owner's saved profile, never a client-supplied credential.
+            for (String keyField : Set.of("api_key", "image_api_key"))
+                require(!config.has(keyField) || config.get(keyField).isTextual() && config.get(keyField).textValue().isEmpty());
+            ObjectNode scope = DirectMaterialData.ids(pid).put("job_id", id).put("kind", kind).put("target", target);
+            JsonNode reply = engine.compute(auth, "chapter-model-params", scope);
+            fields(reply, "config_ciphertext");
+            savedSnapshot = text(reply, "config_ciphertext", 40, 32000);
+            config = null; // material-context computes the snapshot without handling any BYOK parameters.
         }
         var snapshot = data.source(auth, project, kind.equals("export") ? 200 : 30);
         snapshot.set("chunks", data.chunks(auth, pid));
@@ -114,7 +133,6 @@ class DirectMaterialAdmission {
                     || MaterialSkills.PERSONAL.contains(track) && !parsed.path("personal_section_needs_model").isBoolean())
                 throw SupabaseClient.unavailable();
         }
-        String id = DirectProjectStore.newId();
         String root = DirectMaterialStorage.root(owner, pid, id);
         snapshot.put("job_id", id).put("base_revision", revision).put("paid", model).put("platform", platform)
                 .put("input_snapshot", match(parsed, "input_snapshot", "[a-f0-9]{20}"))
@@ -122,7 +140,10 @@ class DirectMaterialAdmission {
         snapshot.set("spec", kind.equals("figure") ? parsed.get("spec") : null);
         if (model) {
             if (platform) snapshot.putObject("config").put("provider", "preset");
-            else snapshot.put("config_ciphertext", text(parsed, "config_ciphertext", 40, 32000));
+            else if (savedSnapshot != null) {
+                snapshot.putObject("config").put("provider", "saved_byok");
+                snapshot.put("config_ciphertext", savedSnapshot);
+            } else snapshot.put("config_ciphertext", text(parsed, "config_ciphertext", 40, 32000));
         }
         if (consent && parsed.has("private_retrieval")) {
             checkHits(snapshot.path("chunks"), parsed.get("private_retrieval"));
