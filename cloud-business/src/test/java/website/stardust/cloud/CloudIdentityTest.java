@@ -58,6 +58,16 @@ class CloudIdentityTest {
         }
     }
 
+    @Test void anOwnerSessionOrWorkerCannotAttestPersonalAdmission() throws Exception {
+        for (String credential : new String[]{"", "worker-only-local-test-credential-0123456789"}) {
+            api.perform(post("/v1/tasks/submit").header("X-Stardust-Business", credential)
+                    .header("Authorization", "Bearer signed-test-session").contentType("application/json")
+                    .content("{\"personal_section_needs_model\":false}"))
+                .andExpect(status().isForbidden());
+        }
+        Assertions.assertNull(received.get());
+    }
+
     @Test void serviceAndUserCredentialsAreIndependent() throws Exception {
         api.perform(post("/v1/session").header("Authorization", "Bearer signed-test-session"))
                 .andExpect(status().isForbidden());

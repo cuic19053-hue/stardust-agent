@@ -14,7 +14,6 @@ EnvironmentFile=/opt/stardust-cloud-business/current/release.env
 Environment=SPRING_CONFIG_IMPORT=configtree:%d/
 Environment=STARDUST_LISTEN_ADDRESS=127.0.0.1
 Environment=STARDUST_BUSINESS_PORT=18091
-Environment=STARDUST_BROKER_URL=https://agent.stardust.website
 LoadCredential=SUPABASE_URL:/etc/stardust-cloud-business/runtime/SUPABASE_URL
 LoadCredential=SUPABASE_PUBLISHABLE_KEY:/etc/stardust-cloud-business/runtime/SUPABASE_PUBLISHABLE_KEY
 LoadCredential=STARDUST_BUSINESS_SECRET:/etc/stardust-cloud-business/runtime/STARDUST_BUSINESS_SECRET

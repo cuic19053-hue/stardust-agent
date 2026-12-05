@@ -326,6 +326,12 @@ class Store:
                     created_at TEXT NOT NULL,
                     settled_at TEXT
                 );
+                CREATE TABLE IF NOT EXISTS workbench_direct_receipts (
+                    request_id TEXT PRIMARY KEY REFERENCES workbench_usage_events(request_id) ON DELETE CASCADE,
+                    provider_id TEXT NOT NULL UNIQUE,
+                    actual_micro_cny INTEGER NOT NULL CHECK (actual_micro_cny BETWEEN 0 AND 999999999999),
+                    review_only INTEGER NOT NULL CHECK (review_only IN (0,1))
+                );
                 CREATE INDEX IF NOT EXISTS idx_workbench_usage_user_created
                     ON workbench_usage_events(user_id, created_at DESC);
                 CREATE TABLE IF NOT EXISTS generation_jobs (
@@ -1763,6 +1769,48 @@ class Store:
                 (new_id(), user_id, -reserve_micro_cny, balance, request_id, model, request_id, now),
             )
             return {"status": "reserved", "duplicate": False, "balance_micro_cny": balance}
+
+    def capture_direct_receipt(self, user_id, request_id, amount, provider_id, review_only):
+        if not re.fullmatch(r"deepseek_[A-Za-z0-9_-]{1,100}", provider_id):
+            raise ValueError("无效的官方回执。")
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            event = db.execute(
+                """SELECT status,actual_micro_cny,provider_request_id FROM workbench_usage_events
+                   WHERE request_id=? AND user_id=? AND direct_fallback=1 AND api_key_id IS NULL
+                   AND model='deepseek-v4-flash'""", (request_id, user_id),
+            ).fetchone()
+            if event is None:
+                raise PermissionError("找不到本人直连预留。")
+            if event["status"] != "reserved" and (
+                event["status"] not in {"settled", "needs_review"}
+                or (event["actual_micro_cny"], event["provider_request_id"]) != (amount, provider_id)
+            ):
+                return "conflict"
+            db.execute(
+                """INSERT INTO workbench_direct_receipts
+                   (request_id,provider_id,actual_micro_cny,review_only) VALUES (?,?,?,?)
+                   ON CONFLICT DO NOTHING""", (request_id, provider_id, amount, review_only),
+            )
+            saved = db.execute(
+                "SELECT provider_id,actual_micro_cny,review_only FROM workbench_direct_receipts WHERE request_id=?",
+                (request_id,),
+            ).fetchone()
+            return "saved" if saved and tuple(saved) == (provider_id, amount, review_only) else "conflict"
+
+    def replay_direct_receipts(self, user_id, limit=20):
+        with self.connect() as db:
+            rows = db.execute(
+                """SELECT d.request_id,d.actual_micro_cny,d.provider_id FROM workbench_direct_receipts d
+                   JOIN workbench_usage_events e USING(request_id)
+                   WHERE e.user_id=? AND e.status='reserved' AND d.review_only=0
+                   ORDER BY e.created_at LIMIT ?""", (user_id, max(1, min(limit, 20))),
+            ).fetchall()
+        for row in rows:
+            try:
+                self.settle_workbench_usage(*row)
+            except (RuntimeError, ValueError, sqlite3.Error):
+                logging.getLogger(__name__).warning("Local direct receipt pending request_id=%s", row["request_id"])
 
     def switch_workbench_to_direct(self, user_id, request_id, key_id):
         with self.connect() as db:

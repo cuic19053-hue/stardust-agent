@@ -82,6 +82,14 @@ jobs:
           "$chrome" --version
           STARDUST_TEST_CHROME="$chrome" uv run --no-sync python -m pytest business/tests -q -rs
 
+      - name: 验收 35 个云端赛道的 Java 受理、Worker 生成和本人 Word 下载
+        timeout-minutes: 15
+        run: |
+          docker pull postgres:15-alpine
+          docker pull postgrest/postgrest:v13.0.7
+          uv run --no-sync python -u scripts/test_cloud_all_tracks.py
+          RUN_CLOUD_USER_METER_TESTS=1 uv run --no-sync python -m pytest tests/test_cloud_user_meter.py -q
+
   docs-and-tests:
     name: 文档一致性与测试
     runs-on: ubuntu-24.04
@@ -179,9 +187,9 @@ jobs:
           docker pull postgres:15-alpine
           RUN_POSTGRES_POLICY_TESTS=1 uv run --no-sync python -m pytest \
             tests/test_material_postgres.py tests/test_cloud_tasks.py tests/test_java_submission_capability.py tests/test_innovation_request_recovery.py \
-            tests/test_observability_postgres.py \
+            tests/test_registered_material_postgres.py tests/test_observability_postgres.py \
             tests/test_trial_policy_postgres.py \
-            tests/test_workbench_reconciliation_postgres.py \
+            tests/test_workbench_reconciliation_postgres.py tests/test_direct_receipt_recovery.py \
             tests/test_user_model_config.py -q
 
   model-quality:

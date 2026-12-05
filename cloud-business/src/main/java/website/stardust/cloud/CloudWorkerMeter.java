@@ -20,12 +20,12 @@ import org.springframework.web.server.ResponseStatusException;
 class CloudWorkerMeter {
     private final SupabaseClient client;
     private final String relaySecret;
-    private final CloudDatabaseBroker broker;
+    private final String meterCapability;
 
-    CloudWorkerMeter(SupabaseClient client, CloudDatabaseBroker broker,
+    CloudWorkerMeter(SupabaseClient client, @Value("${STARDUST_JAVA_SUBMISSION_SECRET}") String meterCapability,
                     @Value("${STARDUST_BUSINESS_SECRET}") String relaySecret) {
         this.client = client;
-        this.broker = broker;
+        this.meterCapability = meterCapability;
         this.relaySecret = relaySecret;
     }
 
@@ -72,29 +72,25 @@ class CloudWorkerMeter {
             boolean image = "figure".equals(context.path("kind").asText()) &&
                 "gpt".equals(payload.path("spec").path("renderer").asText());
             boolean text = Set.of("section", "outline", "plan").contains(context.path("kind").asText());
-            if (action.equals("switch")) {
-                require(text);
-                ObjectNode switchArgs = dbArgs.deepCopy();
-                switchArgs.put("owner_id", context.path("owner_id").asText());
-                return broker.switchHold(secret, switchArgs);
-            }
-            require(image && "gpt-image-2".equals(args.path("model").asText()) ||
+            if (action.equals("switch")) require(text);
+            else require(image && "gpt-image-2".equals(args.path("model").asText()) ||
                 text && "deepseek-v4-flash".equals(args.path("model").asText()));
         }
         // The final mutation checks the lease, call budget and request membership while holding the row lock.
         JsonNode result;
         try {
-            if (action.equals("reserve")) {
-                ObjectNode params = JSON.objectNode().put("p_secret", secret);
-                params.set("p_args", dbArgs);
-                result = client.rpc(client.publicKey(), "material_worker_reserve_once", params);
-            } else {
-                result = queue(client, secret, action, dbArgs);
-            }
+            ObjectNode params = JSON.objectNode().put("p_worker", secret).put("p_java", meterCapability)
+                .put("p_action", action);
+            params.set("p_args", dbArgs);
+            result = client.rpc(client.publicKey(), "material_java_worker_meter", params);
         } catch (ResponseStatusException e) {
             if (action.equals("reserve") && e.getStatusCode().value() == 409 && "可用积分不足".equals(e.getReason()))
                 throw new ResponseStatusException(HttpStatus.PAYMENT_REQUIRED, "积分不足");
             throw e;
+        }
+        if (action.equals("switch")) {
+            if (result == null || !result.isBoolean()) throw SupabaseClient.unavailable();
+            return result;
         }
         String status = result == null ? "" : result.path("status").asText();
         if (action.equals("reserve") && (!status.equals("reserved") || !result.path("duplicate").isBoolean()

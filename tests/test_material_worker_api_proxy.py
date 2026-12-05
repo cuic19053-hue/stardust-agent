@@ -478,10 +478,18 @@ def test_worker_fallback_requires_definite_primary_rejection(api, monkeypatch, g
     from proposal.workflow import AgenticWorkflowEngine, CriticResponse, ProjectBlackboard
 
     client, _, _ = api
-    calls = setup_proxy(monkeypatch, {
+    calls = []
+    context = {
         "id": JOB_ID, "project_id": PROJECT_ID, "owner_id": OWNER_ID,
         "kind": kind, "payload": {"paid": True, "platform": True},
-    })
+    }
+    monkeypatch.setattr(app, "CLOUD_MODE", True)
+    monkeypatch.setenv("MATERIAL_PLATFORM_JOBS_READY", "true")
+    monkeypatch.setenv("STARDUST_BUSINESS_URL", "https://business.invalid")
+    monkeypatch.setenv("STARDUST_BUSINESS_SECRET", "fixture-business-secret-for-worker-proof")
+    monkeypatch.setenv("SUPABASE_URL", "https://ledger.invalid")
+    monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY", "fixture-public")
+    monkeypatch.setenv("WORKBENCH_BACKEND_SECRET", "fixture-backend")
     monkeypatch.setattr(app, "_platform_bundle_ready", lambda **kw: True)
     monkeypatch.setenv("WOPALLY_MODEL_BASE_URL", "https://api.wopally.cn/v1")
     monkeypatch.setenv("WOPALLY_WORKBENCH_API_KEY", "relay-test")
@@ -492,6 +500,7 @@ def test_worker_fallback_requires_definite_primary_rejection(api, monkeypatch, g
 
     def gateway(req, **kwargs):
         assert req.get_header("Authorization") == "Bearer relay-test"
+        calls.append(("primary", {"marker": req.get_header("User-agent")}))
         if gateway_status == "read_timeout":
             class Stalled(io.BytesIO):
                 def read(self, *args):
@@ -500,16 +509,29 @@ def test_worker_fallback_requires_definite_primary_rejection(api, monkeypatch, g
         error = b'{"error":{"message":"Service temporarily unavailable","type":"api_error"}}'
         raise urllib.error.HTTPError(req.full_url, gateway_status, "busy", {}, io.BytesIO(error))
 
-    def switch(self, owner, request_id, key_id):
-        assert owner == OWNER_ID and key_id == 17
-        self.bridge.worker_rpc("switch", request_id=request_id)
-        return True
+    def java(path, data, *, token):
+        assert token == WORKER_SECRET and data["id"] == JOB_ID and data["lease"] == LEASE
+        action = path.removeprefix("/v1/worker/")
+        calls.append((action, data))
+        if action == "context":
+            return context
+        if action == "interaction":
+            return {"ok": True}
+        assert data["proof"]
+        if action == "switch":
+            assert data["api_key_id"] == 17
+            return True
+        return {"status": {"reserve": "reserved", "settle": "settled"}[action]}
 
-    def settle(self, request_id, amount, provider_id):
-        self.bridge.worker_rpc("settle", request_id=request_id, amount=amount, provider_id=provider_id)
-        return {"status": "settled"}
+    def capture(req, *, timeout):
+        assert req.full_url == "https://ledger.invalid/rest/v1/rpc/workbench_capture_direct_receipt"
+        assert req.get_header("Authorization") == "Bearer fixture-public"
+        data = json.loads(req.data)
+        calls.append(("capture", data))
+        return io.BytesIO(b'"saved"')
 
     def official(req, timeout):
+        calls.append(("official", {}))
         assert gateway_status == 429
         assert req.full_url == "https://api.deepseek.com/chat/completions"
         assert req.get_header("Authorization") == "Bearer official-test"
@@ -530,8 +552,8 @@ def test_worker_fallback_requires_definite_primary_rejection(api, monkeypatch, g
         }).encode())
 
     monkeypatch.setattr(app, "wopally_urlopen", gateway)
-    monkeypatch.setattr(app.MaterialWorkerMeterStore, "switch_workbench_to_direct", switch)
-    monkeypatch.setattr(app.MaterialWorkerMeterStore, "settle_workbench_usage", settle)
+    monkeypatch.setattr(app.cloud_business, "call", java)
+    monkeypatch.setattr("proposal.direct_receipt_recovery.supabase_urlopen", capture)
     monkeypatch.setattr(urllib.request, "build_opener", lambda *_: SimpleNamespace(open=official))
     messages = AgenticWorkflowEngine(lambda *_: "")._build_critic_prompt(
         "研究方法", "核实计划和证据", "计划匿名计数。", {}, ProjectBlackboard(project_name="测试"))
@@ -541,20 +563,30 @@ def test_worker_fallback_requires_definite_primary_rejection(api, monkeypatch, g
         body = {"messages": [{"role": "user", "content": "起草测试材料"}]}
     result = client.post("/api/material/internal/model", headers=auth_headers(),
                          json={"job_id": JOB_ID, "lease": LEASE, "request_body": body})
-    money = [(action, data) for action, data in calls if action in {"reserve", "switch", "refund", "settle"}]
+    sequence = [action for action, _ in calls]
+    assert sequence[:4] == ["context", "reserve", "interaction", "primary"]
+    request_id = calls[1][1]["request_id"]
+    assert calls[1][1]["api_key_id"] == 17 and calls[2][1]["status"] == "started"
+    assert calls[3][1]["marker"] == "StardustWorkbench/" + request_id
     if gateway_status != 429:
         assert result.status_code == 502
-        assert [action for action, _ in money] == ["reserve"]
-        assert money[0][1]["api_key_id"] == 17
-        records = [data for action, data in calls if action == "record_model_interaction"]
-        assert records[-1]["status"] == "unknown" and records[-1]["request_id"] == money[0][1]["request_id"]
+        assert sequence[4:] == ["interaction"]
+        assert calls[-1][1]["status"] == "unknown" and calls[-1][1]["request_id"] == request_id
         return
     assert result.status_code == 200
     assert "x-material-usage-request-id" not in result.headers
-    assert [action for action, _ in money] == ["reserve", "switch", "settle"]
-    assert len({row["request_id"] for _, row in money}) == 1
-    assert money[-1][1] == {"request_id": money[0][1]["request_id"], "amount": 968,
-                            "provider_id": "deepseek_test-receipt"}
+    assert sequence[4:] == ["switch", "official", "capture", "settle", "interaction"]
+    assert calls[4][1]["request_id"] == request_id
+    assert calls[6][1] == {
+        "p_request": request_id, "p_owner": OWNER_ID, "p_kind": "material", "p_job": JOB_ID,
+        "p_backend": "fixture-backend", "p_worker": WORKER_SECRET, "p_review_only": False,
+        "p_amount": 968, "p_provider": "deepseek_test-receipt",
+    }
+    settlement = calls[7][1]
+    assert (settlement["request_id"], settlement["amount"], settlement["provider_id"]) == (
+        request_id, 968, "deepseek_test-receipt",
+    )
+    assert calls[-1][1]["status"] == "completed" and calls[-1][1]["request_id"] == request_id
 
 
 def test_java_insufficient_balance_stops_before_inference(api, monkeypatch):

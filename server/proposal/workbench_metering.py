@@ -153,8 +153,8 @@ class WorkbenchMeter:
             verified = self._direct_receipt(request_id, direct_response)
             if verified is not None:
                 amount, receipt = verified
-                logger.warning("Unusable direct result pending review request_id=%s provider_id=%s actual_micro_cny=%d",
-                               request_id, receipt, amount)
+                if self._capture_direct(request_id, amount, receipt, review_only=True):
+                    logger.warning("Unusable direct result awaiting review request_id=%s", request_id)
 
     @staticmethod
     def _direct_receipt(request_id: str, response: dict[str, Any]) -> tuple[int, str] | None:
@@ -165,11 +165,32 @@ class WorkbenchMeter:
                      level="warning", usage_request_id=request_id, code="DIRECT_USAGE_UNCONFIRMED")
             return None
 
+    def _capture_direct(self, request_id, amount, receipt, *, review_only):
+        code = "DIRECT_RECEIPT_WRITE_UNCONFIRMED"
+        for _ in range(2):
+            try:
+                status = self.store.capture_direct_receipt(
+                    self.user_id, request_id, amount, receipt, review_only,
+                )
+            except (RuntimeError, ValueError, OSError, sqlite3.Error):
+                continue
+            if status == "saved":
+                return True
+            if status == "conflict":
+                code = "DIRECT_RECEIPT_CONFLICT"
+                break
+        logger.error("Direct receipt requires operator attention request_id=%s code=%s", request_id, code)
+        obs.emit("billing.reconciliation_pending", stage="direct_receipt", status="pending",
+                 level="error", usage_request_id=request_id, code=code)
+        return False
+
     def settle_direct(self, request_id: str, response: dict[str, Any]) -> None:
         verified = self._direct_receipt(request_id, response)
         if verified is None:
             return
         amount, receipt = verified
+        if not self._capture_direct(request_id, amount, receipt, review_only=False):
+            return
         # Retrying an acknowledged provider receipt is idempotent, including
         # a database commit whose HTTP response was lost. Never replay inference.
         for _ in range(2):
@@ -181,10 +202,7 @@ class WorkbenchMeter:
                     return
             except (RuntimeError, ValueError, OSError, AttributeError, sqlite3.Error):
                 pass
-        # The official API has no per-request usage lookup. Keep the verified
-        # receipt in the server log for recovery, without logging any content.
-        logger.error("Direct receipt pending request_id=%s provider_id=%s actual_micro_cny=%d",
-                     request_id, receipt, amount)
+        logger.warning("Saved direct receipt awaiting reconciliation request_id=%s", request_id)
         obs.emit("billing.reconciliation_pending", stage="direct_receipt", status="pending",
                  level="warning", usage_request_id=request_id, code="BILLING_LEDGER_UNAVAILABLE")
 

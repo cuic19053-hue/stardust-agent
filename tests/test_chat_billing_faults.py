@@ -470,4 +470,7 @@ def test_official_failure_after_rate_limit(tmp_path, monkeypatch, caplog, outcom
         row, = db.execute("select request_id, direct_fallback, status from workbench_usage_events")
         assert (row["direct_fallback"], row["status"]) == (1, expected_status)
     if outcome == "empty_with_receipt":
-        assert row["request_id"] in caplog.text and "deepseek_fixture-blank" in caplog.text
+        with store.connect() as db:
+            saved = db.execute("select request_id,provider_id,review_only from workbench_direct_receipts").fetchone()
+        assert tuple(saved) == (row["request_id"], "deepseek_fixture-blank", 1)
+        assert row["request_id"] in caplog.text and "deepseek_fixture-blank" not in caplog.text

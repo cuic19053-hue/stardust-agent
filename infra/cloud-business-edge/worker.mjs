@@ -4,6 +4,7 @@ const PREFIX = "/stardust-business/v1/";
 const MAX_BYTES = 16 * 1024 * 1024;
 const ROUTES = new Set([
   "session", "auth/exchange", "accounts/balance",
+  ...["consume-trial", "refund-trial", "reserve", "settle", "refund", "switch"].map(op => "accounts/meter/" + op),
   ...["create", "list", "get", "update", "amend", "delete"].map(op => "projects/" + op),
   ...["list", "find", "get", "cancel", "submit", "result", "apply"].map(op => "tasks/" + op),
   ...["claim", "heartbeat", "checkpoint", "finish", "context", "byok", "interaction",

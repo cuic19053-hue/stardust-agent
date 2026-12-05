@@ -1235,6 +1235,8 @@ def get_user_balance(request: Request) -> dict[str, Any]:
             CLOUD_MODE
             and os.environ.get("BILLING_BACKGROUND_RECONCILIATION", "").lower() == "true"
         )
+        if not CLOUD_MODE:
+            store.replay_direct_receipts(user_id)
         if _platform_bundle_ready() and not background_ready:
             for pending in store.pending_workbench_usage(user_id):
                 if pending.get("api_key_id") != int(os.environ["WOPALLY_WORKBENCH_API_KEY_ID"]):

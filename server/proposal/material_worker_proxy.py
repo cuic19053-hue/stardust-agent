@@ -154,6 +154,12 @@ class MaterialWorkerMeterStore:
     def __init__(self, bridge: MaterialWorkerBridge):
         self.bridge = bridge
 
+    def capture_direct_receipt(self, user_id, request_id, amount, provider_id, review_only):
+        from .direct_receipt_recovery import capture_cloud
+        return capture_cloud(self.bridge.supabase_url, self.bridge.publishable_key, user_id,
+                             request_id, amount, provider_id, review_only, kind="material",
+                             job=self.bridge.job_id, worker=self.bridge.secret)
+
     def switch_workbench_to_direct(self, user_id, request_id, key_id):
         if cloud_business.enabled():
             return self.bridge._java("switch", request_id=request_id, api_key_id=key_id) is True

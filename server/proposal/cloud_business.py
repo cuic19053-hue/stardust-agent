@@ -27,7 +27,7 @@ _client = httpx.Client(
 atexit.register(_client.close)
 
 
-def call(path: str, payload: dict, *, token: str | None = None):
+def call(path: str, payload: dict, *, token: str | None = None, timeout: float | None = None):
     base = os.environ.get("STARDUST_BUSINESS_URL", "").rstrip("/")
     secret = os.environ.get("STARDUST_BUSINESS_SECRET", "")
     url = urlsplit(base)
@@ -40,7 +40,8 @@ def call(path: str, payload: dict, *, token: str | None = None):
     if token:
         headers["Authorization"] = "Bearer " + token
     try:
-        response = _client.post(base + path, json=payload, headers=headers)
+        response = _client.post(base + path, json=payload, headers=headers,
+                                timeout=timeout if timeout is not None else httpx.USE_CLIENT_DEFAULT)
         if response.status_code >= 300:
             # The server returns curated errors; never expose upstream diagnostics.
             status = response.status_code if 400 <= response.status_code < 500 else 503

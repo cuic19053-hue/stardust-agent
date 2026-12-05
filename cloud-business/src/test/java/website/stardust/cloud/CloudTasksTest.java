@@ -195,8 +195,7 @@ class CloudTasksTest {
     }
 
     @Test void largeSnapshotPassesDirectlyToScopedRpcWithOnlyTheNewCapability() {
-        CloudDatabaseBroker actual = new CloudDatabaseBroker(client,new ObjectMapper(),"j".repeat(32),"v".repeat(32),
-            "https://agent.stardust.website");
+        CloudDatabaseBroker actual = new CloudDatabaseBroker(client, new ObjectMapper(), "j".repeat(32), "v".repeat(32));
         ObjectNode args = submission("method","方法");
         ((ObjectNode)args.at("/payload/project")).put("description","a".repeat(5_000_000));
         when(client.rpc(eq("jwt"),eq("material_admit_innovation_job"),any())).thenReturn(JSON.objectNode().put("id",ID));

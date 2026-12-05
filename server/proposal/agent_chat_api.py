@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
+from . import cloud_business
 from .agent_journal import AgentJournal, JournalConflict, active_journal
 from .review_runs import digest
 
@@ -15,6 +16,18 @@ def trial_operation(store, user_id):
     journal = active_journal.get()
     if journal:
         journal.trial_user_id = user_id
+        if journal.cloud and cloud_business.enabled():
+            idx, step = journal.begin("trial", {}, keyed_trial=True)
+            if step["cached"]:
+                return step["result"]
+            # The fenced DB journal saves this allocation ID before the debit,
+            # including when the debit commits but its HTTP reply is lost.
+            operation_id = step.get("trial_operation_id")
+            if not isinstance(operation_id, str) or not operation_id:
+                raise JournalConflict("试用扣次编号尚未确认。")
+            remaining = store.consume_free_chat(user_id, operation_id)
+            journal.record(idx, remaining)
+            return remaining
         return journal.execute("trial", {}, lambda: store.consume_free_chat(user_id))
     return store.consume_free_chat(user_id)
 

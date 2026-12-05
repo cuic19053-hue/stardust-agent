@@ -9,8 +9,6 @@ from zipfile import ZipFile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 ARTIFACT = ROOT / "cloud-business/target/cloud-business.jar"
-WORKER_FILES = ("server/material_worker.py", "server/proposal/material_jobs.py",
-                "server/proposal/cloud_business.py")
 
 
 def git(*args):
@@ -40,10 +38,11 @@ def verify_jar(path):
         # A previous JAR used the primary key on the worker and needed sealed Vercel settings.
         app_config = b"\n".join(jar.read(name) for name in jar.namelist()
                                 if name.startswith("BOOT-INF/classes/") and not name.endswith("/"))
-        for setting in (b"STARDUST_BUSINESS_WORKER_SECRET", b"STARDUST_BROKER_URL",
-                        b"STARDUST_JAVA_SUBMISSION_SECRET"):
+        for setting in (b"STARDUST_BUSINESS_WORKER_SECRET", b"STARDUST_JAVA_SUBMISSION_SECRET"):
             if setting not in app_config:
                 raise SystemExit("JAR predates the approved credential contract. Rebuild the module.")
+        if b"material_java_worker_meter" not in app_config:
+            raise SystemExit("JAR predates the Java material metering RPC. Rebuild the module.")
         sealed = (b"${MATERIAL_SUBMIT_SECRET", b"${WORKBENCH_BACKEND_SECRET",
                   b"${WOPALLY_WORKBENCH_API_KEY_ID", b"${WOPALLY_REVIEW_STANDBY_KEY_ID")
         if any(setting in app_config for setting in sealed):
@@ -57,7 +56,7 @@ def main():
         raise SystemExit("Build cloud-business/target/cloud-business.jar locally with Java 21 first.")
     commit = git("rev-parse", "HEAD")
     dirty = git("status", "--porcelain", "--untracked-files=all", "--",
-                "cloud-business", "infra/cloud-business", *WORKER_FILES)
+                "cloud-business", "infra/cloud-business")
     source = commit + ("-dirty" if dirty else "")
     dist = HERE / "dist"
     dist.mkdir(exist_ok=True)
@@ -71,10 +70,6 @@ def main():
         for name in ("stardust-cloud-business.service", "journald.conf", "init-runtime.py",
                      "nginx-location.conf", "smoke.py"):
             shutil.copyfile(HERE / name, stage / name)
-        for name in WORKER_FILES:
-            path = stage / "worker" / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / name, path)
         (stage / "release.env").write_text(f"STARDUST_SOURCE_COMMIT={source}\n")
         sums = stage / "SHA256SUMS"
         files = sorted(p.relative_to(stage) for p in stage.rglob("*") if p.is_file())

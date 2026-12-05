@@ -39,12 +39,13 @@ test("Worker entry point preserves the Spring 402 from a single origin request",
   assert.equal(upstream.mock.callCount(), 1);
 });
 
-test("27 current Spring POST routes retain the exact path", async () => {
+test("33 current Spring POST routes retain the exact path", async () => {
   const paths = ["session", "auth/exchange", "accounts/balance",
+    ..."consume-trial refund-trial reserve settle refund switch".split(" ").map(k => "accounts/meter/"+k),
     ..."create list get update amend delete".split(" ").map(k => "projects/"+k),
     ..."list find get cancel submit result apply".split(" ").map(k => "tasks/"+k),
     ..."claim heartbeat checkpoint finish context byok interaction reserve settle refund switch".split(" ").map(k => "worker/"+k)];
-  assert.equal(paths.length, 27);
+  assert.equal(paths.length, 33);
   for (const route of paths) {
     let count = 0;
     const res = await relay(request(route), async (url, init) => {

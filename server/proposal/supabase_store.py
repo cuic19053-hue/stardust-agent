@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from copy import deepcopy
 import hashlib
+import hmac
 import os
 import re
 import shutil
@@ -1036,19 +1037,53 @@ class SupabaseStore:
             "updated_at": None,
         }
 
-    def consume_free_chat(self, user_id: str) -> int:
+    def _user_meter(self, action: str, **fields) -> Any:
+        identity = self._identity()
+        message = "\n".join(["user-meter-v1", action, identity["user_id"],
+                             *(f"{key}={fields[key]}" for key in sorted(fields))])
+        proof = hmac.new(os.environ.get("STARDUST_BUSINESS_SECRET", "").encode(),
+                         message.encode(), hashlib.sha256).hexdigest()
+        timeout = 4 if action == "switch" else 20
+        if action == "settle" and os.environ.get("BILLING_BACKGROUND_RECONCILIATION", "").lower() == "true":
+            timeout = 2
+        try:
+            return cloud_business.call(f"/v1/accounts/meter/{action}", {**fields, "proof": proof},
+                                       token=identity["access_token"], timeout=timeout)
+        except cloud_business.CloudBusinessError as exc:
+            if action == "reserve" and exc.status == 402:
+                raise InsufficientCreditsError("积分不足。请兑换卡密或切换自带 API Key。") from exc
+            raise
+
+    def consume_free_chat(self, user_id: str, operation_id: str | None = None) -> int:
         identity = self._identity()
         if str(user_id) != identity["user_id"]:
             raise PermissionError("用户身份不匹配。")
+        if cloud_business.enabled():
+            # The request identity is shared with its streaming continuation.
+            if operation_id is None:
+                operation_id = identity.setdefault("trial_operation_id", new_id())
+            remaining = self._user_meter("consume-trial", operation_id=operation_id)
+            if type(remaining) is not int or not -1 <= remaining <= 3:
+                raise RuntimeError("云端试用额度回执无效。")
+            return remaining
         if self.get_workbench_credit_balance(user_id)["free_chat_count"] <= 0:
             return -1
         res = self._service_rpc("workbench_consume_free_chat", {"p_user_id": user_id})
         return int(res) if res is not None else -1
 
-    def refund_free_chat(self, user_id: str) -> int:
+    def refund_free_chat(self, user_id: str, operation_id: str | None = None) -> int:
         identity = self._identity()
         if str(user_id) != identity["user_id"]:
             raise PermissionError("用户身份不匹配。")
+        if cloud_business.enabled():
+            if operation_id is None:
+                operation_id = identity.get("trial_operation_id")
+            if operation_id is None:
+                raise RuntimeError("未找到本次试用扣次记录。")
+            remaining = self._user_meter("refund-trial", operation_id=operation_id)
+            if type(remaining) is not int or not 0 <= remaining <= 3:
+                raise RuntimeError("云端试用额度回执无效。")
+            return remaining
         if not self.get_workbench_credit_balance(user_id).get("trial_eligible"):
             return 0
         res = self._service_rpc("workbench_refund_free_chat", {"p_user_id": user_id})
@@ -1200,7 +1235,19 @@ class SupabaseStore:
             {"p_intent_id": intent_id, "p_status": status, "p_safe_message": safe_message[:240]},
         )
 
+    def capture_direct_receipt(self, user_id, request_id, amount, provider_id, review_only):
+        from .direct_receipt_recovery import capture_cloud
+        identity = self._identity()
+        if user_id != identity["user_id"]:
+            raise PermissionError("用户身份不匹配。")
+        return capture_cloud(self.project_url, self.publishable_key, user_id, request_id, amount,
+                             provider_id, review_only, token=identity["access_token"])
+
     def switch_workbench_to_direct(self, user_id, request_id, key_id):
+        if str(user_id) != self._identity()["user_id"]:
+            raise PermissionError("用户身份不匹配。")
+        if cloud_business.enabled():
+            return self._user_meter("switch", request_id=request_id, api_key_id=key_id) is True
         return switch_cloud_hold(user_id, request_id, key_id)
 
     def reserve_workbench_usage(
@@ -1210,6 +1257,14 @@ class SupabaseStore:
         identity = self._identity()
         if str(user_id) != identity["user_id"]:
             raise PermissionError("用户身份不匹配。")
+        if cloud_business.enabled():
+            result = self._rpc_result(self._user_meter(
+                "reserve", request_id=request_id, model=model, api_key_id=api_key_id,
+                reserved_micro_cny=reserve_micro_cny,
+            ))
+            if result.get("status") != "reserved" or result.get("duplicate") is not False:
+                raise RuntimeError("云端积分预留未确认。")
+            return result
         return self._rpc_result(
             self._service_rpc(
                 "workbench_reserve_usage",
@@ -1226,6 +1281,11 @@ class SupabaseStore:
     def settle_workbench_usage(
         self, request_id: str, actual_micro_cny: int, provider_request_id: str = ""
     ) -> dict[str, Any]:
+        if cloud_business.enabled():
+            return self._rpc_result(self._user_meter(
+                "settle", request_id=request_id, actual_micro_cny=actual_micro_cny,
+                provider_request_id=provider_request_id,
+            ))
         return self._rpc_result(
             self._service_rpc(
                 "workbench_settle_usage",
@@ -1281,6 +1341,8 @@ class SupabaseStore:
         ])
 
     def refund_workbench_usage(self, request_id: str, reason: str = "provider_error") -> dict[str, Any]:
+        if cloud_business.enabled():
+            return self._rpc_result(self._user_meter("refund", request_id=request_id, reason=reason))
         return self._rpc_result(
             self._service_rpc(
                 "workbench_refund_usage",
