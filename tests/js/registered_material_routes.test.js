@@ -58,3 +58,15 @@ test("local Java chapter scope and existing material receipts survive the catalo
   pilot.pendingJob = () => ({ jobId: "accepted" });
   assert.equal(await ui.shouldUseMaterialJob("p", "section", "one"), true);
 });
+
+test("direct Spring tracks keep new tasks on the durable route when the worker is offline", async () => {
+  const { state, ui } = workbench();
+  state.authConfig = { direct_spring: true };
+  for (const skill of skills) {
+    state.project.state.skill_id = skill.id;
+    state.project.material = { enabled: true };
+    assert.equal(await ui.shouldUseMaterialJob("p", "section", "one"), true);
+    state.project.material.enabled = false;
+    await assert.rejects(ui.shouldUseMaterialJob("p", "outline"), /任务服务尚未就绪/);
+  }
+});

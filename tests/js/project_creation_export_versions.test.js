@@ -10,7 +10,7 @@ const context = vm.createContext({
   require, __dirname: dirname(harnessFile), Headers, AbortController, Blob, TextEncoder, TextDecoder, URL,
 });
 const setup = original.slice(0, original.indexOf("\nconst doc = {"))
-  .replace("exportDoc, fetchExportBlob,", "completeProjectCreation, openUsageDialog, exportDoc, fetchExportBlob,");
+  .replace("exportDoc, fetchExportBlob,", "completeProjectCreation, generateWorkbenchImage, openUsageDialog, exportDoc, fetchExportBlob,");
 vm.runInContext(setup + "\nglobalThis.makeHarness = harness;", context);
 
 function ready() {
@@ -86,4 +86,54 @@ test("usage report treats project and model strings as text", async () => {
   const cells = h.element("#usageTableBody").children[0].children;
   assert.equal(cells[1].textContent, malicious);
   assert.equal(cells[3].textContent, malicious);
+});
+
+test("image generation preserves the intent across response loss and reopened tabs, then rotates on success", async () => {
+  const first = ready();
+  const next = ready();
+  next.context.localStorage = first.context.localStorage;
+  const keys = [];
+  for (const h of [first, next]) {
+    h.ui.state.authConfig = { direct_spring: true };
+    h.ui.state.authSession = { user: { id: "owner" } };
+    h.element("#workbenchImagePrompt").value = "一幅用于测试的项目图";
+    h.ui.setApi(async (url, options) => {
+      assert.ok(url.endsWith("/images/generate"));
+      const key = JSON.parse(options.body).idempotency_key;
+      keys.push(key);
+      if (keys.length === 1) throw Object.assign(new Error("结果待核对"), { status: 503 });
+      return { diagram: { id: key, title: "项目图", nodes: [] } };
+    });
+  }
+  await first.ui.generateWorkbenchImage();
+  assert.equal(first.element("#workbenchImageStatus").hidden, false);
+  assert.ok(first.element("#workbenchImageStatus").textContent.includes(keys[0]));
+  next.ui.state.project.diagrams = [{ id: keys[0] }];
+  await next.ui.generateWorkbenchImage();
+  assert.equal(keys[0], keys[1]);
+  assert.equal(next.ui.state.project.diagrams.length, 1);
+  assert.equal(next.element("#workbenchImageStatus").hidden, true);
+  await next.ui.generateWorkbenchImage();
+  assert.notEqual(keys[1], keys[2]);
+  assert.equal(next.ui.state.project.diagrams.length, 2);
+});
+
+test("leaving the project before an image response preserves its recoverable intent", async () => {
+  const h = ready();
+  const original = h.ui.state.project;
+  const keys = [];
+  h.ui.state.authConfig = { direct_spring: true };
+  h.ui.state.authSession = { user: { id: "owner" } };
+  h.element("#workbenchImagePrompt").value = "切换项目前的同一张配图";
+  h.ui.setApi(async (_, options) => {
+    keys.push(JSON.parse(options.body).idempotency_key);
+    if (keys.length === 1) h.ui.state.project = { id: "other", diagrams: [] };
+    return { diagram: { id: "same-result", nodes: [] } };
+  });
+  await h.ui.generateWorkbenchImage();
+  assert.equal(h.ui.state.project.diagrams.length, 0);
+  h.ui.state.project = original;
+  await h.ui.generateWorkbenchImage();
+  assert.equal(keys[0], keys[1]);
+  assert.equal(h.ui.state.project.diagrams.length, 1);
 });

@@ -8,6 +8,15 @@ from .supabase_http import supabase_urlopen
 
 def capture_cloud(url, key, owner, request_id, amount, provider_id, review_only, *,
                   token=None, kind="user", job="", worker=""):
+    from .direct_engine import engine_only
+    if engine_only():
+        from . import cloud_business
+        fields = {"request_id": request_id, "amount": amount, "provider_id": provider_id, "review_only": review_only}
+        if kind == "user":
+            return cloud_business.call("/v1/engine/receipt", fields, token=token)
+        if kind not in {"material", "review"}:
+            raise ValueError("Invalid receipt scope")
+        return cloud_business.call("/v1/worker/receipt/" + kind, {**fields, "id": job, "owner": owner}, token=worker)
     backend = os.environ.get("WORKBENCH_BACKEND_SECRET", "")
     if not backend:
         raise RuntimeError("Receipt writer unavailable")

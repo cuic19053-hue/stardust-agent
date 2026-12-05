@@ -160,11 +160,11 @@ def build_plan(project):
             "impacts": impacts, "manual": manual}, sections
 
 
-def apply_plan(store, project, token):
+def confirmed_plan(project, token):
     state = dict(project["state"])
     history = list(state.get(HISTORY, []))
     if history and history[-1]["token"] == token:
-        return history[-1]
+        return history[-1], {}
     plan, sections = build_plan(project)
     if not plan or plan["token"] != token:
         raise MaterialConflict("口述、事实或章节已经变化，请重新预览。")
@@ -184,6 +184,11 @@ def apply_plan(store, project, token):
     record = {k: plan[k] for k in ("token", "quote", "changes", "previous", "manual")}
     record["sections"] = list(dict.fromkeys(r["title"] for r in plan["impacts"]))
     state[HISTORY] = [*history[-29:], record]
-    if not store.update_project(project["id"], state=state, sections=sections, expected_revision=project["material_revision"]):
+    return record, {"state": state, "sections": sections}
+
+
+def apply_plan(store, project, token):
+    record, fields = confirmed_plan(project, token)
+    if fields and not store.update_project(project["id"], **fields, expected_revision=project["material_revision"]):
         raise MaterialConflict("项目已经变化，请重新预览。")
     return record

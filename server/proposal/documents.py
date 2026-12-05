@@ -5,6 +5,7 @@ import codecs
 import re
 import zipfile
 from collections.abc import Iterator
+from contextlib import closing
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -14,13 +15,14 @@ from typing import Any
 from docx import Document
 from pypdf import PdfReader
 
+from utils.pdfium_render import open_pdf, save_page_png
+
 ALLOWED_EXTENSIONS = {".docx", ".pdf", ".txt", ".md", ".png", ".jpg", ".jpeg", ".webp"}
 MAX_UPLOAD_BYTES = 50_000_000  # Decimal MB, within the Supabase Free file-size ceiling.
 MAX_PDF_PAGES = 100
 CHUNK_CHARS = 900
 CHUNK_OVERLAP = 120
 _OCR_LOCK = Lock()
-_PDF_RENDER_LOCK = Lock()
 
 
 @dataclass
@@ -148,34 +150,23 @@ def extract_file(filename: str, data: bytes) -> Extraction:
         pages: list[tuple[str, str]] = []
         low_confidence = 0
         ocr_warning = ""
-        with _PDF_RENDER_LOCK:
-            try:
-                import pypdfium2 as pdfium
-
-                rendered_pdf = pdfium.PdfDocument(data)
-            except Exception:
-                rendered_pdf = None
-            try:
-                for page_no, page in enumerate(reader.pages, 1):
-                    text = _clean_text(page.extract_text() or "")
-                    if not text and rendered_pdf is not None:
-                        try:
-                            image = rendered_pdf[page_no - 1].render(scale=2.5).to_pil()
-                            buffer = io.BytesIO()
-                            image.save(buffer, format="PNG")
-                            text, page_low = _ocr_image(buffer.getvalue())
-                            low_confidence += page_low
-                        except Exception as exc:
-                            ocr_warning = f"第 {page_no} 页未能识别扫描文字：{exc}"
-                    elif not text and rendered_pdf is None:
-                        ocr_warning = f"第 {page_no} 页是扫描图，但 PDF 图像读取组件不可用。"
-                    if not text and not ocr_warning:
-                        ocr_warning = f"第 {page_no} 页未能识别文字，可能为空白页或扫描内容。"
-                    if text:
-                        pages.append((f"第 {page_no} 页", text))
-            finally:
-                if rendered_pdf is not None:
-                    rendered_pdf.close()
+        for page_no, page in enumerate(reader.pages, 1):
+            text = _clean_text(page.extract_text() or "")
+            if not text:
+                try:
+                    with io.BytesIO() as buffer:
+                        with open_pdf(data) as document, closing(document[page_no - 1]) as scan:
+                            save_page_png(scan, buffer, scale=2.5)
+                        text, page_low = _ocr_image(buffer.getvalue())
+                    low_confidence += page_low
+                except ImportError:
+                    ocr_warning = f"第 {page_no} 页是扫描图，但 PDF 图像读取组件不可用。"
+                except Exception as exc:
+                    ocr_warning = f"第 {page_no} 页未能识别扫描文字：{exc}"
+            if not text and not ocr_warning:
+                ocr_warning = f"第 {page_no} 页未能识别文字，可能为空白页或扫描内容。"
+            if text:
+                pages.append((f"第 {page_no} 页", text))
         full_text = _clean_text("\n\n".join(f"[{ref}]\n{text}" for ref, text in pages))
         status = "ready" if full_text else "needs_review"
         warnings = [w for w in [ocr_warning] if w]

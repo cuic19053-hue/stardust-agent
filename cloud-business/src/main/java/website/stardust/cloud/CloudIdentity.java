@@ -23,6 +23,7 @@ public class CloudIdentity extends OncePerRequestFilter {
     private static final String REGISTERED = "stardust.verified.registered";
     private static final Set<String> WORKER_COMMANDS = Set.of("/v1/worker/claim", "/v1/worker/heartbeat",
             "/v1/worker/checkpoint", "/v1/worker/finish");
+    @Value("${stardust.direct-workbench:false}") private boolean directWorkbench;
     private final byte[] serviceCredential;
     private final byte[] workerCredential;
     private final SupabaseClient supabase;
@@ -66,9 +67,21 @@ public class CloudIdentity extends OncePerRequestFilter {
             chain.doFilter(req, res);
             return;
         }
+        if (directWorkbench && !path.startsWith("/v1/")) {
+            if (publicWorkbenchRequest(req.getMethod(), path) || DirectAccountAuth.handlesOwnAuthentication(req.getMethod(), path)) {
+                chain.doFilter(req, res);
+                return;
+            }
+            if (!path.startsWith("/api/") || path.startsWith("/api/material/internal/")) {
+                reject(res, 404, "未找到操作");
+                return;
+            }
+            if (verifyUser(req, res)) chain.doFilter(req, res);
+            return;
+        }
         String supplied = req.getHeader("X-Stardust-Business");
         byte[] credential = supplied == null ? new byte[0] : supplied.getBytes(StandardCharsets.UTF_8);
-        boolean worker = WORKER_COMMANDS.contains(path) && MessageDigest.isEqual(workerCredential, credential);
+        boolean worker = (WORKER_COMMANDS.contains(path)) && MessageDigest.isEqual(workerCredential, credential);
         if (!(worker || MessageDigest.isEqual(serviceCredential, credential))) {
             reject(res, 403, "服务身份无效");
             return;
@@ -85,21 +98,36 @@ public class CloudIdentity extends OncePerRequestFilter {
                 return;
             }
         } else if (!path.startsWith("/v1/auth/")) {
-            try {
-                var user = supabase.user(token(req.getHeader("Authorization")));
-                String id = user.path("id").asText("");
-                UUID.fromString(id);
-                req.setAttribute(USER, id);
-                req.setAttribute(REGISTERED, user.path("created_at").asText(""));
-            } catch (ResponseStatusException e) {
-                reject(res, e.getStatusCode().value(), e.getReason());
-                return;
-            } catch (IllegalArgumentException e) {
-                reject(res, 401, "无法确认登录用户。");
-                return;
-            }
+            if (!verifyUser(req, res)) return;
         }
         chain.doFilter(req, res);
+    }
+
+    private static boolean publicWorkbenchRequest(String method, String path) {
+        if ("GET".equals(method) || "HEAD".equals(method)) {
+            return path.startsWith("/static/") || Set.of("/", "/student-intake", "/student-intake/local",
+                    "/student-intake/local/rules", "/api/ping", "/api/health", "/api/config", "/api/skills",
+                    "/api/skill-cards", "/api/models/preset", "/api/auth/proxy/settings").contains(path);
+        }
+        return "POST".equals(method) && Set.of("/api/auth/login", "/api/auth/signup", "/api/route",
+                "/api/auth/proxy/token", "/api/auth/proxy/signup", "/api/auth/proxy/recover",
+                "/api/auth/proxy/verify", "/api/pay/notify", "/api/reviews/internal/tick", "/api/admin/configure-review-scheduler").contains(path);
+    }
+
+    private boolean verifyUser(HttpServletRequest req, HttpServletResponse res) throws IOException {
+        try {
+            var user = supabase.user(token(req.getHeader("Authorization")));
+            String id = user.path("id").asText("");
+            UUID.fromString(id);
+            req.setAttribute(USER, id);
+            req.setAttribute(REGISTERED, user.path("created_at").asText(""));
+            return true;
+        } catch (ResponseStatusException e) {
+            reject(res, e.getStatusCode().value(), e.getReason());
+        } catch (IllegalArgumentException e) {
+            reject(res, 401, "无法确认登录用户。");
+        }
+        return false;
     }
 
     private void reject(HttpServletResponse res, int status, String detail) throws IOException {

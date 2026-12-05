@@ -90,7 +90,13 @@ class AgentJournal:
     def rpc(self, action, **args):
         payload = {"p_action": action, "p_secret": os.environ.get("WORKBENCH_BACKEND_SECRET", ""),
                    "p_args": {"project_id": self.project_id, "id": self.task_id, "lease": self.lease, **args}}
-        result = self.store._rest("rpc/proposal_agent_turn", "POST", payload=payload)
+        from .direct_engine import engine_only
+        if engine_only():
+            from . import cloud_business
+            result = cloud_business.call("/v1/engine/journal/" + action, payload["p_args"],
+                                         token=self.store._identity()["access_token"])
+        else:
+            result = self.store._rest("rpc/proposal_agent_turn", "POST", payload=payload)
         if not result and action in {"lookup", "resolve"}:
             return None
         if result and result.get("conflict"):
@@ -308,11 +314,16 @@ class AgentJournal:
 def read_turns(store, project_id, *, turn_id=None, offset=0):
     """Project history is read-only. Never expose leases, configuration or operation payloads."""
     if hasattr(store, "_rest"):
-        result = store._rest("rpc/proposal_agent_turn", "POST", payload={
-            "p_secret": os.environ.get("WORKBENCH_BACKEND_SECRET", ""),
-            "p_action": "detail" if turn_id else "recent",
-            "p_args": {"project_id": project_id, "id": turn_id, "offset": offset},
-        })
+        action = "detail" if turn_id else "recent"
+        args = {"project_id": project_id, "id": turn_id, "offset": offset}
+        from .direct_engine import engine_only
+        if engine_only():
+            from . import cloud_business
+            result = cloud_business.call("/v1/engine/journal/" + action, args, token=store._identity()["access_token"])
+        else:
+            result = store._rest("rpc/proposal_agent_turn", "POST", payload={
+                "p_secret": os.environ.get("WORKBENCH_BACKEND_SECRET", ""), "p_action": action, "p_args": args,
+            })
         return (result or None) if turn_id else result
     with store.connect() as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_turns'").fetchone():

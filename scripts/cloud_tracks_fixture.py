@@ -22,6 +22,10 @@ from scripts.test_rag_postgrest import jwt, SECRET
 ROOT = Path(__file__).resolve().parents[1]
 OWNER = jwt(UID, lifetime=3600)
 VISITOR = jwt(OTHER, lifetime=3600)
+THIRD_UID = "00000000-0000-0000-0000-000000000003"
+THIRD_TOKEN = jwt(THIRD_UID, lifetime=3600)
+FIXTURE_USERS = {"Bearer " + token: uid for token, uid in (
+    (OWNER, UID), (VISITOR, OTHER), (THIRD_TOKEN, THIRD_UID))}
 ANON = jwt(OTHER, "anon", lifetime=3600)
 BUSINESS = secrets.token_hex(32)
 JAVA_SUBMIT = secrets.token_hex(32)
@@ -33,15 +37,15 @@ MIGRATIONS = [
     "workbench_backend_capability", "workbench_free_chats_policy", "workbench_registration_trial_cutoff",
     "material_pipeline", "enable_worker_capability_rls", "material_worker_context",
     "authorize_worker_byok_calls", "workbench_nonblocking_reconciliation", "billing_reconciliation_worker",
-    "material_pipeline_all_skills",
+    "billing_reconciliation_scheduler", "billing_scheduler_signed_tick", "material_pipeline_all_skills",
     "harden_material_job_authority",
-    "workbench_model_interactions", "langgraph_cloud_review", "agent_review_evidence_and_turn_recovery",
+    "workbench_model_interactions", "langgraph_cloud_review", "review_scheduler_safe_update", "agent_review_evidence_and_turn_recovery",
     "restrict_worker_to_trusted_material_jobs",
     "restore_worker_interaction_capability", "agent_turn_version_references", "release_rejected_chat_trial",
-    "restore_workbench_user_rpc_dispatch", "workbench_direct_fallback", "retain_replaced_section_text",
+    "chapter_review", "restore_workbench_user_rpc_dispatch", "workbench_direct_fallback", "retain_replaced_section_text",
     "innovation_task_admission", "java_submission_capability", "innovation_request_recovery",
     "registered_material_task_scope", "java_user_meter_capability", "java_material_worker_meter",
-    "java_user_meter_receipts", "direct_receipt_recovery",
+    "java_user_meter_receipts", "direct_receipt_recovery", "confirm_chat_draft", "direct_scheduler_origins", "project_image_intents",
 ]
 
 
@@ -86,7 +90,7 @@ class Stack:
         return command(["docker", "exec", "-i", self.db, "psql", "-Atq", "-U", "postgres",
                         "-v", "ON_ERROR_STOP=1"], input=query)
 
-    def schema(self):
+    def schema(self, *, before_scheduler=None):
         self.sql("""
         create role anon; create role authenticated; create role service_role bypassrls;
         create role authenticator login noinherit password 'fixture'; grant anon,authenticated to authenticator;
@@ -98,8 +102,19 @@ class Stack:
         create table storage.objects(name text,bucket_id text);
         create function storage.foldername(text) returns text[] language sql immutable as $$select string_to_array($1,'/')$$;
         """)
+        self.sql((ROOT / "tests/sql/offline_scheduler_extensions.sql").read_text())
+        self.sql("create schema extensions; create extension pgcrypto with schema extensions")
+        paths = []
         for name in MIGRATIONS:
             path, = (ROOT / "supabase/migrations").glob(f"*_{name}.sql")
+            paths.append(path)
+        versions = [path.name.split("_", 1)[0] for path in paths]
+        if len(set(versions)) != len(paths):
+            raise RuntimeError("Duplicate migration version in fixture")
+        for path in sorted(paths):
+            name = path.stem.split("_", 1)[1]
+            if name == "direct_scheduler_origins" and before_scheduler:
+                before_scheduler()
 
             # The pilot fixture supplies document review metadata without installing
             # the optional pgvector index. The journal migration needs these columns.
@@ -107,6 +122,8 @@ class Stack:
                 self.sql("alter table documents add column confirmation_origin text not null default '', "
                          "add column review_revision bigint not null default 0")
             ddl = path.read_text()
+            if name == "billing_reconciliation_scheduler":
+                ddl = ddl.replace("create extension if not exists pg_cron;", "").replace("create extension if not exists pg_net;", "")
             if not ddl.strip():
                 raise RuntimeError(f"Empty fixture migration: {path.name}")
             try:
@@ -114,18 +131,23 @@ class Stack:
             except RuntimeError as exc:
                 raise RuntimeError(f"{path.name}: {exc}") from None
         self.sql(f"""
-        insert into auth.users(id,email) values('{UID}','owner@example.invalid'),('{OTHER}','other@example.invalid');
+        insert into auth.users(id,email) values('{UID}','owner@example.invalid'),('{OTHER}','other@example.invalid'),
+            ('{THIRD_UID}','third@example.invalid');
         insert into material_private.worker_capability values(true,sha256(convert_to('{WORKER}','UTF8')));
         insert into material_private.java_submission_capability values(true,sha256(convert_to('{JAVA_SUBMIT}','UTF8')));
         insert into material_private.submit_capability values(true,sha256(convert_to('{SUBMIT_SECRET}','UTF8')));
         update public.workbench_backend_capability set secret_hash=sha256(convert_to('{BACKEND}','UTF8'));
         """)
 
+    def auth_user(self, authorization):
+        owner = FIXTURE_USERS.get(authorization)
+        return (200, {"id": owner, "created_at": "2026-01-01T00:00:00Z"}) if owner else (401, {})
+
     def java(self, path, body, token=OWNER, service=None):
         auth = service or (WORKER_TRANSPORT if path.startswith("worker/") else BUSINESS)
         return http(self.port, "/v1/" + path, body, {"Authorization": "Bearer " + token, "X-Stardust-Business": auth})
 
-    def start(self, stack):
+    def start(self, stack, engine_port=None, *, direct_env=None):
         # DOCKER_CONTEXT takes precedence over DOCKER_HOST in the Docker CLI.
         context = os.environ.get("DOCKER_CONTEXT")
         endpoint = None if context else os.environ.get("DOCKER_HOST")
@@ -177,7 +199,7 @@ class Stack:
                     return
                 self.connection.sendall(call.stdout)
 
-            do_GET = do_POST = do_PATCH = request_once
+            do_GET = do_POST = do_PATCH = do_DELETE = request_once
 
         relay = ThreadingHTTPServer(("127.0.0.1", 0), LoopbackREST)
         threading.Thread(target=relay.serve_forever, daemon=True).start()
@@ -190,13 +212,21 @@ class Stack:
         command(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
                  "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
                  "-keyout", str(key), "-out", str(cert)])
-        users = {"Bearer " + OWNER: UID, "Bearer " + VISITOR: OTHER}
+        users = FIXTURE_USERS
 
         class Gateway(BaseHTTPRequestHandler):
+            # Match the persistent, length-delimited responses expected by the
+            # JVM's pooled HTTP client, including for successive RPC writes.
+            protocol_version = "HTTP/1.1"
+
             def log_message(self, *args):
                 pass
 
             def reply(self, status, obj):
+                if status == 204:
+                    self.send_response(status)
+                    self.end_headers()
+                    return
                 data = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
                 self.send_response(status)
                 self.send_header("Content-Length", str(len(data)))
@@ -208,9 +238,7 @@ class Stack:
                 data = self.rfile.read(int(self.headers.get("Content-Length", 0)))
                 owner = users.get(self.headers.get("Authorization"))
                 if self.path == "/auth/v1/user":
-                    if owner:
-                        return self.reply(200, {"id": owner, "created_at": "2026-01-01T00:00:00Z"})
-                    return self.reply(401, {})
+                    return self.reply(*outer.auth_user(self.headers.get("Authorization")))
                 if self.path.startswith("/rest/v1/"):
                     path = self.path.removeprefix("/rest/v1")
                     headers = {k: self.headers[k] for k in ("Authorization", "Range", "Prefer") if k in self.headers}
@@ -239,14 +267,21 @@ class Stack:
                             key = path.removeprefix(sign)
                             if not key.startswith(f"stardust-project-files/{owner}/"):
                                 return self.reply(403, {})
-                            ticket = prefix + "fixture/" + secrets.token_hex(24)
+                            ticket = prefix + sign + key + "?token=" + secrets.token_hex(24)
                             outer.signed[ticket] = (verb, key)
                             return self.reply(200, {"url": outer.storage + ticket})
-                    if self.command == "GET" and path.startswith(f"stardust-project-files/{owner}/") and path in outer.objects:
-                        return self.reply(200, outer.objects[path])
+                    if path.startswith(f"stardust-project-files/{owner}/"):
+                        if self.command == "GET" and path in outer.objects:
+                            return self.reply(200, outer.objects[path])
+                        if self.command in {"PUT", "POST"}:
+                            outer.objects[path] = data
+                            return self.reply(200, {"Key": path})
+                        if self.command == "DELETE" and path in outer.objects:
+                            del outer.objects[path]
+                            return self.reply(200, {})
                 return self.reply(404, {})
 
-            do_GET = do_POST = do_PATCH = do_PUT = handle_call
+            do_GET = do_POST = do_PATCH = do_PUT = do_DELETE = handle_call
 
         def gateway(tls=False):
             server = ThreadingHTTPServer(("127.0.0.1", 0), Gateway)
@@ -268,14 +303,38 @@ class Stack:
                "SUPABASE_PUBLISHABLE_KEY": ANON, "STARDUST_BUSINESS_PORT": str(self.port),
                "STARDUST_BUSINESS_SECRET": BUSINESS, "STARDUST_BUSINESS_WORKER_SECRET": WORKER_TRANSPORT,
                "WOPALLY_WORKBENCH_API_KEY_ID": "17", "WORKBENCH_BACKEND_SECRET": BACKEND}
-        jar = ROOT / "cloud-business/target/cloud-business.jar"
+        jar = Path(os.environ.get("STARDUST_TEST_CLOUD_JAR", ROOT / "cloud-business/target/cloud-business.jar"))
         if not jar.is_file():
             raise RuntimeError("Build cloud-business with mvn -f cloud-business/pom.xml package")
+        # Other tasks in this worktree can repackage target while Spring is still
+        # loading nested classes and static assets for a long acceptance run.
+        jar = Path(shutil.copyfile(jar, temp / jar.name))
         executable = shutil.which("java")
         if not executable:
             raise RuntimeError("Install JDK 17+ and add its bin directory to PATH")
-        log = stack.enter_context((temp / "java.log").open("w+"))
-        java = subprocess.Popen([executable, "-jar", str(jar)], env=env, stdout=log, stderr=log)
+        config_key = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
+        jvm_args = []
+        app_args = []
+        self.java_log = temp / "java.log"
+        log = stack.enter_context(self.java_log.open("w+"))
+        if engine_port is not None:
+            # The worker accepts only signed URLs on its configured HTTPS storage origin.
+            # Trust the fixture certificate for this JVM alone.
+            truststore = temp / "fixture.p12"
+            keytool = Path(executable).resolve().with_name("keytool")
+            command([str(keytool), "-importcert", "-noprompt", "-alias", "fixture", "-file", str(cert),
+                     "-keystore", str(truststore), "-storepass", "fixture"])
+            jvm_args = [f"-Djavax.net.ssl.trustStore={truststore}", "-Djavax.net.ssl.trustStorePassword=fixture"]
+            env.update(SUPABASE_URL=self.storage,
+                       STARDUST_AI_ENGINE_URL=f"http://127.0.0.1:{engine_port}",
+                       MATERIAL_SUBMIT_SECRET=SUBMIT_SECRET, MATERIAL_PIPELINE_ENABLED="true",
+                       MATERIAL_WORKER_READY="true", MATERIAL_HARDENED_READY="true",
+                       MATERIAL_PLATFORM_JOBS_READY="true", USER_CONFIG_ENCRYPTION_KEY=config_key)
+            env.update(direct_env or {})
+            app_args = ["--stardust.direct=true",
+                        "--logging.level.org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping=TRACE"]
+        java = subprocess.Popen([executable, *jvm_args, "-jar", str(jar), *app_args], cwd=ROOT,
+                                env=env, stdout=log, stderr=log)
 
         def stop():
             java.terminate()
@@ -295,7 +354,7 @@ class Stack:
                     "STARDUST_BUSINESS_URL": f"http://127.0.0.1:{self.port}", "MATERIAL_API_URL": origin,
                     "MATERIAL_SUBMIT_SECRET": SUBMIT_SECRET, "MATERIAL_WORKER_SECRET": WORKER,
                     "MATERIAL_PIPELINE_ENABLED": "true", "MATERIAL_WORKER_READY": "true", "MATERIAL_HARDENED_READY": "true",
-                    "USER_CONFIG_ENCRYPTION_KEY": base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),
+                    "USER_CONFIG_ENCRYPTION_KEY": config_key,
                     "PROPOSAL_AGENT_TEMP_DIR": str(temp / "cache"), "PROPOSAL_AGENT_DATA_DIR": str(temp / "data")}
         # The web process uses its legacy raw reader. Only the JVM starts with
         # the capability accepted by the observed admission and apply RPCs.
@@ -313,9 +372,29 @@ class Stack:
         raise RuntimeError("Fixture never ready: " + path)
 
 
+class RegisteredUserStack(Stack):
+    def schema(self):
+        super().schema()
+        # The loopback Auth protocol adapter returns the real principal and signup
+        # date. PostgREST verifies the JWT before auth.uid() can select that row.
+        self.sql("""
+            create function public.fixture_identity() returns jsonb language sql
+            security definer set search_path='' as $$
+              select jsonb_build_object('id',id,'created_at',created_at) from auth.users where id=auth.uid()
+            $$;
+            revoke all on function public.fixture_identity() from public, anon;
+            grant execute on function public.fixture_identity() to authenticated;
+        """)
+
+    def auth_user(self, authorization):
+        status, user = http(self.restport, "/rpc/fixture_identity", {},
+                            {"Authorization": authorization or ""})
+        return (200, user) if status == 200 and user else (401, {})
+
+
 @contextmanager
-def local():
+def local(*, engine_port=None):
     with ExitStack() as stack:
         fixture = Stack()
-        fixture.start(stack)
+        fixture.start(stack, engine_port=engine_port)
         yield fixture

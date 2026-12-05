@@ -146,6 +146,10 @@ class SupabaseStore:
         params: list[tuple[str, str]] | dict[str, str] | None = None,
         payload: Any = None,
     ) -> Any:
+        from .direct_engine import engine_only
+        if engine_only() and method != "GET" and (method != "POST" or table not in {
+                "rpc/rag_project_search", "rpc/rag_search_public_knowledge"}):
+            raise PermissionError("引擎仅可查询资料，业务写入需通过 Spring。")
         url = f"{self.project_url}/rest/v1/{table}"
         query = self._query(params)
         if query:
@@ -165,6 +169,9 @@ class SupabaseStore:
             raise RuntimeError("无法连接 Supabase 云端数据库。") from exc
 
     def _service_rpc(self, function: str, payload: dict[str, Any]) -> Any:
+        from .direct_engine import engine_only
+        if engine_only():
+            raise PermissionError("引擎的账务命令需通过 Spring。")
         if function == "workbench_record_model_interaction":
             if not self.backend_secret:
                 raise RuntimeError("云端对话留存未配置服务端密钥。")
@@ -379,8 +386,14 @@ class SupabaseStore:
         return self._project_row(row) if row else None
 
     def update_project(self, project_id: str, **fields: Any) -> dict[str, Any] | None:
+        from .direct_engine import engine_only
         from .materials import MaterialConflict, enabled, prepare_update
         expected = fields.pop("expected_revision", None)
+        if engine_only():
+            if type(expected) is not int or expected < 0:
+                raise MaterialConflict("引擎更新项目必须携带读取时的版本。")
+            if not cloud_business.enabled():
+                raise cloud_business.CloudBusinessError(503)
         allowed = {
             "title", "level", "discipline", "school", "state", "outline",
             "sections", "diagrams", "template_document_id",
@@ -830,6 +843,11 @@ class SupabaseStore:
         )
 
     def add_message(self, project_id: str, role: str, content: str) -> None:
+        from .direct_engine import engine_only
+        if engine_only():
+            cloud_business.call("/v1/engine/messages", {"project_id": project_id, "role": role, "content": content},
+                                token=self._identity()["access_token"])
+            return
         self._rest(
             "messages",
             "POST",
@@ -950,23 +968,22 @@ class SupabaseStore:
         latency_ms: int = 0,
         key_fingerprint: str = "user-provided",
     ) -> None:
+        from .direct_engine import engine_only
+        usage = {
+            "project_id": project_id,
+            "task_type": task_type,
+            "model": model,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": total_tokens or prompt_tokens + completion_tokens,
+            "latency_ms": latency_ms,
+            "key_fingerprint": key_fingerprint,
+        }
         try:
-            self._rest(
-                "token_usages",
-                "POST",
-                payload={
-                    "id": new_id(),
-                    "project_id": project_id,
-                    "task_type": task_type,
-                    "model": model,
-                    "prompt_tokens": prompt_tokens,
-                    "completion_tokens": completion_tokens,
-                    "total_tokens": total_tokens or prompt_tokens + completion_tokens,
-                    "latency_ms": latency_ms,
-                    "key_fingerprint": key_fingerprint,
-                    "created_at": utc_now(),
-                },
-            )
+            if engine_only():
+                cloud_business.call("/v1/engine/token-usage", usage, token=self._identity()["access_token"])
+            else:
+                self._rest("token_usages", "POST", payload={**usage, "id": new_id(), "created_at": utc_now()})
         except Exception:
             # Usage recording must not break project work.
             return
@@ -1321,6 +1338,13 @@ class SupabaseStore:
         identity = self._identity()
         if str(user_id) != identity["user_id"]:
             raise PermissionError("用户身份不匹配。")
+        from .direct_engine import engine_only
+        if engine_only():
+            cloud_business.call("/v1/engine/interaction", {
+                "project_id": project_id, "request_id": request_id, "model": model, "status": status,
+                "input_text": input_text[:200000], "output_text": output_text[:200000], "error_code": error_code,
+            }, token=identity["access_token"])
+            return
         self._service_rpc(
             "workbench_record_model_interaction",
             {

@@ -98,8 +98,7 @@ def preview(model, turns, revision):
     }
 
 
-def confirm(store, project, request):
-    turns, revision = read_sources(store, project["id"])
+def confirmed_record(project, request, turns, revision):
     if revision != request.source_revision:
         raise MaterialConflict("对话已经更新，请重新提取并核对原话。")
     fact = request.fact
@@ -115,8 +114,16 @@ def confirm(store, project, request):
             "confirmed_at": datetime.now(timezone.utc).isoformat()}
     for row in records:
         if row["fact"] == item["fact"]:
-            return {"confirmed": True, "record": row}
-    state[ARCHIVE] = [*records, item]
+            return row, False
+    return item, True
+
+
+def confirm(store, project, request):
+    item, changed = confirmed_record(project, request, *read_sources(store, project["id"]))
+    if not changed:
+        return {"confirmed": True, "record": item}
+    state = dict(project["state"])
+    state[ARCHIVE] = [*state.get(ARCHIVE, []), item]
     updated = store.update_project(project["id"], state=state, expected_revision=project["material_revision"])
     if not updated:
         raise MaterialConflict("项目已经变更，请刷新后核对。")

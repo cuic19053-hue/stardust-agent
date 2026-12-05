@@ -2415,6 +2415,29 @@ test("all SDK auth and storage operations use same-origin proxy", async () => {
   assert.equal(h.requests[3].url, "/api/storage/proxy/object/stardust-project-files/test");
 });
 
+test("Spring SDK transport preserves the Request body and rejects unmapped destinations", async () => {
+  const h = harness();
+  h.context.URL = URL;
+  h.context.Request = Request;
+  const origin = h.context.window.location.origin;
+  const fetcher = h.ui.sameOriginAuthFetch(origin, true);
+  const calls = [];
+  h.context.fetch = async (input, init) => calls.push(new Request(input, init));
+  const operation = new Request(origin + "/auth/v1/token?grant_type=refresh_token", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: '{"refresh_token":"test"}',
+  });
+  await fetcher(operation);
+  assert.equal(calls[0].url, origin + "/api/auth/proxy/token?grant_type=refresh_token");
+  assert.equal(calls[0].method, "POST");
+  assert.equal(calls[0].headers.get("content-type"), "application/json");
+  assert.deepEqual(await calls[0].json(), { refresh_token: "test" });
+  assert.equal(calls[0].mode, "same-origin");
+  assert.equal(calls[0].redirect, "error");
+  for (const url of [origin + "/rest/v1/projects", origin + "/v1/projects/list", "https://other.test/auth/v1/token"])
+    await assert.rejects(fetcher(new URL(url)), /SDK 请求/);
+  assert.equal(calls.length, 1);
+});
+
 test("cloud keys are memory-only; cloud deletion and account switch cannot restore stale key", async () => {
   const h = harness();
   h.ui.state.cloudMode = true;

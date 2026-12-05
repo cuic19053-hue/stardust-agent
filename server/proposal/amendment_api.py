@@ -81,6 +81,48 @@ def load_sources(store, project, selection):
     return documents, sections, scope, adjustment, revision, token, prior
 
 
+def prepare_amendment(store, project, payload):
+    if payload.revision != project.get("material_revision", 0):
+        raise MaterialConflict("项目已修改，请重新预览通知变更。")
+    try:
+        docs, sections, scope, adjustment, revision, token, prior = load_sources(store, project, payload)
+    except HTTPException as exc:
+        if exc.status_code in (404, 422):
+            raise MaterialConflict("所选通知或项目范围已变化，请重新预览。") from None
+        raise
+
+    notice = roles.compare_notices(*docs, scope=scope)
+    interview = roles.interview_budget(notice, sections, adjustment, prior=prior)
+    patches = roles.propose_edits(notice, interview, sections)
+    candidate_ids = {patch["id"] for patch in patches}
+    offered = sorted(payload.offered_ids if payload.offered_ids is not None else candidate_ids)
+    if digest([token, offered]) != payload.snapshot:
+        raise MaterialConflict("通知、项目或预览建议已变化，请重新预览。")
+    selected = set(payload.selected_ids)
+    if (len(selected) != len(payload.selected_ids) or not selected.issubset(offered)
+            or not set(offered).issubset(candidate_ids)):
+        raise HTTPException(422, "只能接受本次预览中存在的修改，每项只能选择一次。")
+    updated = roles.preview_edits(sections, patches, selected)
+    if any(len(value) > MAX_MANUAL_SECTION_LENGTH for key, value in updated.items() if value != sections.get(key)):
+        raise HTTPException(422, "选中的改稿超出章节长度限制。")
+    verification = roles.verify_draft(*docs, updated, adjustment, scope=scope, original_sections=sections, prior=prior)
+    if verification["status"] == "needs_review":
+        raise HTTPException(422, verification["reason"])
+    receipt = {
+        "base_revision": revision, "snapshot": payload.snapshot, "adjustment": interview["adjustment"],
+        "sources": [
+            {"document_id": doc["id"], "revision": doc["review_revision"], "name": doc["original_name"],
+             "source_ref": clause["source_ref"], "quote": clause["quote"]}
+            for doc, clause in zip(docs, (notice["previous"], notice["current"]))
+        ],
+        "after_fingerprint": approval_basis(docs, updated, scope),
+        "requested_amount": interview["requested_amount"], "revised_amount": interview["revised_amount"],
+        "changes": [{k: patch[k] for k in ("id", "section", "kind", "before", "after")}
+                    for patch in patches if patch["id"] in selected],
+    }
+    return {d["id"]: d["review_revision"] for d in docs}, {**project.get("sections", {}), **updated}, receipt, verification
+
+
 def register_amendment_api(app, get_store, get_project, llm_config_type, invoke_model):
     # Reuse the workbench's exact model config schema, including its validation/error redaction.
     preview_type = create_model(
@@ -111,48 +153,11 @@ def register_amendment_api(app, get_store, get_project, llm_config_type, invoke_
     def apply_amendment(project_id: str, payload: ApplySelection):
         store = get_store()
         project = get_project(project_id)
-        if payload.revision != project.get("material_revision", 0):
-            raise MaterialConflict("项目已修改，请重新预览通知变更。")
-        try:
-            docs, sections, scope, adjustment, revision, token, prior = load_sources(store, project, payload)
-        except HTTPException as exc:
-            if exc.status_code in (404, 422):
-                raise MaterialConflict("所选通知或项目范围已变化，请重新预览。") from None
-            raise
-
-        notice = roles.compare_notices(*docs, scope=scope)
-        interview = roles.interview_budget(notice, sections, adjustment, prior=prior)
-        patches = roles.propose_edits(notice, interview, sections)
-        candidate_ids = {patch["id"] for patch in patches}
-        offered = sorted(payload.offered_ids if payload.offered_ids is not None else candidate_ids)
-        if digest([token, offered]) != payload.snapshot:
-            raise MaterialConflict("通知、项目或预览建议已变化，请重新预览。")
-        selected = set(payload.selected_ids)
-        if (len(selected) != len(payload.selected_ids) or not selected.issubset(offered)
-                or not set(offered).issubset(candidate_ids)):
-            raise HTTPException(422, "只能接受本次预览中存在的修改，每项只能选择一次。")
-        updated = roles.preview_edits(sections, patches, selected)
-        if any(len(value) > MAX_MANUAL_SECTION_LENGTH for key, value in updated.items() if value != sections.get(key)):
-            raise HTTPException(422, "选中的改稿超出章节长度限制。")
-        verification = roles.verify_draft(*docs, updated, adjustment, scope=scope, original_sections=sections, prior=prior)
-        if verification["status"] == "needs_review":
-            raise HTTPException(422, verification["reason"])
-        receipt = {
-            "base_revision": revision, "snapshot": payload.snapshot, "adjustment": interview["adjustment"],
-            "sources": [
-                {"document_id": doc["id"], "revision": doc["review_revision"], "name": doc["original_name"],
-                 "source_ref": clause["source_ref"], "quote": clause["quote"]}
-                for doc, clause in zip(docs, (notice["previous"], notice["current"]))
-            ],
-            "after_fingerprint": approval_basis(docs, updated, scope),
-            "requested_amount": interview["requested_amount"], "revised_amount": interview["revised_amount"],
-            "changes": [{k: patch[k] for k in ("id", "section", "kind", "before", "after")}
-                        for patch in patches if patch["id"] in selected],
-        }
+        document_versions, updated, receipt, verification = prepare_amendment(store, project, payload)
         # One database transaction fences the project and both confirmed source revisions.
         saved = store.apply_amendment(
-            project_id, expected_revision=revision, document_versions={d["id"]: d["review_revision"] for d in docs},
-            sections={**project.get("sections", {}), **updated}, receipt=receipt,
+            project_id, expected_revision=payload.revision, document_versions=document_versions,
+            sections=updated, receipt=receipt,
         )
         if saved is None:
             raise HTTPException(404, "项目不存在。")

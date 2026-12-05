@@ -373,13 +373,18 @@ async def validation_error(request: Request, exc: RequestValidationError):
 
 @app.middleware("http")
 async def require_supabase_session(request: Request, call_next):
+    from proposal.direct_engine import ai_policy_path, authorize
+    rejection = authorize(request)
+    if rejection is not None:
+        return rejection
     gateway_token = os.environ.get("STARDUST_LOCAL_GATEWAY_TOKEN")
     if not CLOUD_MODE and gateway_token:
         if not secrets.compare_digest(
             request.headers.get("x-stardust-gateway", "").encode(), gateway_token.encode()
         ):
             return JSONResponse({"detail": "请从本地 Java 工作台进入。"}, status_code=403)
-    path = request.url.path
+    path = ai_policy_path(request.method, request.url.path) or request.url.path
+    request.state.policy_path = path
     allowed_path = bool(
         request.method == "PATCH" and re.fullmatch(r"/api/documents/[a-f0-9]{32}/confirm", path)
         or request.method == "POST" and re.fullmatch(
@@ -389,6 +394,7 @@ async def require_supabase_session(request: Request, call_next):
     consent_project = request.headers.get("x-private-rag-project", "")
     consent = bool(
         CLOUD_MODE and allowed_path and re.fullmatch(r"[a-f0-9]{32}", consent_project)
+        and (not path.startswith("/api/projects/") or path.startswith(f"/api/projects/{consent_project}/"))
         and request.headers.get("x-private-rag-consent") == "cloudflare-bge-m3-v1"
     )
     consent_token = private_embedding_consent.set(consent)
@@ -398,7 +404,7 @@ async def require_supabase_session(request: Request, call_next):
     finally:
         private_embedding_project.reset(project_token)
         private_embedding_consent.reset(consent_token)
-    if request.url.path.startswith("/api/"):
+    if path.startswith("/api/"):
         response.headers["Cache-Control"] = "private, no-store"
         response.headers["Pragma"] = "no-cache"
     elif request.url.path.startswith("/static/"):
@@ -443,7 +449,7 @@ async def material_conflict(request: Request, exc: MaterialConflict):
 async def _require_supabase_session(request: Request, call_next):
     if not CLOUD_MODE:
         return await call_next(request)
-    path = request.url.path
+    path = getattr(request.state, "policy_path", request.url.path)
     if (
         path in {"/", "/student-intake", "/student-intake/local", "/student-intake/local/rules"}
         or path in {
@@ -454,7 +460,7 @@ async def _require_supabase_session(request: Request, call_next):
             "/api/admin/configure-reconcile-scheduler",
             "/api/admin/configure-review-scheduler", "/api/reviews/internal/tick",
             "/api/auth/login", "/api/auth/signup",
-            "/api/ping",
+            "/api/ping", "/internal/direct/engine-capabilities", "/internal/direct/review-tick",
         }
         or path.startswith("/static/")
         or path.startswith("/api/auth/proxy/")
@@ -660,6 +666,22 @@ def student_intake_local_rules():
     directory = SERVER_DIR / "proposal"
     return JSONResponse({name: (directory / f"{name}.py").read_text(encoding="utf-8") for name in modules},
                         headers={"Cache-Control": "public, no-cache"})
+
+
+@app.post("/internal/direct/review-tick")
+def engine_review_delivery(payload: dict):
+    from proposal.cloud_review import cloud_review_enabled, run_delivery
+    if not cloud_review_enabled():
+        raise HTTPException(404, "检查服务未启用")
+    delivery = payload.get("delivery_id")
+    if not isinstance(delivery, str) or not re.fullmatch(r"[0-9a-f-]{36}", delivery):
+        raise HTTPException(422, "检查任务无效")
+    return run_delivery(store, delivery)
+
+
+@app.post("/internal/direct/engine-capabilities")
+def direct_engine_capabilities():
+    return {"preset_enabled": _platform_bundle_ready(), "private_embedding_configured": private_embedding_configured()}
 
 
 @app.get("/api/config")
@@ -1093,6 +1115,7 @@ def _card_redemption_enabled() -> bool:
 
 
 def _platform_bundle_ready(*, require_ledger: bool = True) -> bool:
+    from proposal.direct_engine import has_business_service
     # Explicit operator gate: a credential alone never opens paid inference.
     url = urllib.parse.urlparse(os.environ.get("WOPALLY_MODEL_BASE_URL", ""))
     key_id = os.environ.get("WOPALLY_WORKBENCH_API_KEY_ID", "")
@@ -1107,7 +1130,7 @@ def _platform_bundle_ready(*, require_ledger: bool = True) -> bool:
         )
         and key_id.isdigit() and int(key_id) > 0
         and url.scheme == "https" and bool(url.hostname)
-        and (not require_ledger or not CLOUD_MODE or bool(
+        and (not require_ledger or not CLOUD_MODE or has_business_service() or bool(
             os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
             or os.environ.get("WORKBENCH_BACKEND_SECRET", "").strip()
         ))
@@ -2384,7 +2407,8 @@ def chat(project_id: str, payload: ChatInput, request: Request) -> dict[str, Any
 
     def save_setup():
         if fields:
-            store.update_project(project_id, expected_revision=project["material_revision"], **fields)
+            if not store.update_project(project_id, expected_revision=project["material_revision"], **fields):
+                raise HTTPException(404, "项目不存在。")
 
     def reply():
         return _chat_reply(project_id, payload, request, project, state, fields, previous_assistant, ask_internet_track, amendment)
@@ -2871,11 +2895,7 @@ def propose_diagram(project_id: str, payload: DiagramProposalInput, request: Req
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
-@app.post("/api/projects/{project_id}/images/generate")
-def generate_project_image(
-    project_id: str, payload: GenerateImageInput, request: Request
-) -> dict[str, Any]:
-    project = _safe_project(project_id)
+def _generate_image_bytes(project_id: str, payload: GenerateImageInput, request: Request):
     cfg = payload.llm_config
     use_custom_image = bool(
         cfg and cfg.provider == "openai_compatible" and (
@@ -2926,8 +2946,34 @@ def generate_project_image(
         except ModelUnavailable as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    mime = "image/jpeg" if content.startswith(bytes([255, 216, 255])) else "image/webp" if content.startswith(b"RIFF") else "image/png"
-    ext = ".jpg" if mime == "image/jpeg" else ".webp" if mime == "image/webp" else ".png"
+    return content
+
+
+def _image_mime(content):
+    if content.startswith(bytes([255, 216, 255])):
+        return "image/jpeg"
+    return "image/webp" if content.startswith(b"RIFF") else "image/png"
+
+
+class EngineProjectImage(BaseModel):
+    project_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    request: GenerateImageInput
+
+
+@app.post("/internal/direct/project-image")
+def direct_project_image(payload: EngineProjectImage, request: Request):
+    content = _generate_image_bytes(payload.project_id, payload.request, request)
+    return {"mime": _image_mime(content), "content_base64": base64.b64encode(content).decode("ascii")}
+
+
+@app.post("/api/projects/{project_id}/images/generate")
+def generate_project_image(
+    project_id: str, payload: GenerateImageInput, request: Request
+) -> dict[str, Any]:
+    project = _safe_project(project_id)
+    content = _generate_image_bytes(project_id, payload, request)
+    mime = _image_mime(content)
+    ext = {"image/jpeg": ".jpg", "image/webp": ".webp", "image/png": ".png"}[mime]
     image_id = os.urandom(16).hex()
     image_dir = prepare_project_folder(store, project_id)
     image_path = image_dir / f"{image_id}{ext}"
@@ -3422,6 +3468,20 @@ def _validate_material_config(config):
     _agent_for_config(normalized)
     return normalized.model_dump()
 
+from proposal.direct_document_engine import router as direct_document_router, stored_document_router
+from proposal.direct_material_engine import material_engine_router
+from proposal.direct_project_engine import router as direct_project_router
+
+from proposal.direct_workbench_engine import router as direct_workbench_router, draft_engine_router
+
+app.include_router(direct_workbench_router)
+from proposal.direct_engine import register_ai_operations
+register_ai_operations(app)
+app.include_router(draft_engine_router(lambda: store))
+app.include_router(direct_document_router)
+app.include_router(stored_document_router(lambda: store))
+app.include_router(direct_project_router)
+app.include_router(material_engine_router(lambda: store, _validate_material_config, lambda: retriever))
 register_material_api(app, lambda: store, _validate_material_config, lambda: retriever)
 register_chat_drafts(app, lambda: store)
 

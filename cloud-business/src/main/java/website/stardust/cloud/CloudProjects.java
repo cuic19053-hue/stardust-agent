@@ -5,10 +5,13 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -26,6 +29,8 @@ class CloudProjects {
     private static final Map<String, String> JSON_COLUMNS = Map.of("state", "state_json",
             "outline", "outline_json", "sections", "sections_json", "diagrams", "diagrams_json");
     private final SupabaseClient client;
+    @Value("${stardust.direct-workbench:false}")
+    private boolean directWorkbench;
 
     CloudProjects(SupabaseClient client) {
         this.client = client;
@@ -33,6 +38,10 @@ class CloudProjects {
 
     @PostMapping("/create")
     ObjectNode create(@RequestHeader("Authorization") String authorization, @RequestBody ObjectNode input) {
+        return createWithState(authorization, input, null);
+    }
+
+    ObjectNode createWithState(String authorization, ObjectNode input, ObjectNode state) {
         String token = CloudIdentity.token(authorization);
         ObjectNode row = JSON.objectNode();
         row.put("owner_id", CloudIdentity.userId());
@@ -41,6 +50,7 @@ class CloudProjects {
         row.put("level", createText(input, "level", 40, ""));
         row.put("discipline", createText(input, "discipline", 100, ""));
         row.put("school", createText(input, "school", 120, ""));
+        if (state != null) row.set("state_json", state);
         JsonNode inserted = first(client.write(token, "POST", "projects", Map.of("select", "*"), row));
         if (inserted.isNull()) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Project insert returned no row");
@@ -50,8 +60,22 @@ class CloudProjects {
 
     @PostMapping("/list")
     ObjectNode list(@RequestHeader("Authorization") String authorization) {
-        Map<String, String> query = Map.of("owner_id", ownerFilter(), "select", "*", "order", "updated_at.desc");
-        return JSON.objectNode().set("projects", client.get(CloudIdentity.token(authorization), "projects", query));
+        String token = CloudIdentity.token(authorization);
+        Map<String,String> query = new HashMap<>(Map.of("owner_id", ownerFilter(), "select", "*",
+                "order", "id.asc", "limit", "100"));
+        var projects = new ArrayList<JsonNode>();
+        // The server may cap pages below our requested limit. An immutable cursor
+        // keeps edits to updated_at from moving a project across that cursor.
+        while (true) {
+            JsonNode page = client.get(token, "projects", Map.copyOf(query));
+            if (page == null || !page.isArray()) throw SupabaseClient.unavailable();
+            if (page.isEmpty()) break;
+            page.forEach(projects::add);
+            query.put("id", "gt." + page.get(page.size() - 1).required("id").asText());
+        }
+        // Stable sort retains database ID order when two updates share a timestamp.
+        projects.sort(Comparator.comparing((JsonNode p) -> Instant.parse(p.required("updated_at").asText())).reversed());
+        return JSON.objectNode().set("projects", JSON.arrayNode().addAll(projects));
     }
 
     @PostMapping("/get")
@@ -70,7 +94,8 @@ class CloudProjects {
                 throw invalid("Unknown project field");
             }
         }
-        if (input.hasNonNull("expected_revision")) {
+        // Direct engines and editors must submit the revision used to derive their fields.
+        if (directWorkbench || input.hasNonNull("expected_revision")) {
             ObjectNode params = revisionParams(input, id);
             params.set("p_fields", fields);
             return checkedPatch(client.rpc(token, "material_patch", params));

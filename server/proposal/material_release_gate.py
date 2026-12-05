@@ -23,7 +23,13 @@ def gate_cloud_material_api(cloud_mode: bool) -> bool:
     """
     if not cloud_mode:
         return True
-    secret = os.environ.get("MATERIAL_SUBMIT_SECRET", "")
+    from .direct_engine import engine_only, has_business_service
+    if engine_only():
+        # Admission is a Spring operation. The computation process has no
+        # submission capability and never accepts the browser submission routes.
+        secret = os.environ.get("STARDUST_BUSINESS_SECRET", "") if has_business_service() else ""
+    else:
+        secret = os.environ.get("MATERIAL_SUBMIT_SECRET", "")
     ready = (os.environ.get("MATERIAL_HARDENED_READY", "").lower() == "true"
              and len(secret) >= 32 and secret == secret.strip())
     if not ready:

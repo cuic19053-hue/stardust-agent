@@ -53,6 +53,10 @@ class CloudTasks {
     }
 
     JsonNode admit(String token, String owner, ObjectNode args) {
+        return admit(token, owner, args, false);
+    }
+
+    JsonNode admit(String token, String owner, ObjectNode args, boolean directWorkbench) {
         fields(args, "id", "project_id", "kind", "target", "idempotency", "payload", "section_evidence",
             "personal_section_needs_model");
         String projectId = match(args, "project_id", ID);
@@ -132,6 +136,7 @@ class CloudTasks {
         long required = preset ? CloudTasksInference.required(skill, project, kind, target, payload,
             evidence != null && evidence.booleanValue(), personal != null && personal.booleanValue()) : 0;
         payload.put("owner_id", owner).put("business_runtime", "spring-boot");
+        if (directWorkbench) payload.put("direct_workbench", true);
         ((ObjectNode) project).put("owner_id", owner);
         args.put("required_micro_cny", required);
         JsonNode receipt = broker.submit(token, args);

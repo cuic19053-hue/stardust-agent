@@ -7,10 +7,20 @@
   <properties><java.version>17</java.version></properties>
   <dependencies>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency>
+    <dependency><groupId>org.apache.httpcomponents.client5</groupId><artifactId>httpclient5</artifactId></dependency>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-test</artifactId><scope>test</scope></dependency>
   </dependencies>
   <build>
     <finalName>cloud-business</finalName>
+    <resources>
+      <resource><directory>src/main/resources</directory></resource>
+      <resource><directory>../server/static</directory><targetPath>workbench/ui</targetPath></resource>
+      <resource><directory>..</directory><includes><include>index.json</include></includes><targetPath>workbench</targetPath></resource>
+      <resource>
+        <directory>../server/proposal</directory><targetPath>workbench/intake-rules</targetPath>
+        <includes><include>source_contacts.py</include><include>student_intake.py</include><include>student_intake_guard.py</include><include>student_intake_review.py</include><include>student_intake_browser.py</include></includes>
+      </resource>
+    </resources>
     <plugins><plugin><groupId>org.springframework.boot</groupId><artifactId>spring-boot-maven-plugin</artifactId></plugin></plugins>
   </build>
 </project>

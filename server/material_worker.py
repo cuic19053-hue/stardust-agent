@@ -1,8 +1,8 @@
 """Single-process durable material worker. Run separately from the Vercel API.
 
 Cloud: SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, MATERIAL_WORKER_SECRET and the
-fixed MATERIAL_API_URL. Provider credentials and the user-config encryption
-key stay in Vercel; the Worker relays only active-lease requests.
+configured inference relay. Provider credentials and the user-config encryption
+key stay on the inference service. The worker relays only active-lease requests.
 Local: --local-data /path/to/.agent-data (explicit development mode only).
 """
 from __future__ import annotations
@@ -107,8 +107,36 @@ class MaterialBalanceRejected(RuntimeError):
             raise cls("积分不足，本次模型请求未发送。")
 
 
+_LEGACY_RELAY_HOSTS = {"agent.stardust.website", "stardust-agent.vercel.app"}
+
+
+def _worker_api_origin(job):
+    from urllib.parse import urlparse
+
+    engine = os.environ.get("STARDUST_AI_ENGINE_URL", "")
+    direct_job = job.get("payload", {}).get("direct_workbench") is True
+    if direct_job and not (engine and cloud_business.enabled()):
+        raise ValueError("直连材料任务缺少私有引擎或 Java 业务服务配置。")
+    base = (engine or os.environ.get("MATERIAL_API_URL", "https://agent.stardust.website")).rstrip("/")
+    parsed = urlparse(base)
+    if not parsed.hostname or parsed.port == 0 or parsed.username is not None or parsed.password is not None or (
+            parsed.query or parsed.fragment or parsed.path or parsed.params):
+        raise ValueError("worker API destination is not allow-listed")
+    if engine:
+        allowed = parsed.scheme == "https" or (parsed.scheme == "http" and parsed.hostname == "127.0.0.1")
+        if direct_job and parsed.hostname.encode("idna").decode("ascii").lower().rstrip(".") in _LEGACY_RELAY_HOSTS:
+            allowed = False
+    else:
+        allowed = parsed.scheme == "https" and parsed.hostname in _LEGACY_RELAY_HOSTS
+    if not allowed:
+        raise ValueError("worker API destination is not allow-listed")
+    return base
+
+
 class CloudQueue:
     def __init__(self):
+        if os.environ.get("STARDUST_AI_ENGINE_URL") and not cloud_business.enabled():
+            raise ValueError("Direct worker needs the Java business service")
         self.url = os.environ["SUPABASE_URL"].rstrip("/")
         self.key = os.environ["SUPABASE_PUBLISHABLE_KEY"]
         self.secret = os.environ["MATERIAL_WORKER_SECRET"]
@@ -146,13 +174,8 @@ class CloudQueue:
 
     def _internal_request(self, path, job, body, *, timeout):
         import httpx
-        from urllib.parse import urlparse
-        base = os.environ.get("MATERIAL_API_URL", "https://agent.stardust.website").rstrip("/")
-        parsed = urlparse(base)
-        if parsed.scheme != "https" or parsed.hostname not in {
-            "agent.stardust.website",
-            "stardust-agent.vercel.app",
-        } or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        base = _worker_api_origin(job)
+        if path not in {"/api/material/internal/model", "/api/material/internal/image", "/api/material/internal/settle"}:
             raise ValueError("worker API destination is not allow-listed")
         with httpx.Client(timeout=timeout, follow_redirects=False, headers={"Cookie": ""}) as client:
             response = client.post(
@@ -165,7 +188,7 @@ class CloudQueue:
         return response
 
     def model_opener(self, job):
-        """Route inference through Vercel, keeping provider/config secrets there."""
+        """Send a leased inference request to the configured relay."""
         def open_request(request, timeout=60):
             try:
                 request_body = json.loads(request.data or b"{}")
@@ -372,6 +395,8 @@ def hydrate(job, folder, local_source=None):
 
 def execute(job, workspace, checkpoint, local_source=None, queue=None):
     payload = job["payload"]
+    if payload.get("direct_workbench") is True:
+        _worker_api_origin(job)
     if snapshot_skill(payload) is None:
         raise ValueError("任务快照缺少已注册的申报赛道。")
     output = workspace / "output"
@@ -391,7 +416,7 @@ def execute(job, workspace, checkpoint, local_source=None, queue=None):
     if job["kind"] in {"section", "outline", "plan"} or (payload.get("spec") or {}).get("renderer") == "gpt":
         if queue:
             # Provider credentials and the user-config encryption key stay in
-            # Vercel. The Worker sends only a leased job and one inference body
+            # the inference service. The Worker sends only a leased job and one inference body
             # to the fixed internal relay; confirmation and metering remain in
             # the existing server-side path.
             candidate = OllamaAgent(
@@ -405,7 +430,7 @@ def execute(job, workspace, checkpoint, local_source=None, queue=None):
             candidate.request_opener = queue.model_opener(job)
         else:
             # Explicit local-development mode retains the legacy direct
-            # provider path; production jobs always use the Vercel relay above.
+            # provider path; cloud jobs use the scoped relay above.
             import app as api
             if bool(payload.get("platform")) != (config.get("provider") == "preset"):
                 raise ValueError("任务模型配置与计费方式不一致")

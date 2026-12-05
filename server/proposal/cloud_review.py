@@ -30,9 +30,10 @@ logger = logging.getLogger(__name__)
 
 
 def cloud_review_enabled():
+    from .direct_engine import has_business_service
     return (os.environ.get("CLOUD_REVIEW_ENABLED", "").lower() == "true"
             and len(os.environ.get("REVIEW_WORKER_SECRET", "")) == 64
-            and len(os.environ.get("WORKBENCH_BACKEND_SECRET", "")) == 64)
+            and (len(os.environ.get("WORKBENCH_BACKEND_SECRET", "")) == 64 or has_business_service()))
 
 
 class CloudReviewRuns:
@@ -41,6 +42,11 @@ class CloudReviewRuns:
         self.store = store
 
     def call(self, action, project_id, **args):
+        from .direct_engine import engine_only
+        if engine_only():
+            from . import cloud_business
+            return cloud_business.call("/v1/engine/reviews/" + action, {"project_id": project_id, **args},
+                                       token=self.store._identity()["access_token"])
         payload = {"p_action": action, "p_args": {"project_id": project_id, **args}}
         if action == "submit":
             payload["p_secret"] = os.environ.get("WORKBENCH_BACKEND_SECRET", "")
@@ -75,6 +81,10 @@ class ReviewRPC:
     def call(self, action, **args):
         if self.job:
             args = {"id": self.job["id"], "lease": self.job["lease"], **args}
+        from .direct_engine import engine_only
+        if engine_only():
+            from . import cloud_business
+            return cloud_business.call("/v1/worker/review-engine/" + action, args, token=self.secret)
         return self.post("proposal_review_worker", {"p_secret": self.secret, "p_action": action, "p_args": args})
 
     def post(self, function, payload):
@@ -195,6 +205,9 @@ class ReviewMeterStore:
                              review_only, kind="review", job=self.rpc.job["id"], worker=self.rpc.secret)
 
     def switch_workbench_to_direct(self, user_id, request_id, key_id):
+        from .direct_engine import engine_only
+        if engine_only():
+            return self.rpc.call("switch", owner=user_id, request_id=request_id, api_key_id=key_id) is True
         return switch_cloud_hold(user_id, request_id, key_id, job_kind="review",
                                  job_id=self.rpc.job["id"], lease=self.rpc.job["lease"])
 

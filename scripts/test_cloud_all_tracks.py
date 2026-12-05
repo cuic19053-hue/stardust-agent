@@ -24,6 +24,8 @@ import uuid
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
+import httpx
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tests"), str(ROOT / "server"), str(ROOT)]
 from docx import Document
@@ -68,17 +70,27 @@ def attach_form(stack, pid, title):
         update projects set template_document_id='{did}' where id='{pid}'""")
 
 
-def run_track(stack, web, track):
+def run_track(stack, web, track, *, direct_engine=None):
     import app
     import material_worker
     from proposal.workflow import REVIEW_WEIGHTS
 
     skill = track["id"]
     title = "验收稿件 " + skill
-    pid = expect(stack.java("projects/create", {"title": title, "school": "合成大学"}))["project"]["id"]
-    state = {"skill_id": skill, "skill_category": track["category"], "initial_request": "挑战杯社会调查" if skill == "challenge-cup" else track["name"],
-             "method": "逐项核对记录", "confirmed_facts": {"major": "教育学", "experience": "我参与整理访谈记录。"}}
-    expect(stack.java("projects/update", {"project_id": pid, "fields": {"state": state}}))
+    initial = "挑战杯社会调查" if skill == "challenge-cup" else track["name"]
+    facts = {"major": "教育学", "experience": "我参与整理访谈记录。"}
+    if direct_engine:
+        project = body(web.post("/api/projects", json={"title": title, "school": "合成大学",
+            "skill_id": skill, "initial_request": initial, "has_template": skill == "graduate-recommendation"}))
+        pid = project["id"]
+        body(web.put(f"/api/projects/{pid}/facts/form", json={"expected_revision": project["material_revision"],
+            "project": {}, "facts": {**facts, "method": "逐项核对记录"}}))
+    else:
+        project = expect(stack.java("projects/create", {"title": title, "school": "合成大学"}))["project"]
+        pid = project["id"]
+        state = {"skill_id": skill, "skill_category": track["category"], "initial_request": initial,
+                 "method": "逐项核对记录", "confirmed_facts": facts}
+        expect(stack.java("projects/update", {"project_id": pid, "fields": {"state": state}}))
     base = f"/api/projects/{pid}"
     jobs = base + "/material/jobs"
     outline = body(web.get(base + "/outline/recommend"))["outline"]
@@ -121,16 +133,25 @@ def run_track(stack, web, track):
         result.status = 200
         return result
 
-    class Queue(material_worker.CloudQueue):
-        def _internal_request(self, path, job, payload, *, timeout):
-            assert path == "/api/material/internal/model"
-            with patch.dict(os.environ, {"STARDUST_BUSINESS_SECRET": BUSINESS}):
-                return web.post(path, headers={"Authorization": "Bearer " + WORKER},
-                                json={"job_id": job["id"], "lease": job["lease"], **payload})
-
     def finish(job):
-        with patch.dict(os.environ, {"STARDUST_BUSINESS_SECRET": WORKER_TRANSPORT}), patch.object(app, "safe_urlopen", provider):
-            assert material_worker.run_one(queue=Queue())
+        legacy = "https://agent.stardust.website"
+        send = httpx.HTTPTransport.handle_request
+
+        def transport(adapter, request):
+            path = request.url.path
+            if not path.startswith("/api/material/internal/"):
+                return send(adapter, request)
+            assert path == "/api/material/internal/model" and str(request.url) == (direct_engine or legacy) + path
+            assert request.method == "POST" and request.headers["Authorization"] == "Bearer " + WORKER
+            payload = json.loads(request.content)
+            assert payload["job_id"] == job and payload["lease"]
+            with patch.dict(os.environ, {"STARDUST_BUSINESS_SECRET": BUSINESS}):
+                reply = web.post(path, headers={"Authorization": request.headers["Authorization"]}, json=payload)
+            return httpx.Response(reply.status_code, headers=reply.headers, stream=httpx.ByteStream(reply.content))
+
+        with patch.dict(os.environ, {"STARDUST_BUSINESS_SECRET": WORKER_TRANSPORT, "MATERIAL_API_URL": legacy}), \
+                patch.object(httpx.HTTPTransport, "handle_request", transport), patch.object(app, "safe_urlopen", provider):
+            assert material_worker.run_one(queue=material_worker.CloudQueue())
         receipt = body(web.get(f"{jobs}/{job}"))
         assert receipt["status"] == "completed", (receipt["step"], receipt["error"], receipt["result"].get("error_code"))
         return receipt["result"]

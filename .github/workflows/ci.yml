@@ -51,7 +51,9 @@ jobs:
   java-workbench:
     name: Java 工作台构建与跨服务验收
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
+    env:
+      MAVEN_ARGS: --settings ${{ github.workspace }}/.github/maven-ci-settings.xml
     steps:
       - uses: actions/checkout@v4
         with:
@@ -77,6 +79,8 @@ jobs:
         run: |
           test -s business/target/innovation-business-0.1.0.jar
           uv sync --locked --extra full --extra worker --group test
+          mvn --batch-mode --no-transfer-progress -f cloud-business/pom.xml \
+            -Dtest=DirectMaterialSourcesTest -DmaterialSources.python="$PWD/.venv/bin/python" test
           chrome=$(command -v google-chrome)
           test -x "$chrome"
           "$chrome" --version
@@ -89,6 +93,29 @@ jobs:
           docker pull postgrest/postgrest:v13.0.7
           uv run --no-sync python -u scripts/test_cloud_all_tracks.py
           RUN_CLOUD_USER_METER_TESTS=1 uv run --no-sync python -m pytest tests/test_cloud_user_meter.py -q
+
+      - name: 验收浏览器直连 Spring 的所有材料赛道及 Word 内容
+        timeout-minutes: 15
+        run: |
+          uv run --no-sync python -m pytest tests/test_concurrent_pdf_render.py -q
+          uv run --no-sync python -u scripts/test_direct_workbench.py
+          uv run --no-sync python -u scripts/test_direct_project_isolation.py
+          uv run --no-sync python -u scripts/test_direct_images.py
+          CHROME_BIN="$(command -v google-chrome)" uv run --no-sync python -u scripts/test_direct_chat.py
+
+      - name: 使用 Chromium 验证 Spring 同源工作台
+        run: |
+          export CHROME_BIN="$(command -v google-chrome)"
+          export STARDUST_PLAYWRIGHT_MODULE="$(uv run --no-sync python -c 'import playwright; from pathlib import Path; print(Path(playwright.__file__).parent / "driver" / "package")')"
+          WORKBENCH_JAR="$PWD/cloud-business/target/cloud-business.jar" node --test tests/browser/direct-spring-workbench.cjs
+
+      - name: 验证直连账务的超时重试、回执归属与管理员权限
+        timeout-minutes: 5
+        run: CHROME_BIN="$(command -v google-chrome)" uv run --no-sync python -u scripts/test_direct_receipts.py
+
+      - name: 验证预审与计费调度的固定回调地址和签名
+        timeout-minutes: 5
+        run: uv run --no-sync python -u scripts/test_direct_schedulers.py
 
   docs-and-tests:
     name: 文档一致性与测试

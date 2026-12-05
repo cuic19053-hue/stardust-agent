@@ -19,7 +19,7 @@
     }, 45000);
     try {
       const response = await fetch(url, {
-        headers, signal: controller.signal, cache: "no-store", redirect: "error",
+        headers, signal: controller.signal, cache: "no-store", mode: "same-origin", redirect: "error",
       });
       if (!response.ok) {
         const { detail } = await response.json().catch(() => ({}));
@@ -67,6 +67,7 @@
       const saved = attempts.get(projectId);
       const stored = saved?.owner === recoveryOwner() ? saved?.entry : recovery.read(projectId);
       const entry = typeof stored === "string" ? { kind: "classic", id: stored } : stored;
+      if (entry?.kind === "classic" && state.authConfig?.direct_spring === true) return null;
       if (typeof entry?.id !== "string" || !/^[a-f0-9]{32}$/.test(entry.id)
           || !["classic", "worker-request", "worker-job"].includes(entry.kind)) return null;
       return entry;
@@ -117,6 +118,8 @@
     }
 
     async function fetchExportBlob(url, projectId, options) {
+      if (state.authConfig?.direct_spring === true)
+        throw new Error("请从材料任务下载 Word 草稿。");
       if (url !== `/api/projects/${encodeURIComponent(projectId)}/download`)
         throw new Error("下载地址不属于当前项目");
       return fetchWordFile(url, { token: state.authSession?.access_token, ...options });
@@ -253,6 +256,10 @@
           await checkWorkerExport(attempt, projectId, isCurrentExport);
           return;
         }
+        const direct = state.authConfig?.direct_spring === true;
+        if (direct && !await window.MaterialPilot?.usesWorker())
+          throw new Error("材料任务服务尚未就绪，请稍后刷新项目。");
+        if (!isCurrentExport()) return;
         if (!options.skipChatDrafts) {
           const preview = await api(`/api/projects/${projectId}/chat-drafts`);
           if (!isCurrentExport()) return;
@@ -268,7 +275,7 @@
           allowEmpty = confirm("尚无已保存的正文。是否仅导出空白/待补充草稿？这不会包含聊天里未保存的内容。");
           if (!allowEmpty) return;
         }
-        const worker = await window.MaterialPilot?.usesWorker();
+        const worker = direct || await window.MaterialPilot?.usesWorker();
         if (!isCurrentExport()) return;
         const requestId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
           byte => byte.toString(16).padStart(2, "0")).join("");
