@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ from docx.shared import Cm, Pt, RGBColor
 
 from utils.docx_common import harden_table
 from utils.layout_audit import subsection_label
+from utils.pdfium_render import open_pdf, save_page_png
 
 from .markdown_tables import is_header_separator, pipe_cells
 from .material_figures import has_current_text_confirmation
@@ -476,6 +478,25 @@ def export_material(store, project_id: str, folder: Path) -> dict[str, Any]:
             "input_snapshot": view["snapshot"], "layout_profile": STYLE}
 
 
+def _render_pdf_previews(pdf: Path, folder: Path, checks: list) -> list[str]:
+    pages = []
+    with open_pdf(pdf) as document:
+        if len(document) > 160:
+            raise ValueError("文档超过 160 页，请拆分后检查")
+        for index in range(len(document)):
+            with closing(document[index]) as page:
+                with closing(page.get_textpage()) as textpage:
+                    text = textpage.get_text_range()
+                if "\ufffd" in text or "\u25a1" in text:
+                    checks.append({"rule": "glyph", "status": "needs_review", "detail": f"第 {index+1} 页可能缺字"})
+                if not text.strip() and not any(page.get_objects()):
+                    checks.append({"rule": "blank_page", "status": "needs_review", "detail": f"第 {index+1} 页可能为空白"})
+                name = f"page-{index+1:03d}.png"
+                save_page_png(page, folder / name, scale=1.25)
+                pages.append(name)
+    return pages
+
+
 def check_pages(folder: Path, report: dict[str, Any]) -> dict[str, Any]:
     """Actual conversion gate; failed/skipped checks are never reported passed."""
     from utils.layout_audit import audit
@@ -500,28 +521,7 @@ def check_pages(folder: Path, report: dict[str, Any]) -> dict[str, Any]:
     if process.returncode or not pdf.is_file():
         checks.append({"rule": "page_render", "status": "failed", "detail": "Word 转 PDF 失败"})
         return {**report, "checks": checks, "quality_status": "failed", "pages": []}
-    import pypdfium2 as pdfium
-    doc = pdfium.PdfDocument(str(pdf))
-    if len(doc) > 160:
-        doc.close()
-        raise ValueError("文档超过 160 页，请拆分后检查")
-    pages = []
-    for index in range(len(doc)):
-        page = doc[index]
-        textpage = page.get_textpage()
-        text = textpage.get_text_range()
-        if "\ufffd" in text or "\u25a1" in text:
-            checks.append({"rule": "glyph", "status": "needs_review", "detail": f"第 {index+1} 页可能缺字"})
-        if not text.strip() and not list(page.get_objects()):
-            checks.append({"rule": "blank_page", "status": "needs_review", "detail": f"第 {index+1} 页可能为空白"})
-        name = f"page-{index+1:03d}.png"
-        bitmap = page.render(scale=1.25)
-        bitmap.to_pil().save(folder / name)
-        bitmap.close()
-        pages.append(name)
-        textpage.close()
-        page.close()
-    doc.close()
+    pages = _render_pdf_previews(pdf, folder, checks)
     checks.append({"rule": "page_render", "status": "passed", "detail": f"已渲染 {len(pages)} 页"})
     try:
         from utils.layout_audit import check_rendered

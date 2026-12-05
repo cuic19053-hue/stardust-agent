@@ -62,8 +62,9 @@
         let saved;
         try {
           checkAccount();
-          const endpoint = state.authConfig?.storage_upload_endpoint;
-          if (!endpoint && file.size > 4_000_000)
+          const direct = state.authConfig?.direct_spring === true;
+          const endpoint = !direct && state.authConfig?.storage_upload_endpoint;
+          if (!direct && !endpoint && file.size > 4_000_000)
             throw new Error("大文件通道尚未启用，请联系管理员完成 Cloudflare 配置；不要反复重传。");
           const intent = await cloudUploadIntent(file, isLeader ? "leader-photo" : kind, projectId);
           checkAccount();
@@ -72,7 +73,10 @@
               await uploadResumable(file, intent, contentType, endpoint, reportProgress);
             } else {
               const bucket = state.authClient.storage.from("stardust-project-files");
-              const { error } = await bucket.upload(intent.storagePath, file, { contentType, upsert: false });
+              // The SDK's default Blob field has an empty name. Tomcat expects a named multipart part.
+              const body = direct ? new FormData() : file;
+              if (direct) body.append("file", file);
+              const { error } = await bucket.upload(intent.storagePath, body, { contentType, upsert: false });
               if (error) {
                 // A lost success response can leave the immutable object in place.
                 // Verify the bytes before using it to finish the interrupted registration.

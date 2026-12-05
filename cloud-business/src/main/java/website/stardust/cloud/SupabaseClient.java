@@ -48,8 +48,12 @@ public class SupabaseClient {
     }
 
     public JsonNode rpc(String bearer, String name, JsonNode params) {
+        return rpc(bearer, name, params, Duration.ofSeconds(18));
+    }
+
+    JsonNode rpc(String bearer, String name, JsonNode params, Duration timeout) {
         requireIdentifier(name);
-        return send(bearer, "POST", "/rest/v1/rpc/" + name, Map.of(), params);
+        return send(bearer, "POST", "/rest/v1/rpc/" + name, Map.of(), params, timeout);
     }
 
     public JsonNode write(String bearer, String method, String resource, Map<String,String> query, JsonNode body) {
@@ -68,19 +72,23 @@ public class SupabaseClient {
     }
 
     private JsonNode send(String bearer, String method, String path, Map<String,String> query, JsonNode data) {
+        return send(bearer, method, path, query, data, Duration.ofSeconds(18));
+    }
+
+    private JsonNode send(String bearer, String method, String path, Map<String,String> query, JsonNode data, Duration timeout) {
         var url = UriComponentsBuilder.fromUriString(origin + path);
         query.forEach(url::queryParam);
         try {
             var body = data == null ? HttpRequest.BodyPublishers.noBody()
                     : HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(data));
-            var request = HttpRequest.newBuilder(url.build().encode().toUri()).timeout(Duration.ofSeconds(18))
+            var request = HttpRequest.newBuilder(url.build().encode().toUri()).timeout(timeout)
                     .header("apikey", key).header("Authorization", "Bearer " + bearer)
                     .header("Content-Type", "application/json").header("Prefer", "return=representation")
                     .method(method, body).build();
             var res = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
             try (InputStream stream = res.body()) {
                 if (res.statusCode() < 200 || res.statusCode() >= 300) {
-                    throw failure(res.statusCode(), stream);
+                    throw failure(res.statusCode(), stream, path);
                 }
                 byte[] bytes = stream.readNBytes(MAX_RESPONSE + 1);
                 if (bytes.length > MAX_RESPONSE) throw unavailable();
@@ -94,10 +102,20 @@ public class SupabaseClient {
         }
     }
 
-    private ResponseStatusException failure(int status, InputStream body) throws IOException {
+    private ResponseStatusException failure(int status, InputStream body, String path) throws IOException {
         // PostgREST may echo SQL arguments. Never propagate its raw diagnostic.
-        if (status >= 400 && status < 500) {
+        if (status >= 400 && (status < 500 || path.endsWith("begin_card_redemption"))) {
             String detail = new String(body.readNBytes(4096), StandardCharsets.UTF_8);
+            if (path.matches("/rest/v1/rpc/workbench_(backend_)?(lookup_paired_voucher|begin_card_redemption)")) {
+                try {
+                    JsonNode diagnostic = json.readTree(detail);
+                    String code = diagnostic == null ? "" : diagnostic.path("code").asText();
+                    if ("54000".equals(code)) return new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "卡密兑换过于频繁，请一小时后再试。");
+                    if ("P0002".equals(code) || "55000".equals(code)) return new ResponseStatusException(HttpStatus.BAD_REQUEST, "卡密无效或暂不能兑换，请核对店铺发放的卡密。");
+                    if ("23505".equals(code)) return new ResponseStatusException(HttpStatus.CONFLICT, "卡密已被其他用户认领。");
+                } catch (com.fasterxml.jackson.core.JsonProcessingException ignored) { }
+            }
+            if (status >= 500) return unavailable();
             if (detail.contains("insufficient workbench credits") && detail.contains("23514")) {
                 return new ResponseStatusException(HttpStatus.CONFLICT, "可用积分不足");
             }

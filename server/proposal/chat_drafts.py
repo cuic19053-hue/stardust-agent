@@ -365,6 +365,52 @@ class DraftConfirmation(BaseModel):
     items: list[DraftSelection] = Field(min_length=1, max_length=40)
 
 
+def confirmed_draft(store, project, originals, messages, payload):
+    current = review(store, project, originals=originals, messages=messages)
+    if payload.snapshot != current["snapshot"]:
+        raise HTTPException(409, "项目、材料或对话已变化，请重新预览；尚未覆盖任何正文。")
+    available = {item["id"]: item for item in current["items"]}
+    if len({item.id for item in payload.items}) != len(payload.items):
+        raise HTTPException(422, "不能重复选择同一章节")
+    outline, sections, state = (deepcopy(project[k]) for k in ("outline", "sections", "state"))
+    sources = dict(state.get("_chat_draft_sources", {}))
+    backups = []
+    selected_sections = {}
+    total = 0
+    for selected in payload.items:
+        item = available.get(selected.id)
+        if not item:
+            raise HTTPException(409, "草稿版本已变化，请重新预览")
+        content = (selected.content if selected.content is not None else item["content"]).strip()
+        if not content:
+            raise HTTPException(422, "选中章节的正文不能为空")
+        total += len(content)
+        if total > 1_000_000:
+            raise HTTPException(413, "所选正文过大，请分批保存")
+        sid = item["section_id"]
+        old = str(sections.get(sid) or "")
+        if old.strip() and old.strip() != content:
+            if not selected.replace_existing:
+                raise HTTPException(409, f"“{item['title']}”已有不同正文，请明确选择替换后再保存。")
+            backups.append((sid, old))
+        if not any(s["id"] == sid for s in outline):
+            if len(outline) >= 20:
+                raise HTTPException(422, "目录最多支持 20 个章节，请先调整目录后再保存新草稿。")
+            outline.append({"id": sid, "title": item["title"]})
+        sections[sid] = content
+        selected_sections[sid] = content
+        sources[sid] = {"candidate": item["id"], "source": "user_confirmed_chat_draft"}
+    from .claim_audit import audit_claims, eligible_documents, source_version
+    checks = audit_claims(project, selected_sections, eligible_documents(project, originals, messages), store=store)
+    for row in checks["claims"]:
+        if row.get("evidence"):
+            sid = row["section_id"]
+            sources[sid].setdefault("fact_origins", {})[row["claim_id"]] = source_version(row["evidence"])
+            sources[sid]["body_sha256"] = hashlib.sha256(selected_sections[sid].encode()).hexdigest()
+    state.update(outline_confirmed=True, _chat_draft_sources=sources)
+    return {"outline": outline, "sections": sections, "state": state}, backups, checks
+
+
 def register_chat_drafts(app, get_store):
     router = APIRouter(prefix="/api/projects/{project_id}/chat-drafts")
 
@@ -385,48 +431,7 @@ def register_chat_drafts(app, get_store):
         store, project = owned_project(project_id)
         originals = store.list_documents(project_id)
         messages = store.messages(project_id, limit=200)
-        current = review(store, project, originals=originals, messages=messages)
-        if payload.snapshot != current["snapshot"]:
-            raise HTTPException(409, "项目、材料或对话已变化，请重新预览；尚未覆盖任何正文。")
-        available = {item["id"]: item for item in current["items"]}
-        if len({item.id for item in payload.items}) != len(payload.items):
-            raise HTTPException(422, "不能重复选择同一章节")
-        outline, sections, state = (deepcopy(project[k]) for k in ("outline", "sections", "state"))
-        sources = dict(state.get("_chat_draft_sources", {}))
-        backups = []
-        selected_sections = {}
-        total = 0
-        for selected in payload.items:
-            item = available.get(selected.id)
-            if not item:
-                raise HTTPException(409, "草稿版本已变化，请重新预览")
-            content = (selected.content if selected.content is not None else item["content"]).strip()
-            if not content:
-                raise HTTPException(422, "选中章节的正文不能为空")
-            total += len(content)
-            if total > 1_000_000:
-                raise HTTPException(413, "所选正文过大，请分批保存")
-            sid = item["section_id"]
-            old = str(sections.get(sid) or "")
-            if old.strip() and old.strip() != content:
-                if not selected.replace_existing:
-                    raise HTTPException(409, f"“{item['title']}”已有不同正文，请明确选择替换后再保存。")
-                backups.append((sid, old))
-            if not any(s["id"] == sid for s in outline):
-                if len(outline) >= 20:
-                    raise HTTPException(422, "目录最多支持 20 个章节，请先调整目录后再保存新草稿。")
-                outline.append({"id": sid, "title": item["title"]})
-            sections[sid] = content
-            selected_sections[sid] = content
-            sources[sid] = {"candidate": item["id"], "source": "user_confirmed_chat_draft"}
-        from .claim_audit import audit_claims, eligible_documents, source_version
-        checks = audit_claims(project, selected_sections, eligible_documents(project, originals, messages), store=store)
-        for row in checks["claims"]:
-            if row.get("evidence"):
-                sid = row["section_id"]
-                sources[sid].setdefault("fact_origins", {})[row["claim_id"]] = source_version(row["evidence"])
-                sources[sid]["body_sha256"] = hashlib.sha256(selected_sections[sid].encode()).hexdigest()
-        state.update(outline_confirmed=True, _chat_draft_sources=sources)
+        fields, backups, checks = confirmed_draft(store, project, originals, messages, payload)
         # Preserve the previous version before replacing it. A failed backup or
         # revision conflict must never overwrite the student's current text.
         for sid, old in backups:
@@ -434,7 +439,7 @@ def register_chat_drafts(app, get_store):
         from .materials import MaterialConflict
         try:
             saved = store.update_project(project_id, expected_revision=project.get("material_revision", 0),
-                                         outline=outline, sections=sections, state=state)
+                                         **fields)
         except MaterialConflict as exc:
             raise HTTPException(409, "项目已变化，未保存，请重新预览。") from exc
         if not saved:

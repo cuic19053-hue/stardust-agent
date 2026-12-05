@@ -40,6 +40,7 @@ import sys
 import tempfile
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
+from threading import Lock
 from typing import Iterable, List, Optional, Sequence, Tuple
 
 from docx import Document
@@ -528,6 +529,9 @@ def render_pdf(docx_path: Path, outdir: Path) -> Optional[Path]:
     return pdf if pdf.exists() else None
 
 
+_MUPDF_LOCK = Lock()
+
+
 def check_rendered(rep: Report, pdf_path: Path) -> None:
     try:
         import pymupdf
@@ -535,7 +539,12 @@ def check_rendered(rep: Report, pdf_path: Path) -> None:
         rep.skipped.append("R01-R04 渲染检查（未安装 pymupdf）")
         return
 
-    d = pymupdf.open(pdf_path)
+    # Table discovery also uses process-global MuPDF state.
+    with _MUPDF_LOCK, pymupdf.open(pdf_path) as document:
+        _check_geometry(rep, document)
+
+
+def _check_geometry(rep: Report, d) -> None:
     rep.stats["pages"] = d.page_count
     cross, cap_sep, tail_rows = [], [], []
     big_gap_pages = 0

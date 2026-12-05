@@ -207,6 +207,7 @@ class CloudTasksTest {
         assertEquals(200_000,params.get("p_required").intValue());
         assertFalse(params.get("p_args").has("required_micro_cny"));
         assertEquals("spring-boot", params.at("/p_args/payload/business_runtime").textValue());
+        assertFalse(params.at("/p_args/payload").has("direct_workbench"));
         assertEquals(5_000_000,params.at("/p_args/payload/project/description").textValue().length());
     }
 
@@ -239,7 +240,7 @@ class CloudTasksTest {
         verifyNoInteractions(broker);
     }
 
-    @ParameterizedTest @ValueSource(strings={"owner_id", "business_runtime"})
+    @ParameterizedTest @ValueSource(strings={"owner_id", "business_runtime", "direct_workbench"})
     void rejectServerOwnedPayloadFieldsBeforeLookupOrWrite(String field) {
         ObjectNode args = submission("method","方法");
         ((ObjectNode)args.get("payload")).put(field, "spring-boot");

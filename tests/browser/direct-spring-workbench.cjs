@@ -1,0 +1,420 @@
+// Run with node --test tests/browser/direct-spring-workbench.cjs and Playwright on NODE_PATH.
+// CHROME_BIN optionally selects an installed Chromium executable. Every route is local to this fixture.
+const assert = require("node:assert/strict");
+const { readFile } = require("node:fs/promises");
+const path = require("node:path");
+const { test } = require("node:test");
+const { chromium } = require(process.env.STARDUST_PLAYWRIGHT_MODULE || "playwright");
+
+const root = path.resolve(__dirname, "../..");
+const origin = "http://127.0.0.1:37921";
+const uid = "12345678-1234-4234-8234-123456789abc";
+const pid = "a".repeat(32);
+const jid = "b".repeat(32);
+const base = `/api/projects/${pid}`;
+const prefix = "/api/storage/proxy/object/stardust-project-files/";
+const sessionKey = "sb-fixture-auth-token";
+const user = { id: uid, aud: "authenticated", email: "student@example.invalid" };
+
+function session(sequence) {
+  const exp = Math.floor(Date.now() / 1000) + 3600;
+  const encode = value => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const jwt = [encode({ alg: "HS256", typ: "JWT" }), encode({ sub: uid, exp, iat: exp - 3600, seq: sequence }), "Zml4dHVyZQ"].join(".");
+  return { access_token: jwt, token_type: "bearer", expires_in: 3600, expires_at: exp,
+    refresh_token: "refresh-" + sequence, user };
+}
+
+async function setup(t, direct) {
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
+  t.after(() => browser.close());
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  const calls = [], errors = [];
+  const page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  page.on("pageerror", error => errors.push(error.message));
+  await page.addInitScript(() => localStorage.setItem("stardust_onboarding_dismissed", "1"));
+  const catalogue = JSON.parse(await readFile(path.join(root, "index.json"))).skills
+    .map(({ name, display_name }) => ({ id: name, name: display_name }));
+  let token, sequence = 0, doc;
+  const accessTokens = new Set();
+  const project = { id: pid, title: "测试申请", state: { skill_id: "national-scholarship", skill_name: "国家奖学金" },
+    material_revision: 1, material: { enabled: true, worker_ready: true }, outline: [{ id: "one", title: "第一章" }],
+    sections: { one: "测试正文" }, messages: [], diagrams: [], documents: [] };
+  const job = { id: jid, project_id: pid, kind: "export", status: "pending", target: "" };
+  await context.route("**/*", async route => {
+    const req = route.request(), url = new URL(req.url()), p = url.pathname;
+    const json = (data, status = 200) => route.fulfill({ status, json: data });
+    const auth = req.headers().authorization;
+    calls.push({ p, query: url.search, method: req.method(), auth });
+    if (url.origin !== origin) {
+      errors.push("外部请求 " + url.origin);
+      return route.abort();
+    }
+    if (p === "/" || p.startsWith("/static/")) {
+      const filename = p === "/" ? "index.html" : p.slice(8);
+      return route.fulfill({ path: path.join(root, "server/static", filename) });
+    }
+    if (p === "/api/config") return json({ ...(direct ? { direct_spring: true } : { cloud_mode: true }),
+      supabase_url: "https://fixture.supabase.invalid", supabase_publishable_key: "sb_publishable_fixture",
+      storage_upload_endpoint: "/uploads/resumable", max_upload_bytes: 50000000 });
+    if (p === "/api/skills") return json({ skills: catalogue });
+    if (p === "/api/models/preset") return json({ models: [] });
+    if (p === "/api/auth/proxy/token") {
+      const grant = url.searchParams.get("grant_type"), data = req.postDataJSON();
+      if (grant === "password") assert.equal(data.email, user.email);
+      else {
+        assert.equal(grant, "refresh_token");
+        assert.equal(data.refresh_token, "refresh-" + sequence);
+      }
+      token = session(++sequence);
+      accessTokens.add("Bearer " + token.access_token);
+      return json(token);
+    }
+    if (!accessTokens.has(auth)) {
+      errors.push("缺少当前 JWT " + p);
+      return json({}, 401);
+    }
+    if (p === "/api/auth/proxy/logout") {
+      assert.equal(auth, "Bearer " + token.access_token);
+      assert.equal(url.searchParams.get("scope"), "global");
+      token = null;
+      return route.fulfill({ status: 204 });
+    }
+    if (p === "/api/auth/proxy/user") return json(user);
+    if (p === "/api/user/balance") return json({ user_id: uid, credits: 0, transactions: [] });
+    if (p === "/api/user/llm-config") return json({ config: null });
+    if (p === "/api/projects") return json({ projects: [project] });
+    if (p === "/api/health") return json({});
+    if (p === base) return json(project);
+    if (p === base + "/material") return json({ context: { revision: 1, requirements: { priority: [] } },
+      requirements: [], plans: [], jobs: [], worker_ready: project.material.worker_ready });
+    if (p === base + "/chat-drafts") return json({ items: [] });
+    if (p === base + "/material/jobs") {
+      const body = req.postDataJSON();
+      assert.equal(body.kind, "export");
+      assert.equal(body.confirm_paid, false);
+      assert.match(body.idempotency_key, /^[a-f0-9]{32}$/);
+      return json(job);
+    }
+    if (p === base + "/material/jobs/" + jid) return json({ ...job, status: "completed" });
+    if (p.endsWith("/files/proposal.docx")) {
+      assert.equal(p, base + "/material/jobs/" + jid + "/files/proposal.docx");
+      return route.fulfill({ contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        body: Buffer.concat([Buffer.from("504b0304", "hex"), Buffer.alloc(64)]) });
+    }
+    if (p.startsWith(prefix + uid + "/" + pid + "/")) {
+      assert.equal(req.method(), "POST");
+      assert.match(req.headers()["content-type"], /multipart\/form-data; boundary=/);
+      assert.ok(req.postDataBuffer().includes(Buffer.from("local file contents")));
+      return json({ Key: p.slice(prefix.length) });
+    }
+    if (p === base + "/documents/from-storage") {
+      const data = req.postDataJSON();
+      assert.equal(data.storage_path, `${uid}/${pid}/${data.document_id}.txt`);
+      doc = { id: data.document_id, original_name: data.original_name, kind: "source", storage_path: data.storage_path };
+      return json({ documents: [{ document: doc }] });
+    }
+    if (doc && p === "/api/documents/" + doc.id + "/process") {
+      doc.extraction_status = "ready";
+      project.documents = [doc];
+      return json({ documents: [{ document: doc }] });
+    }
+    if (doc && p === "/api/documents/" + doc.id + "/file") return route.fulfill({ contentType: "text/plain", body: "local file contents" });
+    errors.push("意外的工作台路由 " + p);
+    return json({}, 404);
+  });
+  return { page, calls, errors, project, getDoc: () => doc };
+}
+
+for (const direct of [true, false]) {
+  test(direct ? "direct Spring browser contract with SDK storage and a Word job" : "legacy cloud SDK session contract", async t => {
+    const { page, calls, errors, getDoc } = await setup(t, direct);
+    await page.goto(origin);
+    await page.locator("#authEmail").fill(user.email);
+    await page.locator("#authPassword").fill("fixture-only");
+    await page.locator("#authSubmitBtn").click();
+    await page.waitForFunction(() => document.querySelector("#projectHeading")?.textContent === "测试申请");
+    assert.equal(await page.locator("#projectSkill optgroup option").count(), 35);
+    // Recover an expired persisted session with the bundled SDK on a full page reload.
+    await page.evaluate(key => {
+      const restored = JSON.parse(localStorage.getItem(key));
+      restored.expires_at = Math.floor(Date.now() / 1000) - 10;
+      localStorage.setItem(key, JSON.stringify(restored));
+    }, sessionKey);
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector("#projectHeading")?.textContent === "测试申请");
+    assert.ok(calls.some(c => c.query === "?grant_type=refresh_token"));
+    if (direct) {
+      await page.locator("#fileInput").setInputFiles({ name: "fixture.txt", mimeType: "text/plain",
+        buffer: Buffer.concat([Buffer.alloc(4_000_001, 32), Buffer.from("local file contents")]) });
+      await page.waitForFunction(() => document.querySelector("#uploadResult")?.textContent.startsWith("上传结果"));
+      assert.equal(getDoc()?.extraction_status, "ready", await page.locator("#uploadResult").textContent());
+      await page.locator("#documentsList").getByText("预览文件").dispatchEvent("click");
+      const original = page.waitForEvent("download");
+      await page.locator("#downloadDocumentBtn").click();
+      assert.equal((await original).suggestedFilename(), "fixture.txt");
+      assert.ok(calls.some(c => c.p === "/api/documents/" + getDoc().id + "/file"));
+      await page.locator("#documentPreviewDialog").evaluate(el => el.close());
+      const download = page.waitForEvent("download");
+      await page.locator("#exportBtn").dispatchEvent("click");
+      assert.match((await download).suggestedFilename(), /\.docx$/);
+      assert.equal(calls.filter(c => c.p === base + "/material/jobs" && c.method === "POST").length, 1);
+    }
+    await page.locator("#signOutBtn").dispatchEvent("click");
+    await page.locator("#authGate").waitFor({ state: "visible" });
+    assert.equal(await page.evaluate(key => localStorage.getItem(key), sessionKey), null);
+    assert.deepEqual(errors, []);
+  });
+}
+
+test("worker outage with saved classic attempts never starts a legacy generation or download", async t => {
+  const { page, calls, errors, project } = await setup(t, true);
+  project.material.worker_ready = false;
+  await page.addInitScript(({ pid, uid }) => {
+    const owner = "\0user:" + uid;
+    sessionStorage.setItem("stardust-word-export-v1:" + pid + owner, JSON.stringify({ kind: "classic", id: "d".repeat(32) }));
+    sessionStorage.setItem("stardust-chapter:/api/projects/" + pid + "/sections/one" + owner,
+      JSON.stringify({ key: "old-local", job: "j" + "e".repeat(32) }));
+  }, { pid, uid });
+  await page.goto(origin);
+  await page.locator("#authEmail").fill(user.email);
+  await page.locator("#authPassword").fill("fixture-only");
+  await page.locator("#authSubmitBtn").click();
+  await page.locator("#materialPilot").getByText(/Worker 尚未配置/).waitFor({ state: "attached" });
+  const generate = page.locator("#draftSections").getByText("生成草稿", { exact: true });
+  for (const button of [page.locator("#exportBtn"), page.locator("#generateOutlineBtn"), generate]) {
+    await page.locator("#toast").evaluate(el => { el.textContent = ""; });
+    await button.dispatchEvent("click");
+    await page.waitForFunction(() => document.querySelector("#toast").textContent.includes("材料任务服务尚未就绪"));
+  }
+  assert.deepEqual(calls.filter(({ p }) => /\/generate$|\/export(?:\/|$)|\/download$|\/jobs(?:\/|$)|\/chapter-jobs\/|\/innovation\/quota$|^\/uploads\//.test(p)), []);
+  assert.deepEqual(errors, []);
+});
+
+async function startJar(t, upstreamOrigin, mode = {}) {
+  const { spawn } = require("node:child_process");
+  const { once } = require("node:events");
+  const { setTimeout: delay } = require("node:timers/promises");
+  const javaBin = process.env.JAVA_BIN || (process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, "bin", "java") : "java");
+  const java = spawn(javaBin, ["-jar", process.env.WORKBENCH_JAR, "--server.port=0"], {
+    env: { ...mode, SUPABASE_URL: upstreamOrigin, SUPABASE_PUBLISHABLE_KEY: "sb_publishable_fixture",
+      STARDUST_AI_ENGINE_URL: upstreamOrigin, STARDUST_BUSINESS_SECRET: "a".repeat(40),
+      STARDUST_BUSINESS_WORKER_SECRET: "b".repeat(40), STARDUST_JAVA_SUBMISSION_SECRET: "c".repeat(40) },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const exited = once(java, "close");
+  t.after(async () => { java.kill(); await exited; });
+  let log = "";
+  java.stdout.on("data", data => { log += data; });
+  java.stderr.on("data", data => { log += data; });
+  for (let i = 0; i < 150 && java.exitCode === null && !/Tomcat started on port \d+/.test(log); i++) await delay(100);
+  const port = log.match(/Tomcat started on port (\d+)/)?.[1];
+  assert.ok(port, log.slice(-1800));
+  return "http://127.0.0.1:" + port;
+}
+
+// With WORKBENCH_JAR set, also serve the page and APIs from the actual JVM.
+// Only its upstream services are simulated. The JVM receives no developer environment or credentials.
+test("Spring Boot serves and authenticates the browser and streams its uploaded document", {
+  skip: !process.env.WORKBENCH_JAR && "set WORKBENCH_JAR to the packaged local Spring Boot jar",
+}, async t => {
+  const { createServer } = require("node:http");
+  const { once } = require("node:events");
+  let sequence = 0, current, documentRow;
+  const challengeURL = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+  const signupToken = "fixture.opaque-Turnstile_response.001";
+  const signupEmail = "student@campus.edu.cn";
+  const signups = [];
+  const files = new Map(), grants = [], failures = [];
+  const title = "本地 Spring 验收";
+  const projectRow = { id: pid, owner_id: uid, title, material_revision: 0, updated_at: "2026-01-01T00:00:00Z",
+    state_json: { skill_id: "national-scholarship", skill_name: "国家奖学金" } };
+  const upstream = createServer(async (req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1"), p = url.pathname;
+    const json = (value, status = 200) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(value)); };
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const bytes = Buffer.concat(chunks);
+    if (p === "/auth/v1/signup") {
+      const body = JSON.parse(bytes);
+      signups.push({ body, method: req.method, url: req.url, cookie: req.headers.cookie });
+      res.setHeader("Set-Cookie", "provider_fixture=must-stay-upstream; Path=/; HttpOnly");
+      res.setHeader("Cache-Control", "public, max-age=999");
+      if (body.gotrue_meta_security?.captcha_token !== signupToken) return json({ msg: "captcha verification failed" }, 400);
+      return json({ ...user, email: signupEmail });
+    }
+    if (p === "/auth/v1/token") {
+      const grant = url.searchParams.get("grant_type");
+      grants.push(grant);
+      const body = JSON.parse(bytes);
+      if (grant === "refresh_token" && body.refresh_token !== current.refresh_token) return json({}, 401);
+      current = session(++sequence);
+      return json(current);
+    }
+    if (p === "/auth/v1/logout") { grants.push("logout"); return json({}); }
+    if (p === "/auth/v1/user")
+      return req.headers.authorization === "Bearer " + current?.access_token ? json(user) : json({}, 401);
+    if (p === "/api/health" || p === "/internal/direct/engine-capabilities") return json({});
+    if (p === "/api/models/preset") return json({ models: [] });
+    if (p === "/internal/direct/document-extract-stored") return json({
+      status: "ready", text: files.get("/storage/v1/object/stardust-project-files/" + JSON.parse(bytes).storage_path).toString(),
+      warning: "", low_confidence_count: 0,
+    });
+    if (p === "/rest/v1/projects") {
+      const id = url.searchParams.get("id");
+      return json(!id || id === "eq." + pid || (id.startsWith("gt.") && pid > id.slice(3)) ? [projectRow] : []);
+    }
+    if (p === "/rest/v1/documents") {
+      if (req.method === "POST") documentRow = { ...JSON.parse(bytes), review_revision: 0, confirmed: false };
+      if (req.method === "PATCH") Object.assign(documentRow, JSON.parse(bytes));
+      return json(documentRow && !Number(url.searchParams.get("offset")) ? [documentRow] : []);
+    }
+    if (p.startsWith("/storage/v1/object/stardust-project-files/")) {
+      if (req.method === "POST") { files.set(p, bytes); return json({ Key: p }); }
+      const data = files.get(p);
+      if (!data) return json({}, 404);
+      res.writeHead(200, { "Content-Type": "text/plain", "Content-Length": data.length });
+      return res.end(req.method === "HEAD" ? undefined : data);
+    }
+    if (p.startsWith("/rest/v1/")) return json([]);
+    return json({}, 404);
+  });
+  upstream.listen(0, "127.0.0.1");
+  await once(upstream, "listening");
+  t.after(() => upstream.close());
+  const upstreamOrigin = "http://127.0.0.1:" + upstream.address().port;
+  const site = await startJar(t, upstreamOrigin, { STARDUST_DIRECT_WORKBENCH: "true", TURNSTILE_SITE_KEY: "fixture-site-key" });
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ serviceWorkers: "block" });
+  page.setDefaultTimeout(12000);
+  let challengeRequests = 0;
+  await page.route("**/*", route => {
+    if (new URL(route.request().url()).origin === site) return route.continue();
+    if (route.request().url() === challengeURL && route.request().resourceType() === "script") {
+      challengeRequests++;
+      return route.fulfill({ contentType: "application/javascript", body: `
+        window.turnstile = {
+          render(selector, options) {
+            const verify = document.createElement("button");
+            verify.type = "button";
+            verify.id = "fixtureChallenge";
+            verify.dataset.sitekey = options.sitekey;
+            verify.textContent = "完成测试验证";
+            verify.onclick = () => options.callback(${JSON.stringify(signupToken)});
+            document.querySelector(selector).append(verify);
+            return "fixture-widget";
+          },
+          reset() {}
+        };
+      ` });
+    }
+    failures.push(route.request().url());
+    return route.abort();
+  });
+  page.on("pageerror", e => failures.push(e.message));
+  await page.addInitScript(() => localStorage.setItem("stardust_onboarding_dismissed", "1"));
+  await page.goto(site);
+  assert.equal(await page.evaluate(async () => (await (await fetch("/api/config")).json()).direct_spring), true);
+  assert.equal(await page.evaluate(async () => (await fetch("/api/projects")).status), 401);
+  await t.test("explicit signup carries the challenge through Spring to GoTrue and isolates upstream cookies/cache", async () => {
+    assert.equal(challengeRequests, 0);
+    await page.context().addCookies([{ name: "workbench_fixture", value: "browser-only", url: site }]);
+    await page.locator("#authModeToggle").click();
+    const challenge = page.locator("#fixtureChallenge");
+    await challenge.waitFor();
+    assert.equal(await challenge.getAttribute("data-sitekey"), "fixture-site-key");
+    assert.equal(challengeRequests, 1);
+    await page.locator("#authEmail").fill(signupEmail);
+    await page.locator("#authPassword").fill("fixture-only");
+    await page.locator("#authSubmitBtn").click();
+    assert.match(await page.locator("#authFeedback").textContent(), /请先完成人机安全验证/);
+    assert.equal(signups.length, 0);
+    await challenge.click();
+    const [response] = await Promise.all([
+      page.waitForResponse(r => new URL(r.url()).pathname === "/api/auth/proxy/signup"),
+      page.locator("#authSubmitBtn").click(),
+    ]);
+    const request = response.request(), destination = new URL(response.url());
+    assert.equal(response.status(), 200);
+    assert.equal(destination.origin, site);
+    assert.equal(destination.searchParams.get("redirect_to"), site);
+    assert.equal(request.method(), "POST");
+    assert.match((await request.allHeaders()).cookie, /workbench_fixture=browser-only/);
+    const body = request.postDataJSON();
+    assert.equal(body.email, signupEmail);
+    assert.equal(body.password, "fixture-only");
+    assert.deepEqual(body.gotrue_meta_security, { captcha_token: signupToken });
+    assert.deepEqual(signups, [{ method: "POST", url: "/auth/v1/signup" + destination.search, body, cookie: undefined }]);
+    const headers = await response.allHeaders();
+    assert.match(headers["cache-control"], /\bno-store\b/);
+    assert.doesNotMatch(headers["cache-control"], /\bpublic\b/);
+    assert.equal(headers["set-cookie"], undefined);
+    assert.equal((await page.context().cookies()).some(c => c.name === "provider_fixture"), false);
+    await page.waitForFunction(() => document.querySelector("#authFeedback").textContent.includes("请查收邮箱"));
+    await page.locator("#authSubmitBtn").click();
+    assert.match(await page.locator("#authFeedback").textContent(), /请先完成人机安全验证/);
+    assert.equal(signups.length, 1);
+    await page.locator("#authModeToggle").click();
+  });
+  await page.locator("#authEmail").fill(user.email);
+  await page.locator("#authPassword").fill("fixture-only");
+  await page.locator("#authSubmitBtn").click();
+  await page.waitForFunction(expected => document.querySelector("#projectHeading")?.textContent === expected, title);
+  await t.test("default and direct JARs independently enforce the old service credential and cache policies", async sub => {
+    const legacy = await startJar(sub, upstreamOrigin);
+    const bearer = { Authorization: "Bearer " + current.access_token };
+    const service = { "X-Stardust-Business": "a".repeat(40) };
+    async function check(url, status, init = {}, cache = /\bno-store\b/) {
+      const response = await fetch(url, { redirect: "error", ...init });
+      assert.equal(response.status, status, url);
+      assert.match(response.headers.get("cache-control") || "", cache, url);
+      assert.equal(response.headers.get("set-cookie"), null, url);
+      return response;
+    }
+    for (const endpoint of ["/", "/static/app.js", "/api/config", "/api/projects"]) {
+      await check(legacy + endpoint, 403, { headers: bearer });
+      await check(legacy + endpoint, 404, { headers: { ...bearer, ...service } });
+    }
+    for (const instance of [legacy, site]) {
+      await check(instance + "/health", 200);
+      await check(instance + "/v1/session", 403, { method: "POST", headers: bearer });
+      await check(instance + "/v1/session", 401, { method: "POST", headers: service });
+      const allowed = await check(instance + "/v1/session", 200, { method: "POST", headers: { ...bearer, ...service } });
+      assert.equal((await allowed.json()).id, uid);
+    }
+    for (const endpoint of ["/", "/static/app.js"])
+      await check(site + endpoint, 200, {}, /\bno-cache\b/);
+    for (const [method, endpoint] of [
+      ["POST", base + "/outline/generate"], ["POST", base + "/sections/one/generate"],
+      ["POST", base + "/export"], ["GET", base + "/export/status/" + jid], ["GET", base + "/download"],
+      ["GET", "/uploads/health"], ["POST", "/uploads/resumable"],
+    ]) await check(site + endpoint, 404, { method, headers: bearer });
+    await check(site + "/api/config", 200, {}, /\bprivate, no-store\b/);
+    await check(site + "/api/projects", 401, { headers: { Cookie: "workbench_fixture=browser-only" } });
+    await check(site + "/api/projects", 200, { headers: bearer }, /\bprivate, no-store\b/);
+  });
+  assert.equal(await page.locator("#projectSkill optgroup option").count(), 35);
+  await page.evaluate(() => {
+    const key = "sb-127-auth-token", restored = JSON.parse(localStorage.getItem(key));
+    restored.expires_at = 1;
+    localStorage.setItem(key, JSON.stringify(restored));
+  });
+  await page.reload();
+  await page.waitForFunction(expected => document.querySelector("#projectHeading")?.textContent === expected, title);
+  const contents = Buffer.from("Spring fixture original");
+  await page.locator("#fileInput").setInputFiles({ name: "spring.txt", mimeType: "text/plain", buffer: contents });
+  await page.waitForFunction(() => document.querySelector("#uploadResult")?.textContent.startsWith("上传结果"));
+  assert.equal(documentRow?.extraction_status, "ready", await page.locator("#uploadResult").textContent());
+  assert.deepEqual([...files.values()], [contents]);
+  await page.locator("#documentsList").getByText("预览文件").dispatchEvent("click");
+  assert.ok((await page.locator("#documentPreviewBody").textContent()).includes(contents.toString()));
+  const downloaded = page.waitForEvent("download");
+  await page.locator("#downloadDocumentBtn").click();
+  assert.deepEqual(await readFile(await (await downloaded).path()), contents);
+  await page.locator("#documentPreviewDialog").evaluate(el => el.close());
+  await page.locator("#signOutBtn").dispatchEvent("click");
+  await page.locator("#authGate").waitFor({ state: "visible" });
+  assert.deepEqual(grants, ["password", "refresh_token", "logout"]);
+  assert.deepEqual(failures, []);
+});

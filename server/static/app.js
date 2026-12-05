@@ -28,19 +28,25 @@
     } catch {} // 禁用存储或空间不足时，仍然使用网络结果。
   }
 
-  function sameOriginAuthFetch(supabaseUrl) {
-    return (input, options) => {
+  function sameOriginAuthFetch(supabaseUrl, direct = false) {
+    return async (input, options) => {
       const upstream = new URL(supabaseUrl);
-      const url = new URL(typeof input === "string" ? input : input.url);
+      const url = new URL(input.url || input, upstream);
+      let proxy;
       if (url.origin === upstream.origin) {
         if (url.pathname.startsWith("/auth/v1/")) {
-          return fetch(`/api/auth/proxy/${url.pathname.slice(9)}${url.search}`, options);
-        }
-        if (url.pathname.startsWith("/storage/v1/")) {
-          return fetch(`/api/storage/proxy/${url.pathname.slice(12)}${url.search}`, options);
+          proxy = `/api/auth/proxy/${url.pathname.slice(9)}${url.search}`;
+        } else if (url.pathname.startsWith("/storage/v1/")) {
+          proxy = `/api/storage/proxy/${url.pathname.slice(12)}${url.search}`;
         }
       }
-      return fetch(input, options);
+      if (!proxy) {
+        if (direct) throw new Error("此服务不支持该 SDK 请求。");
+        return fetch(input, options);
+      }
+      const target = typeof Request !== "undefined" && input instanceof Request
+        ? new Request(new URL(proxy, window.location.origin), input) : proxy;
+      return fetch(target, direct ? { ...options, mode: "same-origin", redirect: "error" } : options);
     };
   }
 
@@ -300,6 +306,7 @@
   function clearProjectResults() {
     window.AmendmentAgents?.clear();
     projectViewVersion++;
+    $("#workbenchImageStatus").hidden = true;
     resetBatchProgress();
     if ($("#chatRunsDialog")?.open) $("#chatRunsDialog").close();
     $("#chatRunsList")?.replaceChildren();
@@ -412,6 +419,12 @@
     }
     const method = (requestOptions.method || "GET").toUpperCase();
     const targetUrl = new URL(url, window.location.href);
+    if (state.authConfig?.direct_spring === true) {
+      if (targetUrl.origin !== window.location.origin || !targetUrl.pathname.startsWith("/api/"))
+        throw new Error("工作台请求地址无效。");
+      requestOptions.mode = "same-origin";
+      requestOptions.redirect = "error";
+    }
     const path = targetUrl.pathname;
     const targetProject = path.match(/^\/api\/projects\/([^/]+)/)?.[1];
     if (targetUrl.origin === new URL(window.location.href).origin
@@ -946,7 +959,7 @@
     const cached = readPublicCache("presets");
     if (cached) { state.presetModels = cached; renderPresetModelCards(); }
     try {
-      const data = await api("/api/models/preset");
+      const data = await api("/api/models/preset", { mode: "same-origin", redirect: "error" });
       state.presetModels = data.models || [];
       writePublicCache("presets", state.presetModels);
       renderPresetModelCards();
@@ -1063,16 +1076,16 @@
     if (window.turnstile) {
       renderWidget();
     } else {
-      let attempts = 0;
-      const timer = setInterval(() => {
-        attempts++;
-        if (window.turnstile) {
-          clearInterval(timer);
-          renderWidget();
-        } else if (attempts > 20) {
-          clearInterval(timer);
-        }
-      }, 250);
+      if (document.getElementById("turnstileScript")) return;
+      const script = document.createElement("script");
+      script.id = "turnstileScript";
+      script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+      script.onload = () => updateTurnstileState();
+      script.onerror = () => {
+        script.remove();
+        $("#authFeedback").textContent = "注册验证加载失败，请稍后重新打开注册。";
+      };
+      document.head.append(script);
     }
   }
 
@@ -1174,7 +1187,7 @@
   async function initializeCloudAuth(config) {
     if (state.authInitializing) return;
     state.authConfig = config;
-    state.cloudMode = Boolean(config.cloud_mode);
+    state.cloudMode = config.direct_spring === true || Boolean(config.cloud_mode);
     renderPrivacyNotice();
     if (!state.cloudMode) {
       await startApplication();
@@ -1217,12 +1230,18 @@
     syncAuthControls();
     let data;
     try {
+      const direct = config.direct_spring === true;
+      // Keep the SDK's existing session key when the service moves to Spring.
+      const sdkOrigin = direct ? window.location.origin : config.supabase_url;
+      const auth = { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true };
+      if (direct && config.supabase_url)
+        auth.storageKey = `sb-${new URL(config.supabase_url).hostname.split(".")[0]}-auth-token`;
       const client = window.supabase.createClient(
-        config.supabase_url,
+        sdkOrigin,
         config.supabase_publishable_key,
         {
-          auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
-          global: { fetch: sameOriginAuthFetch(config.supabase_url) },
+          auth,
+          global: { fetch: sameOriginAuthFetch(sdkOrigin, direct) },
         }
       );
       const result = await client.auth.getSession();
@@ -1848,7 +1867,7 @@
   async function loadSkills() {
     const cached = readPublicCache("skills");
     if (cached) renderSkills(cached);
-    const result = await api("/api/skills");
+    const result = await api("/api/skills", { mode: "same-origin", redirect: "error" });
     const skills = result.skills || [];
     writePublicCache("skills", skills);
     renderSkills(skills);
@@ -2251,10 +2270,10 @@
       headers.set("Authorization", `Bearer ${state.authSession.access_token}`);
     }
     // Private files must be fetched with the session JWT, not used as bare img/iframe URLs.
-    const path = state.cloudMode && state.authConfig?.storage_upload_endpoint && doc.storage_path
+    const path = state.cloudMode && !state.authConfig?.direct_spring && state.authConfig?.storage_upload_endpoint && doc.storage_path
       ? `/uploads/object/${doc.storage_path}`
       : `/api/documents/${encodeURIComponent(doc.id)}/file`;
-    const response = await fetch(path, { headers });
+    const response = await fetch(path, { headers, mode: "same-origin", redirect: "error" });
     if (!response.ok) {
       throw new Error(response.status === 401
         ? "登录已过期，请重新登录后预览。"
@@ -3821,7 +3840,10 @@
       if (state.project !== project) throw new Error("项目已切换，请在当前项目重新操作。");
     }
     if (!window.MaterialPilot && project.material?.enabled) throw new Error("材料任务入口暂不可用，请刷新页面。");
-    return window.MaterialPilot?.usesWorker() ?? false;
+    const ready = await window.MaterialPilot?.usesWorker() ?? false;
+    if (!ready && state.authConfig?.direct_spring === true)
+      throw new Error("材料任务服务尚未就绪，请稍后刷新项目。");
+    return ready;
   }
 
   function syncOutlineGenerateLabel() {
@@ -4417,6 +4439,8 @@
   }
 
   async function generateWorkbenchChapter(projectId, sectionId, { recovery, current, progress, replay = false }) {
+    if (state.authConfig?.direct_spring === true)
+      throw new Error("材料任务服务尚未就绪，请稍后刷新项目。");
     const chapter = chapterPath(projectId, sectionId);
     if (!recovery && !usesJavaChapters()) {
       return observeMaterialRequest(chapter + "/generate", { method: "POST" }, 180000, SECTION_WAIT_NOTICE);
@@ -5435,24 +5459,53 @@
     const prompt = $("#workbenchImagePrompt").value.trim();
     if (prompt.length < 5) return toast("请补充具体的配图描述", true);
     const btn = $("#generateWorkbenchImageBtn");
+    if (btn.disabled) return;
     btn.disabled = true;
+    const view = currentProjectView();
+    const owner = chatRecoveryOwner();
+    let storageKey, requestKey;
+    function acknowledge() {
+      if (storageKey && localStorage.getItem(storageKey) === requestKey)
+        localStorage.setItem(storageKey, crypto.randomUUID());
+    }
     try {
-      const result = await api(`/api/projects/${state.project.id}/images/generate`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt }),
+      const body = { prompt };
+      if (state.authConfig?.direct_spring === true) {
+        if (!owner) throw new Error("请先登录后生成配图。");
+        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(prompt));
+        const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+        storageKey = `agent-image-request:${owner}:${view.id}:${hash}`;
+        // Two tabs reopening the same project share the first intent even if both see an empty slot.
+        // After a confirmed result the next explicit click uses the freshly allocated successor.
+        requestKey = localStorage.getItem(storageKey) || `first-${hash}`;
+        localStorage.setItem(storageKey, requestKey);
+        body.idempotency_key = requestKey;
+      }
+      if (!view.active() || owner !== chatRecoveryOwner()) return;
+      const result = await api(`/api/projects/${view.id}/images/generate`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
       });
-      state.project.diagrams = [...(state.project.diagrams || []), result.diagram];
+      if (!result?.diagram?.id) throw new Error("未收到完整的配图回执，请重试。");
+      if (!view.active() || owner !== chatRecoveryOwner()) return;
+      state.project.diagrams = (state.project.diagrams || []).filter(d => d.id !== result.diagram.id).concat(result.diagram);
       state.diagrams = state.project.diagrams;
+      $("#workbenchImageStatus").hidden = true;
       renderDiagrams();
+      acknowledge();
       await loadUserBalance();
       toast("配图已生成并保存到项目。");
     } catch (error) {
+      if (error.status === 402 || error.status === 410) acknowledge();
+      if (!view.active() || owner !== chatRecoveryOwner()) return;
+      if (requestKey) {
+        const status = $("#workbenchImageStatus");
+        const message = error.status ? error.message : "未收到配图回执，请保留原描述并再次点击生成以查询结果。";
+        status.textContent = `${message}（请求编号 ${requestKey}）`;
+        status.hidden = false;
+      }
       toast(error.message, true);
       await loadUserBalance();
-      if ((error.message || "").includes("积分不足") || (error.message || "").includes("402")) {
-        openRechargeDialog();
-      }
+      if (error.status === 402) openRechargeDialog();
     } finally {
       btn.disabled = false;
     }
@@ -5490,20 +5543,23 @@
       const title = document.createElement("h3");
       title.textContent = diagram.title;
       card.append(title);
-      const imgUrl = diagram.material_job_id
-        ? `/api/projects/${state.project.id}/material/jobs/${diagram.material_job_id}/files/figure.png`
-        : diagram.preview_url || (diagram.preview ? `/api/projects/${state.project.id}/diagrams/${diagram.id}/preview` : null);
+      const projectPath = `/api/projects/${encodeURIComponent(state.project.id)}`;
+      const preview = `${projectPath}/diagrams/${encodeURIComponent(diagram.id)}/preview`;
+      const direct = state.authConfig?.direct_spring === true;
+      let imgUrl = diagram.preview_url || (diagram.preview ? preview : null);
+      if (diagram.material_job_id)
+        imgUrl = `${projectPath}/material/jobs/${encodeURIComponent(diagram.material_job_id)}/files/figure.png`;
+      else if (imgUrl && direct) imgUrl = preview;
       if (imgUrl) {
         const image = document.createElement("img");
-        if (diagram.material_job_id && window.MaterialPilot) {
-          window.MaterialPilot.blobUrl(imgUrl).then(url => {
+        if (direct || (diagram.material_job_id && window.MaterialPilot)) {
+          window.MaterialPilot?.blobUrl(imgUrl).then(url => {
             image.src = url;
-            image.onclick = () => showImageLightbox(url, diagram.title);
           }).catch(() => { image.alt = "图片暂不可用，请在任务区重试预览"; });
         } else image.src = imgUrl;
         image.alt = diagram.title;
         image.title = "点击查看高清大图";
-        image.addEventListener("click", () => showImageLightbox(imgUrl, diagram.title));
+        image.addEventListener("click", () => { if (image.src) showImageLightbox(image.src, diagram.title); });
         card.append(image);
       }
       const steps = document.createElement("p");
@@ -6021,6 +6077,7 @@
           headers,
           body: JSON.stringify(body),
           signal: chatAbort.signal,
+          mode: "same-origin", redirect: "error",
         });
       } catch {
         throw new Error(chatTimedOut ? waitingTimeoutReply : uncertainReply);
@@ -7021,7 +7078,8 @@
     // 目录和套餐不再是登录的前置依赖，缓存命中与否都不会阻塞认证。
     void loadSkills().catch(() => console.warn("赛道目录暂不可用，可稍后重试"));
     void loadPresetModelsAndPlans();
-    const config = await api("/api/config");
+    const config = await api("/api/config", { cache: "no-store", mode: "same-origin", redirect: "error" });
+    if (config.direct_spring === true) config.cloud_mode = true;
     state.localJavaChapters = !config.cloud_mode && Boolean(config.java_chapters);
     $("#privateRagSettings")?.classList.toggle("hidden", !config.private_embedding_configured);
     $("#deleteCloudModelConfigBtn")?.classList.toggle("hidden", !config.cloud_mode);

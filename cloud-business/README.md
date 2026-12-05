@@ -1,17 +1,54 @@
-# 各赛道共享的云端业务服务
+# 各赛道共享的 Spring Boot 业务后端
 
-现有工作台通过 Vercel 同源 API 发送请求。启用 `STARDUST_BUSINESS_URL` 后，Vercel 将账号、项目和已注册赛道的材料任务命令递交给 Spring Boot。浏览器继续使用原有页面、Supabase 账号和项目 ID。Java 使用当前用户的访问令牌读写数据库，PostgreSQL 的行级权限和事务继续生效。
+直连模式由 Spring Boot 提供现有工作台页面和同源 `/api/**`。35 个注册赛道共用账号、项目、权限、任务队列和额度账本。赛道标识、材料规则、学校模板和提示词保留在原项目数据和技能库中。该模式默认关闭。
 
-| 操作 | 执行方式 |
-| --- | --- |
-| 登录、刷新会话、查看余额 | Spring Boot 调用 Supabase Auth 并按已验证身份查询账本。Supabase 管理密码和会话签发。 |
-| 打开、创建和修改项目 | Java 根据账号限定读写范围。保存已有项目时使用当前材料版本，数据库事务负责检测并发修改。 |
-| 提交章节、查看进度和应用结果 | Python 准备已确认的材料快照。Java 校验项目、目录、版本与任务参数，使用同一队列登记任务。同时生成同一章的请求共用一个任务，每个请求编号都可以找回它。 |
-| 问已确认材料 | 原工作台的“用当前模型回答”复用已有登录、模型配置和对话恢复机制。Java 校验当前用户对项目的访问权。Python 检索本项目已确认的材料，用当前模型选取原文并逐条核对出处。缺少依据会在答复中标明。 |
-| 生成章节、导出 Word | Python Worker 领取任务，执行检索、推理或文档渲染，回报执行状态。生成期间用户所做的编辑受版本检查保护。 |
-| 平台扣费与自带模型 | Java 处理任务的额度预留、结算、退款及自带模型调用授权。推理端提供用量回执，账本按请求编号入账。 |
+| 用户操作 | Spring Boot 的职责 | Python 的职责 |
+| --- | --- | --- |
+| 登录、注册、刷新会话 | 通过 Supabase Auth 验证用户，管理工作台账号、模型设置、额度和支付回执 | 执行模型连接测试 |
+| 打开和编辑项目 | 按已验证账号限定数据范围，校验版本，保存目录、正文和历史记录 | 分析草稿、提供编辑建议 |
+| 上传材料、材料问答 | 校验项目和文件归属，保存校对结果和索引，登记对话任务及调用回执 | 解析文档，检索已确认材料，调用模型并核对引用 |
+| 生成章节、导出 Word | 冻结任务输入，检查权限、额度和重复请求，提供任务状态和受权限控制的下载 | Worker 按租约执行推理、渲染 Word，返回计算结果与用量 |
+| 结算与恢复 | 通过数据库事务处理预留、结算、退款和超时回执，按请求编号避免重复扣费 | 从模型响应提取用量依据，向 Java 回报 |
 
-云端按项目保存的赛道和已确认目录受理任务。各赛道保留自己的材料字段、生成规则和学校模板。原本的单用户 SQLite 工作台有独立的启动方式。[本地工作台](../business/README.md)
+Supabase Auth 签发会话，PostgreSQL 的 RLS 和事务负责最终的数据隔离和原子性。浏览器沿用当前用户的 bearer token。Java 根据验证得到的用户身份确定项目和账本归属。Python 可以用当前用户身份读取检索语料，并通过 Java 的内部命令提交状态和账务变更。
+
+## 隔离环境的服务连接
+
+- **浏览器入口**指向 Spring Boot。JAR 包含原工作台静态资源。Java 端设置 `STARDUST_DIRECT_WORKBENCH=true` 和 `STARDUST_AI_ENGINE_URL=http://127.0.0.1:8000`，默认监听 `127.0.0.1:8090`。浏览器以 `GET /api/config` 中的 `direct_spring` 选择同源登录、上传、生成、轮询和下载。
+- **推理与文档引擎**使用 `STARDUST_ENGINE_ONLY=true`、`STARDUST_BUSINESS_URL=http://127.0.0.1:8090` 和与 Java 相同的服务凭据 `STARDUST_BUSINESS_SECRET`。引擎与 Java 可以运行在同一主机的不同端口。如果使用独立容器，按容器网络设置受保护的 HTTPS 服务地址。推理引擎校验服务凭据，用户计算操作另需用户会话。
+- **材料 Worker**使用已有受限 Worker 凭据向 Java 领取任务及上报进度。在直连 Worker 上显式设置 `STARDUST_AI_ENGINE_URL` 指向私有推理服务，以及 `STARDUST_BUSINESS_URL` 指向 Java。Worker 的 `STARDUST_BUSINESS_SECRET` 使用 Java 配置的 Worker 专用传输凭据。平台模型和自带模型继续使用已有的授权、加密和开关。页面在 Worker 不可用时显示任务暂不可用。
+- **业务配置**沿用同一隔离 Supabase 项目和存储桶。Java 持有 `STARDUST_JAVA_SUBMISSION_SECRET`、`MATERIAL_SUBMIT_SECRET`、`WORKBENCH_BACKEND_SECRET` 等各自作用域的数据库凭据。配置个人模型时 Java 与引擎需要相同的 `USER_CONFIG_ENCRYPTION_KEY`。发布浏览器配置的字段只包含公开 Auth 配置、公开站点密钥和功能开关。
+- **数据版本**需要数据库已应用仓库迁移，包括 `20261205040000_confirm_chat_draft.sql`。它在同一事务中备份被替换的章节并保存用户确认的草稿。验证脚本在临时 PostgreSQL 容器中应用迁移。
+
+### 预审和计费调度
+
+直连工作台启用预审或计费调度前，应用迁移 `20261205050000_direct_scheduler_origins.sql`，并在 Spring 进程设置 `STARDUST_SCHEDULER_PUBLIC_ORIGIN`。值为该工作台由管理员控制、可从数据库访问的公开 HTTPS origin，例如 `https://workbench.example.org`。可指定 HTTPS 端口。仅接受 DNS 域名，路径由服务固定为 `/api/reviews/internal/tick` 和 `/api/admin/reconcile-usage`。
+
+缺少有效配置时，启用接口返回 503。预审仍可停用。修改环境变量后需重新调用相应的启用接口，成功后同名 cron 任务使用新地址。直连预审只向与本机配置及 worker 凭据匹配的队列提交任务。迁移本身保留已有任务的目的地，已入队的 HTTP 请求也保留原地址。
+
+### 项目配图恢复
+
+`POST /api/projects/{id}/images/generate` 接受 `prompt` 和 `idempotency_key`。从 `20261205050000_direct_scheduler_origins.sql` 起按文件名顺序加载迁移，图片登记使用 `20261205060000_project_image_intents.sql`。隔离 fixture 会检查版本号唯一性，再按版本执行。图片 RPC 同时校验用户 JWT、项目归属和 Java 提交凭据。
+
+浏览器在本地存储中按账号、项目和提示词摘要保存意图编号，刷新页面或重新打开标签页后仍可恢复。遇到超时、连接中断或项目版本冲突，请保留原提示词并再次点击生成，或者用原编号重发同一 POST。Java 会继续上传已暂存的原图，或将已上传的文件应用到当前项目。确认成功后，用户再次主动点击可申请一张新图。早期调用方省略编号时，同一账号、项目和提示词复用首次结果。
+
+同一请求仍在处理中时返回 409。如果模型可能已执行、Java 尚未持久化图片，返回 503 并显示“生图结果待核对”、项目编号和请求编号。进程意外终止时，已认领超过五分钟的请求也显示此提示。原编号始终只查询该意图；请保存编号并联系支持人员，按项目、账号、认领时间核对用量记录及文件。上游回执和文件同时丢失时，系统无法自动重建图片。返回 410 表示已完成的配图后来被移除。Python 渲染不可用时，手工图表仍保存可编辑步骤，并在响应中返回预览警告。
+
+## 离线验收
+
+在准备好依赖、JDK 和本机 Docker 镜像后，从仓库根目录运行。
+
+```sh
+mvn -f cloud-business/pom.xml package
+uv run --no-sync python scripts/test_direct_workbench.py
+uv run --no-sync python scripts/test_direct_images.py
+```
+
+脚本经真实 HTTP 调用 Spring、PostgREST 和私有 Python 引擎，验证注册赛道、任务恢复、权限和 Word 内容。模型回复、身份供应商和文件存储使用隔离测试资源。使用 `--track innovation-research` 可以限定赛道，使用 `--audit-only` 可以只核对工作台的 Spring 路由。
+
+现有生产 Nginx 配置只将 `/stardust-business/v1/` 转发给 Java。以后切换浏览器入口时，需要在同一工作台域名把页面、`/static/` 和 `/api/` 路由到 Spring，并让引擎和服务间命令继续使用各自的鉴权入口。当前本地验收直接使用 Spring 的监听地址。
+
+兼容模式保留 Vercel 的原工作台入口，通过 `STARDUST_BUSINESS_URL` 调用内部 `/v1` 业务接口。单用户 SQLite 工作台另有启动方式。[本地工作台](../business/README.md)
 
 ## 构建
 

@@ -319,7 +319,7 @@
       blob = await window.WordExport.fetchWordFile(url, { token });
     } else {
       const headers = token ? { Authorization: `Bearer ${token}` } : {};
-      const response = await fetch(url, { headers, signal, cache: "no-store", redirect: "error" });
+      const response = await fetch(url, { headers, signal, cache: "no-store", mode: "same-origin", redirect: "error" });
       if (!response.ok) throw new Error("暂时无法读取文件，请检查连接或登录状态。");
       blob = await response.blob();
       if (checkFigure) sha256 = await verifiedFigure(response, blob);

@@ -1,0 +1,725 @@
+{
+  "digests": [
+    {
+      "value": null,
+      "hash": "74234e98afe7498fb5da"
+    },
+    {
+      "value": {},
+      "hash": "44136fa355b3678a1146"
+    },
+    {
+      "value": [],
+      "hash": "4f53cda18c2baa0c0354"
+    },
+    {
+      "value": false,
+      "hash": "fcbcf165908dd18a9e49"
+    },
+    {
+      "value": "\u0000\u0001\b\t\n\u000b\f\r\u001f/\"\\  汉字😀",
+      "hash": "25ae7ee03c0d99905ff3"
+    },
+    {
+      "value": {
+        "😀": [
+          1.0
+        ],
+        "": "BMP",
+        "aa": null,
+        "a𐀀": 0,
+        "a￿": true,
+        "": {
+          "z": 0,
+          "a": 1
+        }
+      },
+      "hash": "b3f9be0d2441fd136a79"
+    },
+    {
+      "value": 987654321098765432109876543210987654321,
+      "hash": "14df3b30f63d18131167"
+    },
+    {
+      "value": 1,
+      "hash": "6b86b273ff34fce19d6b"
+    },
+    {
+      "value": 1.0,
+      "hash": "d0ff5974b6aa52cf562b"
+    },
+    {
+      "value": -0.0,
+      "hash": "c26617c7ccbcaa6631b4"
+    },
+    {
+      "value": 0.0,
+      "hash": "8aed642bf5118b9d3c85"
+    },
+    {
+      "value": 0.1,
+      "hash": "14be4b45f18e0d8c67b4"
+    },
+    {
+      "value": 0.0001,
+      "hash": "e539aebac7fd2ed8aba8"
+    },
+    {
+      "value": 1e-05,
+      "hash": "5a9530d3c6d5faad6ba8"
+    },
+    {
+      "value": 1e-06,
+      "hash": "1187132475a4431d8ce6"
+    },
+    {
+      "value": 1e-10,
+      "hash": "dfa601f6ddf08ada8c0c"
+    },
+    {
+      "value": 1000000000000000.0,
+      "hash": "c02731631f61648f06ba"
+    },
+    {
+      "value": 1000000000000001.0,
+      "hash": "5cb0e9e56cb01dd364e6"
+    },
+    {
+      "value": 1e+16,
+      "hash": "a144838520595009e7da"
+    },
+    {
+      "value": 1e+23,
+      "hash": "0b1af6b73e932475817f"
+    },
+    {
+      "value": 2.2250738585072014e-308,
+      "hash": "8d51a73768cb59d15302"
+    },
+    {
+      "value": 5e-324,
+      "hash": "c46e7ca1be4c8734f373"
+    },
+    {
+      "value": -5e-324,
+      "hash": "046f4049d09944fcb2ef"
+    },
+    {
+      "value": 1e-323,
+      "hash": "5aab72c34bfe5b106111"
+    },
+    {
+      "value": 1.5e-323,
+      "hash": "320069e8601d1f93daae"
+    },
+    {
+      "value": 1.7976931348623157e+308,
+      "hash": "c2784e1abd6317452708"
+    }
+  ],
+  "floatSampleHash": "141e8b7f93fca1e1c4b3",
+  "projects": [
+    {
+      "name": "empty",
+      "input": {},
+      "expected": {
+        "facts": {},
+        "planned": {},
+        "requirements": {
+          "priority": [
+            "适用的正式要求",
+            "用户明确要求",
+            "材料类型规则",
+            "参考示例",
+            "默认样式"
+          ],
+          "effective": {},
+          "conflicts": [],
+          "pending": []
+        },
+        "sources": {
+          "requirements": "1be181aa9d442d81d343",
+          "outline": "4f53cda18c2baa0c0354",
+          "template": "74234e98afe7498fb5da",
+          "references": "74234e98afe7498fb5da",
+          "official_sources": "74234e98afe7498fb5da",
+          "skill_id": "74234e98afe7498fb5da",
+          "_material_sources": "74234e98afe7498fb5da"
+        },
+        "snapshot": "d0cf4b047e9b1166b0b2"
+      }
+    },
+    {
+      "name": "requirements and sources",
+      "input": {
+        "title": "表单标题",
+        "school": "",
+        "level": false,
+        "discipline": "中文",
+        "template_document_id": null,
+        "state": {
+          "skill_id": "national-scholarship",
+          "budget": 0,
+          "leader_name": "",
+          "foundation": [],
+          "goal": "初稿",
+          "method": null,
+          "confirmed_facts": {
+            "goal": "已确认目标",
+            "team": {
+              "𐀀": 1.0,
+              "": true
+            },
+            "advisor_name": false,
+            "title": "旧标题",
+            "custom": "确认值"
+          },
+          "planned_items": {
+            "custom": null,
+            "method": "实验",
+            "title": "拟定标题"
+          },
+          "references": [
+            {
+              "author": " ",
+              "year": 2026
+            }
+          ],
+          "official_sources": [],
+          "_material_sources": {
+            "材料": "版本"
+          },
+          "_material_plans": [
+            {
+              "id": "alpha",
+              "numbers": [
+                0.001,
+                1e-05,
+                1e+16,
+                -0.0
+              ]
+            }
+          ],
+          "_material_requirements": [
+            {
+              "key": "排版",
+              "value": "例子",
+              "source_kind": "example",
+              "source": "校方通知",
+              "confirmed": true,
+              "applicable": true
+            },
+            {
+              "key": "预算",
+              "value": "不超过千元",
+              "source_kind": "user",
+              "source": "校方通知",
+              "confirmed": true,
+              "applicable": true
+            },
+            {
+              "key": "排版",
+              "value": "宋体",
+              "source_kind": "official",
+              "source": "校方通知",
+              "confirmed": true,
+              "applicable": true,
+              "scope": "院级"
+            },
+            {
+              "key": "预算",
+              "value": "待定",
+              "source_kind": "official",
+              "source": "校方通知",
+              "confirmed": true,
+              "applicable": true,
+              "scope": "2026"
+            },
+            {
+              "key": "预算",
+              "value": "必须核实",
+              "source_kind": "official",
+              "source": "校方通知",
+              "confirmed": true,
+              "applicable": true,
+              "scope": "2026"
+            },
+            {
+              "key": "排版",
+              "value": " 宋体",
+              "source_kind": "official",
+              "source": "校方通知",
+              "confirmed": true,
+              "applicable": true,
+              "scope": "2026"
+            },
+            {
+              "key": "排版",
+              "value": "默认",
+              "source_kind": "default",
+              "source": "校方通知",
+              "confirmed": true,
+              "applicable": true
+            },
+            {
+              "key": "排版",
+              "value": "候选",
+              "source_kind": "official",
+              "source": "校方通知",
+              "confirmed": true,
+              "applicable": true,
+              "scope": "　\u001d"
+            },
+            {
+              "key": "证据",
+              "value": "候选",
+              "source_kind": "material",
+              "source": "校方通知",
+              "confirmed": "off",
+              "applicable": true
+            }
+          ]
+        },
+        "sections": {
+          "𐀀": "初稿\n第二段",
+          "": "",
+          "数据": {
+            "rate": 1e-10
+          }
+        },
+        "outline": [
+          {
+            "id": "𐀀",
+            "title": "正文"
+          }
+        ],
+        "diagrams": [
+          {
+            "id": "结构图",
+            "preview_url": "https://example.invalid/render",
+            "inputs": [
+              1,
+              1.0
+            ]
+          },
+          {
+            "id": "实验图",
+            "caption": "工作台"
+          }
+        ]
+      },
+      "expected": {
+        "facts": {
+          "budget": 0,
+          "foundation": [],
+          "team": {
+            "𐀀": 1.0,
+            "": true
+          },
+          "advisor_name": false,
+          "title": "表单标题",
+          "discipline": "中文"
+        },
+        "planned": {
+          "goal": "已确认目标",
+          "custom": null,
+          "method": "实验",
+          "title": "拟定标题"
+        },
+        "requirements": {
+          "priority": [
+            "适用的正式要求",
+            "用户明确要求",
+            "材料类型规则",
+            "参考示例",
+            "默认样式"
+          ],
+          "effective": {
+            "排版": {
+              "key": "排版",
+              "value": "宋体",
+              "source_kind": "official",
+              "source": "校方通知",
+              "scope": "院级",
+              "confirmed": true,
+              "applicable": true
+            }
+          },
+          "conflicts": [
+            {
+              "key": "排版",
+              "status": "priority_applied",
+              "candidates": [
+                {
+                  "key": "排版",
+                  "value": "宋体",
+                  "source_kind": "official",
+                  "source": "校方通知",
+                  "scope": "院级",
+                  "confirmed": true,
+                  "applicable": true
+                },
+                {
+                  "key": "排版",
+                  "value": " 宋体",
+                  "source_kind": "official",
+                  "source": "校方通知",
+                  "scope": "2026",
+                  "confirmed": true,
+                  "applicable": true
+                },
+                {
+                  "key": "排版",
+                  "value": "例子",
+                  "source_kind": "example",
+                  "source": "校方通知",
+                  "scope": "",
+                  "confirmed": true,
+                  "applicable": true
+                },
+                {
+                  "key": "排版",
+                  "value": "默认",
+                  "source_kind": "default",
+                  "source": "校方通知",
+                  "scope": "",
+                  "confirmed": true,
+                  "applicable": true
+                }
+              ],
+              "selected": {
+                "key": "排版",
+                "value": "宋体",
+                "source_kind": "official",
+                "source": "校方通知",
+                "scope": "院级",
+                "confirmed": true,
+                "applicable": true
+              }
+            },
+            {
+              "key": "预算",
+              "status": "needs_confirmation",
+              "candidates": [
+                {
+                  "key": "预算",
+                  "value": "待定",
+                  "source_kind": "official",
+                  "source": "校方通知",
+                  "scope": "2026",
+                  "confirmed": true,
+                  "applicable": true
+                },
+                {
+                  "key": "预算",
+                  "value": "必须核实",
+                  "source_kind": "official",
+                  "source": "校方通知",
+                  "scope": "2026",
+                  "confirmed": true,
+                  "applicable": true
+                },
+                {
+                  "key": "预算",
+                  "value": "不超过千元",
+                  "source_kind": "user",
+                  "source": "校方通知",
+                  "scope": "",
+                  "confirmed": true,
+                  "applicable": true
+                }
+              ],
+              "selected": null
+            }
+          ],
+          "pending": [
+            {
+              "key": "排版",
+              "value": "候选",
+              "source_kind": "official",
+              "source": "校方通知",
+              "scope": "　\u001d",
+              "confirmed": true,
+              "applicable": true
+            },
+            {
+              "key": "证据",
+              "value": "候选",
+              "source_kind": "material",
+              "source": "校方通知",
+              "scope": "",
+              "confirmed": false,
+              "applicable": true
+            }
+          ]
+        },
+        "sources": {
+          "fact:budget": "5feceb66ffc86f38d952",
+          "fact:foundation": "4f53cda18c2baa0c0354",
+          "fact:team": "0dbed0d7bebc4574d494",
+          "fact:advisor_name": "fcbcf165908dd18a9e49",
+          "fact:title": "f24dc48036a74b206351",
+          "fact:discipline": "ae5501d6922ab917c22d",
+          "fact:goal": "3550025da6bcdb9efbf8",
+          "fact:custom": "74234e98afe7498fb5da",
+          "fact:method": "13f7eb7cc86a943d5f3f",
+          "requirements": "20fe9143d059e4bd11ef",
+          "outline": "f6ca1eb68d01d0a4e24e",
+          "template": "74234e98afe7498fb5da",
+          "references": "13f1ed589a7fae6eb6ba",
+          "official_sources": "4f53cda18c2baa0c0354",
+          "skill_id": "dcec99f6324ca272752c",
+          "_material_sources": "3ea565cb20a13368aa4f",
+          "section:𐀀": "15f38d5ff4ae5dcfd4be",
+          "section:": "12ae32cb1ec02d01eda3",
+          "section:数据": "e02e72fc3a9489a77c81",
+          "diagram:结构图": "11aca768eb396181cd2d",
+          "diagram:实验图": "148f275c26261c32654f",
+          "plan:alpha": "16d9e0c89bba17eebab9"
+        },
+        "snapshot": "e2bd5733161997d6bf3a"
+      }
+    },
+    {
+      "name": "historical rules",
+      "input": {
+        "state": {
+          "_material_requirements": [
+            null,
+            [
+              "历史行"
+            ],
+            {
+              "key": "含 空格",
+              "value": "值",
+              "source_kind": "user",
+              "source": "校方通知",
+              "confirmed": true,
+              "applicable": true
+            },
+            {
+              "key": "字段",
+              "value": "新字段",
+              "source_kind": "user",
+              "source": "校方通知",
+              "confirmed": true,
+              "applicable": true,
+              "other": true
+            },
+            {
+              "key": "x",
+              "value": "布尔",
+              "source_kind": "user",
+              "source": "校方通知",
+              "confirmed": true,
+              "applicable": "yes "
+            },
+            {
+              "key": "x",
+              "value": 4,
+              "source_kind": "user",
+              "source": "校方通知",
+              "confirmed": true,
+              "applicable": true
+            },
+            {
+              "key": "x",
+              "value": "范围",
+              "source_kind": "official",
+              "source": "校方通知",
+              "confirmed": true,
+              "applicable": true,
+              "scope": null
+            },
+            {
+              "key": "x",
+              "value": "来源",
+              "source_kind": "unknown",
+              "source": "校方通知",
+              "confirmed": true,
+              "applicable": true
+            },
+            {
+              "key": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+              "value": "过长",
+              "source_kind": "user",
+              "source": "校方通知",
+              "confirmed": true,
+              "applicable": true
+            },
+            {
+              "key": "x",
+              "value": "开关",
+              "source_kind": "user",
+              "source": "校方通知",
+              "confirmed": 0.2,
+              "applicable": true
+            },
+            {
+              "key": "规则",
+              "value": "待核对",
+              "source_kind": "default",
+              "source": "旧数据"
+            },
+            {
+              "key": "é.𐐀-1",
+              "value": "第一项",
+              "source_kind": "user",
+              "source": "校方通知",
+              "confirmed": "YES",
+              "applicable": 1.0
+            },
+            {
+              "key": "é.𐐀-1",
+              "value": "第一项 ",
+              "source_kind": "user",
+              "source": "校方通知",
+              "confirmed": "ON",
+              "applicable": "y"
+            },
+            {
+              "key": "𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀",
+              "value": "编号",
+              "source_kind": "example",
+              "source": "校方通知",
+              "confirmed": true,
+              "applicable": true
+            },
+            {
+              "key": "连接‌符",
+              "value": "文本",
+              "source_kind": "material",
+              "source": "校方通知",
+              "confirmed": "F",
+              "applicable": 1
+            }
+          ],
+          "team": {},
+          "target_user": false,
+          "confirmed_facts": {
+            "project_name": null,
+            "school": "旧值"
+          }
+        },
+        "school": 0,
+        "title": " "
+      },
+      "expected": {
+        "facts": {
+          "team": {},
+          "project_name": null,
+          "school": "旧值",
+          "title": " "
+        },
+        "planned": {
+          "target_user": false
+        },
+        "requirements": {
+          "priority": [
+            "适用的正式要求",
+            "用户明确要求",
+            "材料类型规则",
+            "参考示例",
+            "默认样式"
+          ],
+          "effective": {
+            "é.𐐀-1": {
+              "key": "é.𐐀-1",
+              "value": "第一项",
+              "source_kind": "user",
+              "source": "校方通知",
+              "scope": "",
+              "confirmed": true,
+              "applicable": true
+            },
+            "𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀": {
+              "key": "𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀",
+              "value": "编号",
+              "source_kind": "example",
+              "source": "校方通知",
+              "scope": "",
+              "confirmed": true,
+              "applicable": true
+            }
+          },
+          "conflicts": [],
+          "pending": [
+            {
+              "invalid": true,
+              "message": "旧要求格式需重新确认"
+            },
+            {
+              "invalid": true,
+              "message": "旧要求格式需重新确认"
+            },
+            {
+              "invalid": true,
+              "message": "旧要求格式需重新确认"
+            },
+            {
+              "invalid": true,
+              "message": "旧要求格式需重新确认"
+            },
+            {
+              "invalid": true,
+              "message": "旧要求格式需重新确认"
+            },
+            {
+              "invalid": true,
+              "message": "旧要求格式需重新确认"
+            },
+            {
+              "invalid": true,
+              "message": "旧要求格式需重新确认"
+            },
+            {
+              "invalid": true,
+              "message": "旧要求格式需重新确认"
+            },
+            {
+              "invalid": true,
+              "message": "旧要求格式需重新确认"
+            },
+            {
+              "invalid": true,
+              "message": "旧要求格式需重新确认"
+            },
+            {
+              "key": "规则",
+              "value": "待核对",
+              "source_kind": "default",
+              "source": "旧数据",
+              "scope": "",
+              "confirmed": false,
+              "applicable": false
+            },
+            {
+              "key": "连接‌符",
+              "value": "文本",
+              "source_kind": "material",
+              "source": "校方通知",
+              "scope": "",
+              "confirmed": false,
+              "applicable": true
+            }
+          ]
+        },
+        "sources": {
+          "fact:team": "44136fa355b3678a1146",
+          "fact:project_name": "74234e98afe7498fb5da",
+          "fact:school": "fde053d49d746ae49803",
+          "fact:title": "52109349dabf69106e04",
+          "fact:target_user": "fcbcf165908dd18a9e49",
+          "requirements": "f7f127e7e4051d44e601",
+          "outline": "4f53cda18c2baa0c0354",
+          "template": "74234e98afe7498fb5da",
+          "references": "74234e98afe7498fb5da",
+          "official_sources": "74234e98afe7498fb5da",
+          "skill_id": "74234e98afe7498fb5da",
+          "_material_sources": "74234e98afe7498fb5da"
+        },
+        "snapshot": "99a7b2872aebe53b7f73"
+      }
+    }
+  ]
+}

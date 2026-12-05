@@ -64,11 +64,18 @@ class CloudProjectsTest {
 
     @Test
     void listsOnlyTheVerifiedOwnersRowsAndPreservesLegacyShape() throws Exception {
-        JsonNode row = json.createObjectNode().put("id", "legacy-id").put("state_json", "{\"x\":1}");
+        JsonNode row = json.createObjectNode().put("id", "legacy-id").put("state_json", "{\"x\":1}")
+                .put("updated_at", "2026-10-01T01:02:03Z");
+        JsonNode later = json.createObjectNode().put("id", "next-id").put("updated_at", "2026-10-02T01:02:03Z");
         when(client.get("owner-token", "projects", Map.of("select", "*", "owner_id", "eq." + OWNER,
-                "order", "updated_at.desc"))).thenReturn(json.createArrayNode().add(row));
+                "order", "id.asc", "limit", "100"))).thenReturn(json.createArrayNode().add(row));
+        when(client.get("owner-token", "projects", Map.of("select", "*", "owner_id", "eq." + OWNER,
+                "order", "id.asc", "limit", "100", "id", "gt.legacy-id"))).thenReturn(json.createArrayNode().add(later));
+        when(client.get("owner-token", "projects", Map.of("select", "*", "owner_id", "eq." + OWNER,
+                "order", "id.asc", "limit", "100", "id", "gt.next-id"))).thenReturn(json.createArrayNode());
         call("list", "owner-token", json.createObjectNode().put("owner_id", OTHER))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.projects[0].state_json").value("{\"x\":1}"));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.projects[0].id").value("next-id"))
+                .andExpect(jsonPath("$.projects[1].state_json").value("{\"x\":1}"));
         when(client.get("owner-token", "projects", Map.of("select", "*", "owner_id", "eq." + OWNER,
                 "id", "eq.legacy-id", "limit", "1"))).thenReturn(json.createArrayNode().add(row));
         call("get", "owner-token", input()).andExpect(status().isOk()).andExpect(jsonPath("$.project.id").value("legacy-id"));
