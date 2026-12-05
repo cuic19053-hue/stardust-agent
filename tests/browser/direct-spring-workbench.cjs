@@ -13,6 +13,7 @@ const pid = "a".repeat(32);
 const jid = "b".repeat(32);
 const base = `/api/projects/${pid}`;
 const prefix = "/api/storage/proxy/object/stardust-project-files/";
+const selector = { provider: "openai_compatible", model: "deepseek-chat", base_url: "https://api.deepseek.com" };
 const sessionKey = "sb-fixture-auth-token";
 const user = { id: uid, aud: "authenticated", email: "student@example.invalid" };
 
@@ -36,6 +37,8 @@ async function setup(t, direct, savedDeepSeek = false) {
   const catalogue = JSON.parse(await readFile(path.join(root, "index.json"))).skills
     .map(({ name, display_name }) => ({ id: name, name: display_name }));
   let token, sequence = 0, doc;
+  let modelConfig = savedDeepSeek ? { ...selector, has_api_key: true, deepseek_ready: true,
+    has_image_api_key: true, image_model: "fixture-image", image_reuse_text: false } : null;
   const accessTokens = new Set();
   const project = { id: pid, title: "测试申请", state: { skill_id: "national-scholarship", skill_name: "国家奖学金" },
     material_revision: 1, material: { enabled: true, worker_ready: true }, outline: [{ id: "one", title: "第一章" }],
@@ -82,9 +85,18 @@ async function setup(t, direct, savedDeepSeek = false) {
     }
     if (p === "/api/auth/proxy/user") return json(user);
     if (p === "/api/user/balance") return json({ user_id: uid, credits: 0, transactions: [] });
-    if (p === "/api/user/llm-config") return json({ config: savedDeepSeek ? {
-      provider: "openai_compatible", model: "deepseek-chat", base_url: "https://api.deepseek.com", api_key: "fixture-only-key",
-    } : null });
+    if (p === "/api/user/llm-config") {
+      if (req.method() === "POST") {
+        const { api_key, image_api_key, ...fields } = req.postDataJSON();
+        modelConfig = { ...fields, has_api_key: Boolean(api_key || modelConfig?.has_api_key),
+          has_image_api_key: Boolean(image_api_key || modelConfig?.has_image_api_key), deepseek_ready: true };
+        return json({ saved: true });
+      }
+      return json({ config: modelConfig });
+    }
+    if (p === "/api/model-config/test") return json({ success: true, model: req.postDataJSON().model });
+    if (p === "/api/reviews/capabilities") return json({ enabled: true, ai_available: true });
+    if (p === base + "/reviews") return json(req.method() === "POST" ? { id: jid } : { items: [], current_fingerprint: "fixture-draft" });
     if (p === "/api/projects") return json({ projects: [project] });
     if (p === "/api/health") return json({});
     if (p === base) return json(project);
@@ -92,8 +104,12 @@ async function setup(t, direct, savedDeepSeek = false) {
       requirements: [], plans: [], jobs: [], worker_ready: project.material.worker_ready });
     if (p === base + "/chat") {
       const body = req.postDataJSON();
-      assert.equal(body.message, (savedDeepSeek ? "DeepSeek 材料问答：" : "本地材料问答：") + "实验用什么传感器？");
-      assert.ok(body.idempotency_key && body.stream && !("llm_config" in body));
+      if (body.message === "普通会话测试") assert.deepEqual(body.llm_config, selector);
+      else {
+        assert.equal(body.message, (modelConfig ? "DeepSeek 材料问答：" : "本地材料问答：") + "实验用什么传感器？");
+        assert.ok(!("llm_config" in body));
+      }
+      assert.ok(body.idempotency_key && body.stream);
       const message = "“使用光照传感器。”〔实验记录.txt · 段落 1〕";
       return route.fulfill({ contentType: "text/event-stream", body:
         "event: done\ndata: " + JSON.stringify({ type: "done", message }) + "\n\n" });
@@ -101,6 +117,11 @@ async function setup(t, direct, savedDeepSeek = false) {
     if (p === base + "/chat-drafts") return json({ items: [] });
     if (p === base + "/material/jobs") {
       const body = req.postDataJSON();
+      if (body.kind === "section") {
+        assert.equal(body.confirm_paid, true);
+        assert.deepEqual(body.llm_config, selector);
+        return json({ ...job, kind: "section", status: "completed", result: { content: "测试章节", review_incomplete: true } });
+      }
       assert.equal(body.kind, "export");
       assert.equal(body.confirm_paid, false);
       assert.match(body.idempotency_key, /^[a-f0-9]{32}$/);
@@ -194,6 +215,76 @@ test("a saved DeepSeek account can ask Spring without a configured Ollama model"
   await page.getByRole("button", { name: "用我的 DeepSeek 回答" }).click();
   await page.locator("#chatMessages").getByText("“使用光照传感器。”〔实验记录.txt · 段落 1〕").waitFor();
   assert.equal(calls.filter(c => c.p === base + "/chat").length, 1);
+  assert.deepEqual(errors, []);
+});
+
+test("first save, masked edits, sync and reload use the saved account in chat, chapter and review", async t => {
+  const { page, errors, project } = await setup(t, true);
+  project.state.skill_id = "innovation-research";
+  await page.goto(origin);
+  await page.locator("#authEmail").fill(user.email);
+  await page.locator("#authPassword").fill("fixture-only");
+  await page.locator("#authSubmitBtn").click();
+  await page.waitForFunction(() => document.querySelector("#projectHeading")?.textContent === "测试申请");
+  const dialog = page.locator("#modelSettingsDialog");
+  const open = () => page.locator("#modelSettingsBtn").dispatchEvent("click");
+  async function submit(button, path) {
+    const response = page.waitForResponse(r => new URL(r.url()).pathname === path && r.request().method() === "POST",
+      { timeout: 8000 });
+    if (await button.isVisible()) await button.click();
+    else await button.dispatchEvent("click");
+    return (await response).request().postDataJSON();
+  }
+  await open();
+  await page.locator("#providerCustom").check();
+  await page.locator("#customModelBase").fill(selector.base_url);
+  await page.locator("#customModelName").fill(selector.model);
+  await page.locator("#customModelKey").fill("fixture-new-text-key");
+  await page.locator("#customImageKey").fill("fixture-new-image-key");
+  const save = page.locator("#saveModelConfigBtn");
+  const saved = await submit(save, "/api/user/llm-config");
+  assert.equal(saved.api_key, "fixture-new-text-key");
+  assert.equal(saved.image_api_key, "fixture-new-image-key");
+  await dialog.waitFor({ state: "hidden" });
+
+  async function maskedForm() {
+    for (const id of ["customModelKey", "customImageKey"]) {
+      assert.equal(await page.locator("#" + id).inputValue(), "");
+      assert.match(await page.locator("#" + id).getAttribute("placeholder"), /已保存/);
+    }
+    assert.equal(await page.locator("#customModelName").inputValue(), selector.model);
+  }
+  await open();
+  await maskedForm();
+  const testConnection = page.locator("#testModelConfigBtn");
+  assert.deepEqual(await submit(testConnection, "/api/model-config/test"), selector);
+  await page.locator("#customModelKey").fill("fixture-test-only");
+  assert.deepEqual(await submit(testConnection, "/api/model-config/test"), { ...selector, api_key: "fixture-test-only" });
+  const synced = page.waitForResponse(r => new URL(r.url()).pathname === "/api/user/llm-config");
+  await page.locator("#syncCloudModelConfigBtn").click();
+  await synced;
+  await page.waitForFunction(() => document.querySelector("#customModelKey").value === "");
+  await maskedForm();
+  const edit = await submit(save, "/api/user/llm-config");
+  assert.ok(!("api_key" in edit) && !("image_api_key" in edit));
+  await dialog.waitFor({ state: "hidden" });
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector("#projectHeading")?.textContent === "测试申请");
+  await open();
+  await maskedForm();
+  await page.locator("#closeModelSettingsBtn").click();
+  await page.getByRole("button", { name: "用我的 DeepSeek 回答" }).waitFor({ state: "attached" });
+  await page.locator("#chatInput").evaluate(el => { el.value = "普通会话测试"; el.form.requestSubmit(); });
+  await page.locator("#chatMessages").getByText("“使用光照传感器。”〔实验记录.txt · 段落 1〕").waitFor();
+  page.on("dialog", prompt => prompt.accept());
+  const chapter = await submit(page.locator("#draftSections").getByText("生成草稿", { exact: true }), base + "/material/jobs");
+  assert.equal(chapter.kind, "section");
+  assert.deepEqual(chapter.llm_config, selector);
+  await page.locator("#draftReviewModel").evaluate(el => { el.checked = true; });
+  const review = await submit(page.locator("#draftReviewBtn"), base + "/reviews");
+  assert.equal(review.mode, "model");
+  assert.ok(review.chapter_review && !("llm_config" in review));
+  assert.equal(await page.evaluate(() => sessionStorage.getItem("innovation-proposal-agent-llm-config")), null);
   assert.deepEqual(errors, []);
 });
 
@@ -345,6 +436,9 @@ test("Spring Boot serves and authenticates the browser and streams its uploaded 
   page.on("pageerror", e => failures.push(e.message));
   await page.addInitScript(() => localStorage.setItem("stardust_onboarding_dismissed", "1"));
   await page.goto(site);
+  const digest = require("node:crypto").createHash("sha256").update(await readFile(path.join(root, "server/static/app.js")))
+    .digest("hex").slice(0, 16);
+  assert.equal(await page.locator('script[src^="/static/app.js"]').getAttribute("src"), "/static/app.js?v=" + digest);
   assert.equal(await page.evaluate(async () => (await (await fetch("/api/config")).json()).direct_spring), true);
   assert.equal(await page.evaluate(async () => (await fetch("/api/projects")).status), 401);
   await t.test("explicit signup carries the challenge through Spring to GoTrue and isolates upstream cookies/cache", async () => {

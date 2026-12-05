@@ -80,6 +80,7 @@
     diagrams: [],
     editingDiagramId: "",
     llmConfig: readSavedLlmConfig(),
+    savedModelStatus: null,
     chatCollapsed: false,
     cloudMode: false,
     privateRagConsentProjectId: null,
@@ -433,11 +434,15 @@
       headers.set("X-Private-RAG-Project", state.project.id);
     }
     const usesLlm = method === "POST" && /\/api\/projects\/[^/]+\/(?:chat|outline\/generate|sections\/[^/]+\/generate|diagrams\/propose|facts\/propose|intake\/propose|images\/generate)$/.test(path);
-    if (usesLlm) {
+    const paidMaterialJob = method === "POST" && /^\/api\/projects\/[^/]+\/material\/jobs$/.test(path)
+      && JSON.parse(requestOptions.body || "{}").confirm_paid === true;
+    if (usesLlm || paidMaterialJob) {
       if (state.cloudMode && state.modelConfigSyncStatus === "loading")
         throw new Error("正在同步你的云端模型配置，请稍候再试。");
       if (state.cloudMode && state.modelConfigSyncStatus === "error")
         throw new Error("云端模型配置尚未同步，请在模型设置中重试同步或明确保存新配置。");
+    }
+    if (usesLlm) {
       let body = {};
       if (typeof requestOptions.body === "string" && requestOptions.body) {
         try { body = JSON.parse(requestOptions.body); } catch {}
@@ -500,7 +505,8 @@
       return;
     }
     if (state.llmConfig.provider === "openai_compatible") {
-      const imgTag = state.llmConfig.image_model ? ` + ${state.llmConfig.image_model}` : "";
+      const imageModel = (state.savedModelStatus || state.llmConfig).image_model;
+      const imgTag = imageModel ? ` + ${imageModel}` : "";
       status.textContent = `自定义 API · ${state.llmConfig.model || "未设置模型"}${imgTag}`;
       status.classList.remove("offline");
       status.classList.add("remote-warning");
@@ -558,17 +564,21 @@
   }
 
   function syncModelSettingsForm() {
-    const config = state.llmConfig;
+    const config = { ...state.llmConfig, ...state.savedModelStatus };
     if ($("#providerPreset")) $("#providerPreset").checked = config.provider === "preset";
     $("#providerOllama").checked = config.provider === "ollama";
     $("#providerCustom").checked = config.provider === "openai_compatible";
     $("#localModelName").value = config.provider === "ollama" ? config.model : "qwen2.5:7b";
     $("#customModelBase").value = config.provider === "openai_compatible" ? config.base_url : "";
     $("#customModelName").value = config.provider === "openai_compatible" ? config.model : "";
-    $("#customModelKey").value = config.provider === "openai_compatible" ? config.api_key : "";
+    $("#customModelKey").value = config.provider === "openai_compatible" ? config.api_key || "" : "";
+    $("#customModelKey").placeholder = config.has_api_key ? "已保存；输入新 Key 可替换" : "输入文本 API Key";
     if ($("#customImageModel")) $("#customImageModel").value = config.image_model || "";
     if ($("#customImageBase")) $("#customImageBase").value = config.image_base_url || "";
-    if ($("#customImageKey")) $("#customImageKey").value = config.image_api_key || "";
+    if ($("#customImageKey")) {
+      $("#customImageKey").value = config.image_api_key || "";
+      $("#customImageKey").placeholder = config.has_image_api_key ? "已保存；输入新 Key 可替换" : "输入图像 API Key";
+    }
     if ($("#customImageReuseText")) {
       $("#customImageReuseText").checked = Boolean(config.image_reuse_text);
       $("#customImageSeparateFields")?.classList.toggle("hidden", Boolean(config.image_reuse_text));
@@ -592,13 +602,25 @@
 
   function usesSavedDeepSeek() {
     const config = state.llmConfig;
+    if (state.savedModelStatus) return config.provider === "openai_compatible"
+      && state.savedModelStatus.has_api_key && state.savedModelStatus.deepseek_ready === true;
     return state.authConfig?.direct_spring && config.provider === "openai_compatible" && config.api_key
       && /^https:\/\/api\.deepseek\.com(?::443)?(?:\/v1)?\/?$/i.test(config.base_url?.trim())
       && /^deepseek-[A-Za-z0-9._-]{1,150}$/.test(config.model);
   }
 
   function storeLlmConfig(config) {
-    state.llmConfig = config;
+    // Only the selector is shared with chat, chapter jobs and review. The form
+    // also needs the masked flags and image settings returned by the account API.
+    if (state.authConfig?.direct_spring && typeof config.has_api_key === "boolean") {
+      const { provider, base_url, model, has_api_key, has_image_api_key, deepseek_ready,
+        image_model, image_base_url, image_reuse_text } = config;
+      state.llmConfig = { provider, base_url, model };
+      state.savedModelStatus = { has_api_key, has_image_api_key, deepseek_ready, image_model, image_base_url, image_reuse_text };
+    } else {
+      state.llmConfig = config;
+      state.savedModelStatus = null;
+    }
     const questionButton = $("#askMaterialQuestion");
     if (questionButton) {
       const deepseek = usesSavedDeepSeek();
@@ -622,10 +644,20 @@
     feedback.className = "model-config-feedback";
     testButton.disabled = true;
     try {
+      let testConfig = config;
+      if (state.authConfig?.direct_spring) {
+        const { provider, base_url, model, api_key } = config;
+        const matchesSaved = state.savedModelStatus?.has_api_key && base_url === state.llmConfig.base_url
+          && model === state.llmConfig.model;
+        if (provider === "openai_compatible" && !api_key && !matchesSaved)
+          throw new Error("请先保存更改的模型配置，或输入 Key 后测试。");
+        testConfig = { provider, base_url, model };
+        if (api_key) testConfig.api_key = api_key;
+      }
       const result = await api("/api/model-config/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(config),
+        body: JSON.stringify(testConfig),
       });
       feedback.textContent = `连接成功：${result.model}`;
       feedback.className = "model-config-feedback success";
@@ -651,6 +683,7 @@
         provider: "preset", model: "workbench-bundle", base_url: "", api_key: "",
       });
       state.modelConfigSyncStatus = "ready";
+      return true;
     } catch {
       if (revision === modelConfigRevision && account === state.authSession?.user?.id) {
         state.modelConfigSyncStatus = "error";
@@ -666,7 +699,7 @@
       $("#modelConfigFeedback").className = "model-config-feedback error";
       return;
     }
-    if (config.provider === "openai_compatible" && (!config.base_url || !config.model || !config.api_key)) {
+    if (config.provider === "openai_compatible" && (!config.base_url || !config.model || !(config.api_key || state.savedModelStatus?.has_api_key))) {
       $("#modelConfigFeedback").textContent = "请填写文本 API 地址、模型名称和 API Key。";
       $("#modelConfigFeedback").className = "model-config-feedback error";
       return;
@@ -678,14 +711,33 @@
     try {
       if (state.cloudMode) {
         if (!account) throw new Error("请先登录。");
+        if (state.authConfig?.direct_spring) {
+          if (!config.api_key) delete config.api_key;
+          if (!config.image_api_key) delete config.image_api_key;
+        }
         await api("/api/user/llm-config", {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify(config),
         });
       }
       if (revision !== modelConfigRevision || account !== state.authSession?.user?.id) return;
-      storeLlmConfig(config);
-      state.modelConfigSyncStatus = "ready";
+      if (state.authConfig?.direct_spring) {
+        delete config.api_key;
+        delete config.image_api_key;
+        $("#customModelKey").value = "";
+        $("#customImageKey").value = "";
+        if (!await loadCloudModelConfig()) {
+          if (account === state.authSession?.user?.id && state.modelConfigSyncStatus === "error") {
+            $("#modelConfigFeedback").textContent = "配置已保存，请重试同步云端配置。";
+            $("#modelConfigFeedback").className = "model-config-feedback error";
+          }
+          return;
+        }
+        syncModelSettingsForm();
+      } else {
+        storeLlmConfig(config);
+        state.modelConfigSyncStatus = "ready";
+      }
     } catch {
       $("#modelConfigFeedback").textContent = "保存失败，原配置未更改，请重试。";
       $("#modelConfigFeedback").className = "model-config-feedback error";
@@ -1207,6 +1259,7 @@
       return;
     }
     // 未验证用户前不使用标签页遗留的凭据，避免换账号继承。
+    state.savedModelStatus = null;
     state.llmConfig = { provider: "preset", model: "workbench-bundle", base_url: "", api_key: "" };
     try { sessionStorage.removeItem(llmConfigKey); } catch {}
     const localBadge = $(".sidebar-footer .local-badge");
@@ -1228,7 +1281,7 @@
     if (config.preset_enabled) {
       // Preserve an intentional BYOK choice for this tab; otherwise the
       // platform bundle is the zero-configuration default.
-      if (state.llmConfig.provider !== "openai_compatible" || !state.llmConfig.api_key) {
+      if (state.llmConfig.provider !== "openai_compatible" || !(state.savedModelStatus?.has_api_key || state.llmConfig.api_key)) {
         storeLlmConfig({ provider: "preset", model: "workbench-bundle", base_url: "", api_key: "" });
       }
     } else {
@@ -5898,7 +5951,7 @@
     if (!message || !state.project || !chatProjectIsActive(state.project.id)) return;
     if (state.chatSending) return toast("上一条请求还未完成，请勿重复发送。", true);
     const springMaterial = message.startsWith("本地材料问答：") || message.startsWith("DeepSeek 材料问答：");
-    if (!springMaterial && state.cloudMode && ["loading", "error"].includes(state.modelConfigSyncStatus))
+    if (!message.startsWith("本地材料问答：") && state.cloudMode && ["loading", "error"].includes(state.modelConfigSyncStatus))
       return toast("云端模型配置尚未同步完成，请稍候或在模型设置中重试同步。", true);
     // A new instruction may change what belongs in the document. Revoke old
     // local download links immediately, even before the request completes.
@@ -6958,6 +7011,12 @@
       $("#modelSettingsDialog").showModal();
     });
     $("#closeModelSettingsBtn").addEventListener("click", () => $("#modelSettingsDialog").close());
+    $("#modelSettingsDialog").addEventListener("close", () => {
+      if (state.authConfig?.direct_spring) {
+        $("#customModelKey").value = "";
+        $("#customImageKey").value = "";
+      }
+    });
     $$('input[name="llmProvider"]').forEach((input) => input.addEventListener("change", updateModelFields));
     $("#testModelConfigBtn").addEventListener("click", testSelectedLlmConfig);
     $("#saveModelConfigBtn").addEventListener("click", saveSelectedLlmConfig);
