@@ -111,7 +111,7 @@ uv run --no-sync uvicorn server.app:app --host 127.0.0.1 --port 8765
 - **合作咨询**：交流立项思路、技术路线、商业计划书等具体需求。
 
 <div align="center">
-  <img src="./assets/contact_qr.png" width="200" alt="作者微信二维码">
+  <img src="./assets/stardust-wechat.jpg" width="320" alt="stardust 的微信二维码">
   <p>👉 扫码加微信（进群备注 <b>进群</b> ｜ 合作私聊 <b>合作+具体需求</b>）</p>
 </div>
 

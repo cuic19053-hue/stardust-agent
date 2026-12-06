@@ -65,7 +65,7 @@ The project grew out of the team's experience revising Challenge Cup proposals. 
 Scan the WeChat code to contact the maintainer. Include **进群** to join the student research and competition group, or **合作+具体需求** followed by a short description for collaboration inquiries.
 
 <div align="center">
-  <img src="./assets/contact_qr.png" width="200" alt="Maintainer’s WeChat QR code">
+  <img src="./assets/stardust-wechat.jpg" width="320" alt="WeChat QR code for stardust">
 </div>
 
 Released under the MIT license. [LICENSE](./LICENSE)
