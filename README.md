@@ -4,6 +4,8 @@
 
 把学校通知、项目记录和申请表放进同一个项目，边查原文边写申报书。Stardust Agent 帮你整理材料、起草章节和核对草稿。你决定采用哪些内容，最后导出可编辑的 Word。
 
+用户已通过 Stardust Agent 生成 **20+ 份真实申报材料**。
+
 [打开在线工作台](https://agent.stardust.website) · [下载大创 Word 样例](./examples/demos/demo_innovation_research.docx) · [下载桌面版](https://github.com/cuic19053-hue/stardust-agent/releases/latest) · [English](./README_EN.md)
 
 ## 从一份大创申请开始
