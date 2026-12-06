@@ -18,7 +18,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .policy_search import asks_for_exception, asks_requirement, percentages, policy_text, question_topics
-from .retrieval import _tokens
+from .policy_evidence import DEADLINE_QUERY, deadline_request, public_facts, requested_categories
+from .retrieval import _bm25_scores, _tokens
 from .skills import ROOT, redact_source_contacts, registry
 
 FIXTURE = ROOT / "server/evals/fixtures/innovation_research/seu_2026/rules.json"
@@ -305,28 +306,6 @@ def matching_sources(skill_id: str, school: str = "", year: int | None = None,
             and (source["kind"] == "example" or source["application_year"] is None or source["application_year"] == year)]
 
 
-_WHEN = r"(?:什么时候|啥时候|何时|哪天|几月几[日号]|几号|几点)"
-_SUBMISSION = (
-    r"(?:申报|报名|申请|上报|报送|提交|递交|上传|交表|报上去|报给|交材料|交齐|交到|交给|审核"
-    r"|(?:接收|收取|收齐|收|受理)[^，,。；;！？?]{0,12}(?:申请|材料|资料|附件|文件))"
-)
-_DEADLINE_QUERY = re.compile(
-    rf"(?:截止|截至)(?:(?:时间|日期|日(?!期))(?!之?[前后])|(?:到|至|是)?{_WHEN})|{_WHEN}(?:截止|截至)"
-    rf"|(?:最晚|最迟)[是到在]?{_WHEN}"
-    rf"|{_SUBMISSION}.{{0,16}}(?:截止到|截至|到){_WHEN}"
-    rf"|{_SUBMISSION}.{{0,16}}{_WHEN}(?:之?前|结束|关闭|停止|关网)"
-    rf"|{_WHEN}(?:之?前)?.{{0,12}}{_SUBMISSION}"
-    r"|(?:申报|报名|申请|提交)截止[？?。]?$"
-)
-_DAY = r"(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|(?:\d{4}年)?\d{1,2}月\d{1,2}[日号])"
-_CLOCK = r"(?:\d{1,2}(?:时|点|[:：]\d{2})(?:\d{1,2}分)?)?"
-_DATED_DEADLINE = re.compile(
-    rf"(?:截止(?:时间|日期)?|(?:申报|申请|报名|提交|报送|上报)截至|(?:提交|报送|上报)节点)"
-    rf"(?:为|是|到|至)?[:：]?{_DAY}"
-    rf"|{_DAY}{_CLOCK}(?:截止|前[^，,。；;\n]{{0,16}}(?:提交|报送|上报|交由|申报|报名))"
-)
-
-
 def _local_candidates(skill_id: str, school: str, year: int | None, terms: set[str],
                       *, expansion: set[str], variant: str = "", filters: dict[str, str] | None = None,
                       guidance_only: bool = False, official_only: bool = False,
@@ -347,12 +326,14 @@ def _local_candidates(skill_id: str, school: str, year: int | None, terms: set[s
             overlap = float(len(terms & terms_in_chunk))
             if expansion and not expansion.isdisjoint(terms_in_chunk):
                 overlap += 0.5
-            if not overlap:
+            # Structured recall is independent of lexical overlap. Only the
+            # already scoped official corpus can supply these candidates.
+            row = {**metadata, **chunk, "source_id": source["id"]}
+            if not overlap and not (official_only and priority and any(priority(row))):
                 continue
             # Normalize long chunks without making one generic match dominant.
             score = overlap / max(1, len(terms_in_chunk) ** 0.5)
-            scored.append({**metadata, **chunk, "source_id": source["id"],
-                           "lexical_score": score, "vector_score": 0.0})
+            scored.append({**row, "lexical_score": score, "vector_score": 0.0})
     scored.sort(key=lambda item: (-item["lexical_score"], item["id"]))
     if priority:
         scored.sort(key=priority, reverse=True)
@@ -363,7 +344,7 @@ def _fuse(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Fuse ranked lists by RRF; scores from different models are never mixed."""
     indexed = {str(row["id"]): row for row in rows}
     score: dict[str, float] = {}
-    for field in ("lexical_score", "vector_score"):
+    for field in ("lexical_score", "vector_score", "bm25_score", "structured_score"):
         ranking = sorted(
             (row for row in indexed.values() if float(row.get(field, 0) or 0) > 0),
             key=lambda row: (-float(row[field]), str(row["id"])),
@@ -399,7 +380,7 @@ def is_policy_question(query: str) -> bool:
         # even when the same message also asks for drafting or editing.
         for clause in re.split(r"[，,。；;！？?]", normalized):
             if (not has_writing_intent(clause) and re.search(r"吗|多少|几|什么|哪些|能否|能不能|多久", clause)
-                    and (question_topics(clause) or asks_requirement(clause) or _DEADLINE_QUERY.search(clause))):
+                    and (question_topics(clause) or asks_requirement(clause) or DEADLINE_QUERY.search(clause))):
                 return True
         eligibility_questions = (
             "是否符合", "符不符合", "是否达标", "是否合格", "能不能申请", "能否申请", "能否申报",
@@ -442,7 +423,7 @@ def is_policy_question(query: str) -> bool:
               "评选标准", "评审标准", "截止时间", "资助标准", "奖学金金额",
               "排名门槛", "是否符合", "能不能申请", "能否申请", "可以申请吗",
               "可以报名吗", "我有资格吗")
-    if (any(term in normalized for term in strong) or _DEADLINE_QUERY.search(normalized)
+    if (any(term in normalized for term in strong) or DEADLINE_QUERY.search(normalized)
             or question_topics(normalized) or asks_requirement(normalized)):
         return True
     if re.search(r"(?:可以|能|能否|能不能|是否能)(?:申请|申报|报名)[^。；;！？?]{0,20}(?:吗|么)", normalized):
@@ -463,6 +444,18 @@ def is_policy_question(query: str) -> bool:
         return True
     return "项目" in normalized and any(term in normalized for term in
                                      ("资格", "门槛", "政策", "名额", "限制", "申报截止"))
+
+
+def resolve_policy_query(query: str, store: Any) -> str:
+    """Recover ambiguous questions locally while retaining every scope qualifier."""
+    model = os.environ.get("RAG_LOCAL_QUERY_MODEL", "").strip()
+    if (not model or os.environ.get("VERCEL") or callable(getattr(store, "search_public_knowledge", None))
+            or not 2 <= len(query) <= 270 or not re.search(r"[？?]|吗|能否|怎么|哪|几|多少", query)
+            or has_writing_intent(query) or is_policy_question(query)):
+        return query
+    from .local_policy_query import classify
+    hint = classify(query, model)
+    return f"{query} {hint}？" if hint else query
 
 
 def mixed_drafting_request(query: str) -> str | None:
@@ -516,7 +509,8 @@ def policy_scope_conflict(query: str, school: str, year: int | None, skill_id: s
         # "材料由学院汇总" describes a procedural role, not a named institution.
         names = re.sub(r"由学院(?=汇总|审核|报送|上报|推荐)|在大学(?=期间|里|四年)", "", query)
         school_like = re.findall(r"[\u4e00-\u9fff]{2,16}(?:大学|学院)(?!生)", names)
-        generic = ("我的学院", "本学院", "所在学院", "各学院", "该学院", "我院", "学校学院")
+        generic = ("向学院", "给学院", "到学院", "至学院", "二级学院", "我的学院", "本学院",
+                   "所在学院", "各学院", "该学院", "我院", "学校学院")
         if any(not any(token.endswith(word) for word in generic) for token in school_like):
             return "问题可能提到其他学校，请先核对项目学校后再检索。"
     return ""
@@ -534,6 +528,7 @@ class PublicKnowledgeRetriever:
             return {"results": [], "retrieval_mode": "invalid_skill", "message": "赛道不存在。"}
         if not query.strip():
             return {"results": [], "retrieval_mode": "empty_query", "message": "请输入检索问题。"}
+        query = resolve_policy_query(query, self.store)
         try:
             conflict = policy_scope_conflict(query, school, year, skill_id)
         except (OSError, ValueError, UnicodeError):
@@ -543,42 +538,56 @@ class PublicKnowledgeRetriever:
                     "scope_conflict": conflict, "message": "无法核对适用范围，未引用规则。"}
         official_only = is_policy_question(query)
         normalized = policy_text(query)
-        deadline_query = official_only and bool(_DEADLINE_QUERY.search(normalized))
+        deadline = deadline_request(normalized) if official_only else None
         topics = question_topics(normalized) if official_only else ()
         terms = _tokens(query)
         expansion = _tokens(" ".join(topic.vocabulary for topic in topics))
         if official_only and normalized != query:
             expansion.update(_tokens(normalized))
-        if deadline_query:
-            expansion.update(("截止", "截至", "提交", "报送", "上报", "日前"))
+        if deadline:
+            expansion.update(("截止", "截至", "提交", "报送", "上报", "日前", "开放", "申报", "节点"))
+            expansion.update(_tokens(deadline.stage))
         expansion.difference_update(terms)
         thresholds = percentages(normalized)
         exception = asks_for_exception(normalized)
-        stages = [stage for stage in ("申报", "报名", "申请", "结题", "验收", "答辩", "初赛", "决赛")
-                  if stage in normalized]
-        if not stages and re.search(r"立项|报送|报上去|上报", normalized):
-            stages.append("申报")
+        categories = requested_categories(normalized) if official_only else set()
 
-        def topic_matches(content: str) -> int:
+        def category_match(row: dict[str, Any]) -> bool:
+            return any(name in (row.get("source_ref") or "") or name in row["content"] for name in categories)
+
+        def date_match(row: dict[str, Any]) -> bool:
+            return bool(deadline and deadline.accepts(public_facts(row["content"], row.get("source_ref") or "")))
+
+        def topic_matches(row: dict[str, Any]) -> int:
+            content = re.sub(r"\s+", "", row["content"])
             return sum(bool(re.search(topic.evidence, content)) for topic in topics)
+
+        def applicable(row: dict[str, Any]) -> bool:
+            if row.get("kind") != "official" or (categories and not category_match(row)):
+                return False
+            if not deadline:
+                return not topics or bool(topic_matches(row))
+            if date_match(row):
+                return True
+            # Preserve separate, undated evidence for multi-part questions
+            # such as "什么时候截止，队伍最多几人？".
+            return bool(topic_matches(row) and not public_facts(row["content"], row.get("source_ref") or "").deadlines)
 
         def evidence_priority(row: dict[str, Any]) -> tuple:
             if not official_only:
                 return (row.get("kind") == "official",)
             content = re.sub(r"\s+", "", row["content"])
-            deadline = 0
-            if deadline_query and _DATED_DEADLINE.search(content):
-                passage = f"{row.get('source_ref', '')} {content}"
-                deadline = 2 if any(stage in passage for stage in stages) else 1
             # Preserve hard qualifiers through both rank fusion and model reranking.
             return (
-                deadline,
+                date_match(row),
+                category_match(row),
                 len(thresholds & percentages(content)) if thresholds else 0,
                 exception and asks_for_exception(content),
-                topic_matches(content),
+                topic_matches(row),
             )
 
         failure = ""
+        retried = False
         use_db = (os.environ.get("RAG_PUBLIC_DB_ENABLED", "").lower() == "true"
                   and callable(getattr(self.store, "search_public_knowledge", None)))
         cloud_client = None
@@ -609,6 +618,18 @@ class PublicKnowledgeRetriever:
                 rows = self.store.search_public_knowledge(skill_id, school, year,
                     (original + sorted(expansion))[:80],
                     cloud_embedding, cloud_revision, variant, filters or {}, official_only, include_examples)
+                # Only a remote shortlist can hide matching scoped clauses.
+                # Retry once with focused terms and the same publication filters.
+                if official_only and (topics or deadline) and not any(map(applicable, rows)):
+                    focused = _tokens(" ".join(topic.vocabulary for topic in topics))
+                    if deadline:
+                        focused.update(_tokens(f"{deadline.stage} 截止 报送 提交"))
+                    focused.update(_tokens(" ".join(categories)))
+                    if focused and focused != terms | expansion:
+                        retried = True
+                        rows = self.store.search_public_knowledge(
+                            skill_id, school, year, sorted(focused)[:80], None, "",
+                            variant, filters or {}, True, False)
                 has_vector_results = bool(cloud_embedding) and any(
                     float(row.get("vector_score", 0) or 0) > 0 for row in rows
                 )
@@ -655,14 +676,12 @@ class PublicKnowledgeRetriever:
                 except (OSError, ValueError, TypeError, json.JSONDecodeError):
                     failure = "本地向量索引不可用或版本不匹配；已降级为关键词检索。"
         if official_only:
-            # Defense in depth for an out-of-date backend or injected test store.
-            rows = [row for row in rows if row.get("kind") == "official"]
-            # A weak synonym match alone (e.g. "经费" in a budget template)
-            # cannot establish that a notice contains the requested amount.
-            if topics and not deadline_query and not any(
-                topic_matches(re.sub(r"\s+", "", row["content"])) for row in rows
-            ):
-                rows = []
+            # Filter individual clauses, not just the best match. A vector
+            # result or a reranker must never restore an incompatible date.
+            rows = [row for row in rows if applicable(row)]
+            bm25 = _bm25_scores(rows, terms)
+            rows = [{**row, "bm25_score": bm25.get(i, 0), "structured_score": sum(evidence_priority(row))}
+                    for i, row in enumerate(rows)]
         rows = _fuse(rows)
         # An applicable reviewed official source outranks project guidance; the
         # latter must never displace the former merely due to lexical frequency.
@@ -708,11 +727,18 @@ class PublicKnowledgeRetriever:
             results.append({key: row.get(key) for key in (
                 "id", "source_id", "skill_id", "variant", "restrictions", "kind", "title", "source_url", "school",
                 "application_year", "scope", "source_sha256", "source_ref", "content", "original_quote", "lexical_score",
-                "vector_score", "fusion_score", "verified_at", "license", "rights_evidence_url", "example_structure",
+                "vector_score", "bm25_score", "structured_score", "fusion_score", "verified_at", "license",
+                "rights_evidence_url", "example_structure",
                 "example_match_type", "attribution", "rights_review_status", "rights_resolution_url")})
+            if row["kind"] == "official":
+                results[-1]["policy_facts"] = public_facts(row["content"], row.get("source_ref") or "").fields()
         official_found = any(row["kind"] == "official" for row in results)
         message = "项目指南与示例不是官方规则或用户事实。官方资料仅限标注学校和年份；请回源核对。"
+        missing_deadline = bool(deadline and not any(date_match(row) for row in results))
+        if missing_deadline:
+            message += f"没有找到匹配的{deadline.stage}截止日期，请核对相应阶段和提交对象。"
         if not official_found:
             message += "本次没有检索到适用的官方依据；请补充学校、年度、学历或学院，并核验当年通知。"
         return {"results": results, "retrieval_mode": mode, "reranked": reranked, "official_only": official_only,
+                "retried": retried, "missing_deadline": missing_deadline,
                 "official_evidence_found": official_found, "fallback_reason": failure, "message": message}

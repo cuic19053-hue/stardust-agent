@@ -852,9 +852,13 @@ class OllamaAgent:
         must not use it to improvise eligibility. This deterministic path
         also works when the model is offline.
         """
-        from .knowledge import is_policy_question
+        from .knowledge import is_policy_question, resolve_policy_query
+        from .policy_evidence import deadline_request, extract_facts, team_limit_feedback
+        from .policy_search import policy_text
+        user_text = resolve_policy_query(user_text, self.store)
         if not is_policy_question(user_text):
             return None
+        deadline = deadline_request(policy_text(user_text))
         public = self.tools.search_public_knowledge(project_id, user_text, top_k=5)
         if public.get("scope_conflict"):
             return str(public["scope_conflict"]) + " 未使用现有资料猜测。"
@@ -866,14 +870,26 @@ class OllamaAgent:
         project_items = []
         if official_documents:
             private = self.tools.search_project_materials(project_id, user_text, top_k=10)
-            project_items = [item for item in private.get("results", [])
-                             if item.get("document_id") in official_documents]
+            for item in private.get("results", []):
+                if item.get("document_id") not in official_documents:
+                    continue
+                if deadline and not deadline.accepts(extract_facts(item.get("text", "")[:350], item.get("source_ref") or "")):
+                    continue
+                project_items.append(item)
         if not public_items and not project_items:
+            if deadline:
+                return (f"暂未检索到适用于当前项目的{deadline.stage}截止日期。"
+                        "请确认申报年度、提交对象，或上传并确认对应阶段的官方通知。")
             return (
                 "暂未检索到适用于当前项目的官方依据，不能据写作指南或范例判断资格、金额或截止时间。"
                 "请补充学校、申报年度、学历和学院，或上传并确认当年官方通知。"
             )
         lines = ["以下是已检索到的资料摘要，不代表系统已判断你符合申报条件："]
+        feedback = team_limit_feedback(user_text, public_items) if not project_items else ""
+        if feedback:
+            lines.append(feedback)
+        if deadline and public.get("missing_deadline") and not project_items:
+            lines.append(f"暂未检索到适用于当前项目的{deadline.stage}截止日期。")
         for item in public_items[:3]:
             content = str(item.get("content", "")).strip()[:350]
             title = str(item.get("title", "")).strip()

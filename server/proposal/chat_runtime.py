@@ -7,6 +7,7 @@ from time import monotonic
 from typing import Any, Iterator
 
 from .agent import ModelUnavailable
+from .policy_evidence import deadline_followup
 from .chat_context import (OUTSTANDING_CLARIFICATION, ambiguous_confirmation, conversation_messages, fallback_scholarship_draft,
                            final_text, grant_placeholder_draft, is_grant_draft_request,
                            is_outstanding_draft_request, outstanding_student_category, outstanding_student_draft,
@@ -140,7 +141,7 @@ class ChatRuntime:
             return
 
         draft_request = mixed_drafting_request(user_text)
-        policy_reply = self.agent._policy_evidence_reply(project_id, user_text)
+        policy_reply = self.agent._policy_evidence_reply(project_id, deadline_followup(user_text, history[-6:]))
         previous_assistant = next((item["content"] for item in reversed(history) if item.get("role") == "assistant"), "")
         if is_motivation_draft_request(draft_request or user_text, project):
             facts, conflicted, omitted = motivation_student_facts(
