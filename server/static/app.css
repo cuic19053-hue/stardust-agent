@@ -196,16 +196,6 @@ button:disabled {
   gap: 6px;
 }
 
-.brand-badge {
-  font-size: 10px;
-  font-weight: 600;
-  padding: 1px 6px;
-  border-radius: var(--radius-full);
-  background: var(--stardust-glow-subtle);
-  color: var(--stardust-primary);
-  border: 1px solid rgba(99, 102, 241, 0.2);
-}
-
 .brand-sub {
   font-size: 11px;
   color: var(--text-muted);
@@ -488,13 +478,6 @@ button:disabled {
   100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
 }
 
-.sidebar-footer p {
-  margin: 5px 0 0;
-  font-size: 10.5px;
-  color: var(--text-subtle);
-  line-height: 1.45;
-}
-
 /* Resize Handles */
 .resize-handle {
   width: 4px;
@@ -527,6 +510,7 @@ button:disabled {
    Topbar
    ========================================================================== */
 .main {
+  container: workbench / inline-size;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -547,6 +531,10 @@ button:disabled {
   -webkit-backdrop-filter: blur(6px);
   transform: translateZ(0);
   will-change: transform;
+}
+
+.topbar-left, .breadcrumb {
+  min-width: 0;
 }
 
 .topbar-left {
@@ -573,6 +561,7 @@ button:disabled {
 }
 
 .breadcrumb-home {
+  flex-shrink: 0;
   border: none;
   background: transparent;
   color: var(--text-muted);
@@ -589,16 +578,6 @@ button:disabled {
   background: var(--bg-subtle);
 }
 
-.crumb-skill-badge {
-  font-size: 10.5px;
-  font-weight: 600;
-  padding: 2px 7px;
-  border-radius: var(--radius-full);
-  background: var(--stardust-glow-subtle);
-  color: var(--stardust-primary);
-  border: 1px solid rgba(99, 102, 241, 0.2);
-}
-
 .topbar-export-btn {
   display: inline-flex;
   align-items: center;
@@ -611,6 +590,8 @@ button:disabled {
 }
 
 .topbar-actions {
+  margin-left: 12px;
+  white-space: nowrap;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -775,11 +756,12 @@ button[type="submit"]:active,
    Welcome / Hero Section
    ========================================================================== */
 .welcome {
-  max-width: 1300px;
+  width: 100%;
+  max-width: 1200px;
   margin: 0 auto;
   padding: 48px 36px;
   display: grid;
-  grid-template-columns: 1.15fr 0.9fr;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.9fr);
   align-items: center;
   gap: 48px;
   min-height: calc(100vh - var(--topbar-height));
@@ -787,6 +769,7 @@ button[type="submit"]:active,
 }
 
 .welcome-copy {
+  min-width: 0;
   display: flex;
   flex-direction: column;
 }
@@ -830,62 +813,6 @@ button[type="submit"]:active,
   margin: 0 0 24px;
 }
 
-.welcome-actions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-bottom: 32px;
-}
-
-.welcome-points {
-  display: grid;
-  gap: 12px;
-  color: var(--text-muted);
-  font-size: 12.5px;
-}
-
-.point-card {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 12px 14px;
-  border-radius: var(--radius-md);
-  background: var(--bg-surface);
-  border: 1px solid var(--border-light);
-  box-shadow: var(--shadow-xs);
-  transition: all 0.2s ease;
-}
-
-.point-card:hover {
-  transform: translateX(3px);
-  border-color: var(--border-active);
-  box-shadow: var(--shadow-sm);
-}
-
-.point-icon {
-  color: var(--stardust-primary);
-  font-weight: 700;
-  font-size: 11px;
-  background: var(--stardust-glow-subtle);
-  padding: 3px 7px;
-  border-radius: 6px;
-  flex-shrink: 0;
-}
-
-.point-card strong {
-  display: block;
-  color: var(--text-heading);
-  font-size: 13px;
-  margin-bottom: 2px;
-}
-
-.point-card p {
-  margin: 0;
-  color: var(--text-muted);
-  line-height: 1.5;
-}
-
 /* Welcome Visual Blueprint */
 .welcome-visual {
   position: relative;
@@ -896,8 +823,8 @@ button[type="submit"]:active,
 
 .visual-glow {
   position: absolute;
-  width: 400px;
-  height: 400px;
+  width: min(400px, 100%);
+  aspect-ratio: 1;
   border-radius: 50%;
   background: radial-gradient(circle, rgba(99, 102, 241, 0.16) 0%, rgba(139, 92, 246, 0.08) 40%, transparent 70%);
   filter: blur(24px);
@@ -1021,58 +948,6 @@ button[type="submit"]:active,
   padding: 3px 9px;
   font-size: 10.5px;
   font-weight: 600;
-}
-
-.floating-note, .floating-photo {
-  position: absolute;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-light);
-  box-shadow: var(--shadow-lg);
-  border-radius: var(--radius-md);
-  padding: 9px 12px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--text-heading);
-  font-size: 11.5px;
-  font-weight: 500;
-  z-index: 2;
-  transition: transform 0.2s ease;
-}
-
-.floating-note {
-  top: 35px;
-  right: -8px;
-  transform: rotate(3deg);
-}
-
-.note-check {
-  display: grid;
-  place-items: center;
-  background: var(--success-bg);
-  color: var(--success-dark);
-  border-radius: 50%;
-  width: 18px;
-  height: 18px;
-  font-weight: 700;
-  font-size: 10px;
-}
-
-.floating-photo {
-  bottom: 25px;
-  left: -12px;
-  transform: rotate(-3deg);
-}
-
-.photo-mark {
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  background: var(--stardust-glow-subtle);
-  color: var(--stardust-primary);
-  display: grid;
-  place-items: center;
-  font-size: 13px;
 }
 
 /* ==========================================================================
@@ -1289,23 +1164,6 @@ button[type="submit"]:active,
   gap: 8px;
 }
 
-.meta-badge {
-  padding: 2px 8px;
-  background: var(--stardust-glow-subtle);
-  border: 1px solid rgba(99, 102, 241, 0.2);
-  border-radius: var(--radius-full);
-  color: var(--stardust-primary);
-  font-weight: 600;
-  font-size: 11px;
-}
-
-.meta-sep {
-  width: 3px;
-  height: 3px;
-  border-radius: 50%;
-  background: #cbd5e1;
-}
-
 .danger-text {
   color: var(--danger);
 }
@@ -1328,6 +1186,15 @@ button[type="submit"]:active,
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+#conversationSkillSelect {
+  min-width: 0;
+  padding: 6px 10px;
+  color: var(--text-heading);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
 }
 
 .template-status.warning {
@@ -2503,6 +2370,10 @@ button[type="submit"]:active,
   transform: translateY(-1px);
 }
 
+.chat-tools:empty, .project-meta:empty {
+  display: none;
+}
+
 .chat-tools {
   padding: 6px 14px 8px;
   display: flex;
@@ -2617,26 +2488,6 @@ button[type="submit"]:active,
 .send-button:hover {
   background: var(--stardust-primary-dark);
   transform: translateY(-1px);
-}
-
-.assistant-safety {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  background: #ffffff;
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-md);
-  padding: 8px 12px;
-  color: var(--text-subtle);
-  font-size: 10.5px;
-  line-height: 1.45;
-  box-shadow: var(--shadow-xs);
-}
-
-.safety-icon {
-  color: var(--stardust-primary);
-  font-size: 12px;
-  flex-shrink: 0;
 }
 
 /* ==========================================================================
@@ -2802,6 +2653,22 @@ button[type="submit"]:active,
 /* ==========================================================================
    Responsive Adaptations
    ========================================================================== */
+@media (min-width: 861px) {
+  .topbar #contactDevBtn {
+    display: none;
+  }
+}
+
+@media (max-width: 1080px) {
+  .welcome {
+    max-width: 720px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .welcome-visual {
+    display: none;
+  }
+}
+
 @media (max-width: 1200px) {
   :root {
     --sidebar-width: 210px;
@@ -2847,10 +2714,6 @@ button[type="submit"]:active,
     grid-template-columns: 1fr;
     padding: 32px 20px;
     gap: 28px;
-  }
-  .welcome-visual {
-    order: -1;
-    min-height: 280px;
   }
   .workspace-grid {
     grid-template-columns: 1fr;
@@ -2899,7 +2762,7 @@ button[type="submit"]:active,
   }
 }
 /* Cloud sign-in gate */
-.auth-gate{position:fixed;inset:0;z-index:100;display:grid;place-items:center;padding:24px;background:radial-gradient(ellipse at 15% 10%,#dfe7ff 0,transparent 40%),radial-gradient(ellipse at 90% 85%,#eee7ff 0,transparent 42%),#f7f8fc}
+.auth-gate{overflow:auto;position:fixed;inset:0;z-index:100;display:grid;place-items:center;padding:24px;background:radial-gradient(ellipse at 15% 10%,#dfe7ff 0,transparent 40%),radial-gradient(ellipse at 90% 85%,#eee7ff 0,transparent 42%),#f7f8fc}
 .auth-card{width:min(100%,430px);padding:36px;border:1px solid #e8ebf3;border-radius:20px;background:#fff;box-shadow:0 24px 80px #29375c1c}
 .auth-brand{display:flex;align-items:center;gap:11px;margin-bottom:30px;font-weight:700;font-size:15px;color:#253149}
 .auth-card h1{margin:0 0 8px;font-size:26px;letter-spacing:-.4px;color:#202a3c}
@@ -2910,7 +2773,7 @@ button[type="submit"]:active,
 .auth-card #authForm .button{width:100%;margin-top:5px}
 .auth-mode-toggle{display:block;margin:15px auto 0;border:0;background:none;color:#5269c8;font-size:12px;cursor:pointer}
 .auth-feedback{min-height:20px;margin-top:12px;color:#a34246;font-size:11px;text-align:center}
-.auth-disclaimer{display:block;margin-top:14px;color:#939dad;font-size:10px;line-height:1.6;text-align:center}
+.auth-feedback:empty{display:none}
 /* ==========================================================================
    Welcome Hero Prompt Card
    ========================================================================== */
@@ -2930,25 +2793,6 @@ button[type="submit"]:active,
   box-shadow: 0 12px 35px -4px rgba(99, 102, 241, 0.2), 0 0 0 3px var(--stardust-glow-subtle);
 }
 
-.hero-card-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 11.5px;
-  color: var(--text-muted);
-  margin-bottom: 10px;
-}
-
-.hero-chip {
-  font-size: 10px;
-  font-weight: 700;
-  padding: 2px 6px;
-  border-radius: var(--radius-full);
-  background: var(--stardust-gradient);
-  color: #ffffff;
-  letter-spacing: 0.3px;
-}
-
 .hero-input-box {
   display: flex;
   gap: 10px;
@@ -2956,6 +2800,7 @@ button[type="submit"]:active,
 }
 
 .hero-input-box textarea {
+  min-width: 0;
   flex: 1;
   border: none;
   outline: none;
@@ -3062,6 +2907,38 @@ button[type="submit"]:active,
   color: var(--stardust-primary);
 }
 
+@container workbench (width >= 860px) {
+  #headingExportBtn {
+    display: none;
+  }
+}
+
+@container workbench (width < 860px) {
+  #quickExportTopBtn, .topbar .model-status {
+    display: none;
+  }
+
+  .topbar {
+    padding-inline: 12px;
+  }
+
+  .topbar-actions {
+    gap: 5px;
+    min-width: 0;
+    overflow-x: auto;
+    padding-block: 6px;
+  }
+
+  .topbar-actions button {
+    flex-shrink: 0;
+    padding-inline: clamp(4px, 5cqi - 28px, 7px);
+  }
+
+  .topbar-left {
+    flex: 1 0 130px;
+  }
+}
+
 .project-heading-actions {
   display: flex;
   align-items: center;
@@ -3140,15 +3017,6 @@ button[type="submit"]:active,
   transform: translateY(-1px);
   box-shadow: 0 2px 8px rgba(168, 85, 247, 0.2);
 }
-.topbar-recharge-btn {
-  white-space: nowrap;
-  box-shadow: var(--shadow-primary);
-}
-.sidebar-recharge-btn {
-  width: 100%;
-  margin: 0 0 14px;
-  justify-content: center;
-}
 .recharge-steps {
   display: flex;
   flex-wrap: wrap;
@@ -3164,33 +3032,7 @@ button[type="submit"]:active,
   width: 100%;
   color: var(--stardust-primary-dark);
 }
-.gem-icon {
-  font-size: 14px;
-  animation: pulse-gem 2s infinite ease-in-out;
-}
-@keyframes pulse-gem {
-  0%, 100% { transform: scale(1); }
-  50% { transform: scale(1.15); }
-}
-
-@media (max-width: 860px) {
-  .sidebar-recharge-btn {
-    width: auto;
-    margin: 0;
-    padding: 7px 12px;
-    white-space: nowrap;
-  }
-  .topbar .model-status {
-    display: none;
-  }
-}
 @media (max-width: 560px) {
-  .topbar-recharge-btn {
-    padding: 6px 9px;
-  }
-  .recharge-cta-label {
-    font-size: 11px;
-  }
   .credits-badge-btn {
     padding: 6px 8px;
     font-size: 11px;
@@ -3691,27 +3533,12 @@ button[type="submit"]:active,
 .onboarding-footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   padding-top: 14px;
   border-top: 1px solid var(--border-light);
   flex-wrap: wrap;
   gap: 12px;
 }
-.onboarding-footer-left label {
-  font-size: 12px;
-  color: var(--text-muted);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-  user-select: none;
-}
-.onboarding-footer-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 @media (max-width: 600px) {
   .onboarding-step-indicator {
     overflow-x: auto;
@@ -4218,21 +4045,6 @@ button[type="submit"]:active,
   text-decoration: none;
 }
 
-.free-chats-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  background: linear-gradient(135deg, rgba(16, 185, 129, 0.12), rgba(5, 150, 105, 0.18));
-  color: #059669;
-  border: 1px solid rgba(16, 185, 129, 0.35);
-  padding: 3px 8px;
-  border-radius: 12px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.2px;
-  white-space: nowrap;
-}
-
 .free-chat-hint {
   display: flex;
   align-items: center;
@@ -4475,9 +4287,7 @@ button[type="submit"]:active,
   }
 
   .app-shell > .sidebar, .app-shell > .resize-handle,
-  .topbar > .topbar-actions, .crumb-skill-badge,
-  .welcome .eyebrow, .welcome-visual, .welcome-points,
-  .workspace-tabs, .workspace-resize-handle, .assistant-safety,
+  .topbar > .topbar-actions, .workspace-tabs, .workspace-resize-handle,
   .desktop-attachment-label, #uploadTitle, .compose-help {
     display: none;
   }
@@ -4487,10 +4297,6 @@ button[type="submit"]:active,
     background: var(--bg-surface);
     transform: none;
     will-change: auto;
-  }
-
-  .topbar-left, .breadcrumb {
-    min-width: 0;
   }
 
   .breadcrumb-home {
@@ -4570,8 +4376,8 @@ button[type="submit"]:active,
     background: transparent;
   }
 
-  .mobile-menu :is(.brand, .sidebar-footer, .sidebar-recharge-btn, .proj-del-icon),
-  .mobile-menu :is(#toggleChatBtn, #quickExportTopBtn, #openRechargeBtn) {
+  .mobile-menu :is(.brand, .sidebar-footer, .proj-del-icon),
+  .mobile-menu :is(#toggleChatBtn, #quickExportTopBtn) {
     display: none;
   }
 
@@ -4591,6 +4397,7 @@ button[type="submit"]:active,
   }
 
   .mobile-menu .topbar-actions {
+    margin-left: 0;
     flex-wrap: wrap;
     padding: 16px;
     border-top: 1px solid var(--border-light);
@@ -4611,25 +4418,17 @@ button[type="submit"]:active,
     margin-bottom: 18px;
   }
 
-  .welcome-actions {
-    gap: 8px;
-    margin-bottom: 0;
-  }
-
-  .welcome-actions .button {
-    flex: 1 1 auto;
-  }
-
   .welcome-hero-card, .create-form {
     padding: 14px;
   }
 
-  .hero-card-header, .hero-input-box, .choice-buttons {
+  .hero-input-box, .choice-buttons {
     align-items: stretch;
     flex-direction: column;
   }
 
   .hero-input-box .button {
+    justify-content: center;
     width: 100%;
   }
 
@@ -4697,7 +4496,8 @@ button[type="submit"]:active,
   }
 
   #conversationSkillSelect {
-    flex: 1 1 150px;
+    flex: 1 1 0;
+    min-height: 44px;
     width: 100%;
   }
 

@@ -12,10 +12,8 @@
   <section id="authGate" class="auth-gate hidden" aria-labelledby="authTitle">
     <div class="auth-card">
       <div class="auth-brand"><span class="brand-mark" aria-hidden="true">✦</span><span>Stardust Agent</span></div>
-      <div class="eyebrow"><span class="sparkle">✦</span> PRIVATE PROJECT WORKSPACE</div>
       <h1 id="authTitle">登录你的项目空间</h1>
       <p>登录后即可访问并管理你的申报项目与材料。</p>
-      <p><a href="/student-intake">查看学生口述微调演示与评测</a></p>
       <form id="authForm">
         <label class="field"><span>邮箱</span><input id="authEmail" type="email" autocomplete="email" required placeholder="name@example.com"></label>
         <label class="field"><span>密码</span><input id="authPassword" type="password" autocomplete="current-password" minlength="8" required placeholder="至少 8 位"></label>
@@ -25,18 +23,17 @@
       <button type="button" id="authModeToggle" class="auth-mode-toggle" disabled>还没有账号？创建账号</button>
       <div id="authFeedback" class="auth-feedback" role="status"></div>
       <button type="button" id="retryAuthBtn" class="button button-secondary hidden">重新连接登录服务</button>
-      <small class="auth-disclaimer">项目按账号隔离；保存的自定义模型 Key 在云端加密存储并可跨设备同步。</small>
     </div>
   </section>
 
-  <div class="app-shell" id="appShell">
+  <div class="app-shell hidden" id="appShell">
     <!-- Left Navigation Sidebar -->
     <aside class="sidebar" id="sidebar">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">✦</div>
         <div class="brand-text">
-      <div class="brand-name">Stardust Agent <span class="brand-badge">一站式工作台</span></div>
-      <div class="brand-sub">大学生项目与申请工作台</div>
+          <div class="brand-name">Stardust Agent</div>
+          <div class="brand-sub">大学生申报工作台</div>
         </div>
       </div>
 
@@ -45,9 +42,6 @@
       </button>
       <button id="newChatBtn" type="button" class="button button-secondary new-project">
         💬 开始新对话
-      </button>
-      <button type="button" id="sidebarRechargeBtn" class="button button-secondary sidebar-recharge-btn">
-        💎 充值积分
       </button>
 
       <div class="sidebar-search">
@@ -61,8 +55,7 @@
       <div id="projectList" class="project-list"></div>
 
       <div class="sidebar-footer">
-        <div class="local-badge"><span class="pulse"></span> 本地优先 · 私有项目</div>
-        <p>项目与材料安全保存在本地，可根据需要随时导出为 Word。</p>
+        <div class="local-badge"><span class="pulse"></span> 项目保存在本机</div>
         <button type="button" id="sidebarContactDevBtn" class="sidebar-contact-btn" title="售后咨询与进群交流">
           💬 售后咨询/进群交流
         </button>
@@ -84,25 +77,20 @@
             <button type="button" id="homeBreadcrumbBtn" class="breadcrumb-home" title="返回欢迎主页">Agent 工作台</button>
             <span class="crumb-divider">/</span>
             <strong id="crumbProject">欢迎</strong>
-            <span id="crumbSkillBadge" class="crumb-skill-badge hidden"></span>
           </div>
         </div>
         <div class="topbar-actions">
           <div id="modelStatus" class="model-status">
-            <span class="status-dot"></span> 正在连接本地推理模型
+            <span class="status-dot"></span> 正在检查模型状态…
           </div>
           <button type="button" id="creditsBadgeBtn" class="credits-badge-btn" title="查看积分余额与充值">
-            <span class="gem-icon">💎</span> <span id="userCreditsValue">—</span> 点
-          </button>
-          <span id="freeChatsTopbarBadge" class="free-chats-badge hidden">🎁 免费对话剩 3 次</span>
-          <button type="button" id="openRechargeBtn" class="button button-small button-primary topbar-recharge-btn">
-            ＋ <span class="recharge-cta-label">充值积分</span>
+            积分 <span id="userCreditsValue">—</span><span id="rechargeLabel" class="hidden">· 充值</span>
           </button>
           <button type="button" id="contactDevBtn" class="model-settings-button" title="售后咨询与进群交流">
-            <span class="chat-icon">💬</span> 售后咨询/进群交流
+            联系与反馈
           </button>
           <button type="button" id="helpGuideBtn" class="model-settings-button" title="新手使用教程与快速上手">
-            <span class="book-icon">📖</span> 教程指引
+            使用教程
           </button>
           <button type="button" id="usageLogsBtn" class="usage-logs-btn hidden" title="查看模型调用与算力用量明细">
             <span class="chart-icon">📊</span> 用量明细
@@ -114,7 +102,7 @@
             <span>📥 导出草稿</span>
           </button>
           <button type="button" id="signOutBtn" class="model-settings-button hidden">退出</button>
-          <button type="button" id="toggleChatBtn" class="toggle-chat-btn" title="展开/收起右侧智能体对话栏">
+          <button type="button" id="toggleChatBtn" class="toggle-chat-btn hidden" title="展开/收起右侧智能体对话栏">
             <span>💬 对话助理</span>
           </button>
         </div>
@@ -123,22 +111,13 @@
       <!-- 1. Welcome / Hero Section -->
       <section id="welcome" class="welcome">
         <div class="welcome-copy">
-          <div class="eyebrow"><span class="sparkle">✦</span> STUDENT APPLICATION WORKSPACE</div>
-            <h1>从一个目标开始<br><span>推进到材料交付</span></h1>
-          <p class="welcome-desc">
-            在同一工作空间里梳理目标、整理通知与个人资料、共创和核对草稿，再完成检查与导出。Agent 会按任务调用相关领域规范和工具。
-          </p>
-
-          <!-- 欢迎页直接输入需求卡片 -->
+          <h1>你想准备<span>什么材料？</span></h1>
+          <p class="welcome-desc">描述你的申请目标，或直接选择材料类型。</p>
           <div class="welcome-hero-card" id="welcomeHeroCard">
-            <div class="hero-card-header">
-              <span class="hero-chip">告诉 Agent 你想完成什么</span>
-              <span>Agent 会梳理需求并安排接下来的步骤</span>
-            </div>
             <div class="hero-input-box">
-              <textarea id="heroProjectRequest" rows="2" placeholder="例如：我想申请国家励志奖学金；或者：写一份面向智慧农业的大创创新训练申报书…"></textarea>
+              <textarea id="heroProjectRequest" rows="2" aria-label="申请目标" placeholder="例如，我想写一份智慧农业方向的大创申报书…"></textarea>
               <button type="button" id="heroStartBtn" class="button button-primary hero-submit-btn">
-                <span>立即开启</span>
+                <span>开始准备</span>
                 <span class="arrow">→</span>
               </button>
             </div>
@@ -155,33 +134,7 @@
             </div>
           </div>
 
-          <div class="welcome-actions">
-            <button class="button button-primary button-large" id="welcomeCreateBtn">开始新工作空间 <span>→</span></button>
-            <button class="button button-secondary button-large" id="welcomeSetupBtn">选择材料类型</button>
-          </div>
-          <div class="welcome-points">
-            <div class="point-card">
-              <span class="point-icon">01</span>
-              <div>
-                <strong>自然语言自动路由</strong>
-                <p>直接说出要申请或撰写的材料，系统自动匹配赛道；有歧义时再请你确认。</p>
-              </div>
-            </div>
-            <div class="point-card">
-              <span class="point-icon">02</span>
-              <div>
-                <strong>事实依据可核对</strong>
-                <p>上传和整理项目材料，为后续写作提供参考。</p>
-              </div>
-            </div>
-            <div class="point-card">
-              <span class="point-icon">03</span>
-              <div>
-                <strong>逐章编辑与 Word 导出</strong>
-                <p>按赛道规范生成和修改草稿，支持学校模板参考、基础检查与 Word 下载。</p>
-              </div>
-            </div>
-          </div>
+          <button class="button button-secondary" id="welcomeSetupBtn">手动选择材料类型</button>
         </div>
 
         <div class="welcome-visual">
@@ -189,22 +142,16 @@
           <div class="paper-card">
             <div class="paper-top">
               <span class="paper-dot"></span><span class="paper-dot"></span><span class="paper-dot"></span>
-              <span class="paper-title">项目工作空间 · Agent 工作台</span>
+              <span class="paper-title">申报书</span>
             </div>
-            <div class="paper-heading">从目标到交付，Agent 跟进每一步</div>
+            <div class="paper-heading">申报材料准备流程</div>
             <div class="mini-flow">
               <div class="mini-node">明确目标</div><i></i><div class="mini-node blue">整理资料</div><i></i><div class="mini-node green">形成草稿</div>
             </div>
             <div class="paper-lines">
               <span></span><span></span><span class="short"></span>
             </div>
-            <div class="paper-tag">✓ 支持学校模板参考 · 可编辑 Word</div>
-          </div>
-          <div class="floating-note">
-            <span class="note-check">✓</span><span>领域规范与事实来源可核对</span>
-          </div>
-          <div class="floating-photo">
-            <div class="photo-mark">✦</div><span>整理通知、模板与证明材料</span>
+            <div class="paper-tag">支持学校模板和 Word 导出</div>
           </div>
         </div>
       </section>
@@ -213,9 +160,8 @@
       <section id="createPanel" class="create-panel hidden">
         <div class="section-head">
           <div>
-            <div class="eyebrow"><span class="sparkle">✦</span> QUICK SETUP</div>
             <h2>新建工作空间</h2>
-            <p>描述想完成的目标，Agent 会梳理流程；需要时也可指定材料类型。</p>
+            <p>填写申请目标或选择材料类型，其他信息可以稍后补充。</p>
           </div>
           <button id="closeCreateBtn" class="icon-button" aria-label="关闭">×</button>
         </div>
@@ -294,16 +240,10 @@
           <div class="project-title-wrap">
             <div class="eyebrow"><span class="sparkle">✦</span> <span id="projectSkillName">申报材料工作区</span></div>
             <div class="project-title-row">
-              <h1 id="projectHeading" title="点击可修改课题名称">我的大创项目</h1>
+              <h1 id="projectHeading" title="点击可修改课题名称"></h1>
               <button type="button" id="renameProjectBtn" class="rename-title-btn" title="修改项目名称">✏️</button>
             </div>
-            <div class="project-meta">
-              <span id="projectMetaLevel" class="meta-badge">级别暂未确定</span>
-              <span class="meta-sep"></span>
-              <span id="projectMetaDiscipline">学科待补充</span>
-              <span class="meta-sep"></span>
-              <span id="projectMetaSchool">高校待补充</span>
-            </div>
+            <div id="projectMeta" class="project-meta"></div>
           </div>
           <div class="project-heading-actions">
             <button type="button" id="headingExportBtn" class="button button-small button-secondary">📥 导出 Word</button>
@@ -312,11 +252,10 @@
         </div>
 
         <div id="conversationSkillPicker" class="template-status hidden">
-          <label for="conversationSkillSelect">确定材料类型后，可手动选择 Skill：</label>
           <select id="conversationSkillSelect" aria-label="选择申报材料类型">
-            <option value="">选择材料类型</option>
+            <option value="">选择材料类型（可选）</option>
           </select>
-          <button type="button" id="conversationSkillApply" class="button button-small button-secondary">使用此 Skill</button>
+          <button type="button" id="conversationSkillApply" class="button button-small button-secondary">确认类型</button>
         </div>
         <div id="templateStatus" class="template-status hidden"></div>
 
@@ -325,7 +264,7 @@
           <button type="button" class="workspace-tab-btn active" data-target="all">🌟 全景工作台</button>
           <button type="button" class="workspace-tab-btn" data-target="panel-materials">📁 材料知识库</button>
           <button type="button" class="workspace-tab-btn" data-target="sources-panel">🔍 学术文献与通知</button>
-          <button type="button" class="workspace-tab-btn" data-target="facts-panel">⚖️ 事实矩阵</button>
+          <button type="button" class="workspace-tab-btn" data-target="facts-panel">⚖️ 事实信息</button>
           <button type="button" class="workspace-tab-btn" data-target="outline-panel">📑 申报大纲</button>
           <button type="button" class="workspace-tab-btn" data-target="draft-panel">✍️ 逐章精修</button>
           <button type="button" class="workspace-tab-btn" data-target="diagrams-panel">📊 技术路线图</button>
@@ -384,7 +323,7 @@
                 <div class="panel-icon icon-blue">⌕</div>
                 <div>
                   <h2>学术文献检索与官方立项依据</h2>
-                  <p>通过 Crossref 检索真实前沿文献；通过白名单检索 edu.cn / gov.cn 官方立项文件。</p>
+                  <p>查找相关论文、学校通知和申报指南。</p>
                 </div>
               </div>
               <div class="source-search-row">
@@ -436,7 +375,6 @@
                 <div class="panel-actions">
                   <button type="button" id="proposeIntakeBtn" class="button button-small button-primary">提取本项目口述</button>
                   <a href="/student-intake/local" class="button button-small button-quiet" target="_blank" rel="noopener">在此设备提取口述</a>
-                  <a href="/student-intake" class="button button-small button-quiet" target="_blank" rel="noopener">查看微调实测</a>
                 </div>
                 <div id="intakeCandidates" class="fact-candidates" aria-live="polite"></div>
                 <div id="intakeArchive" class="fact-candidates"></div>
@@ -546,7 +484,7 @@
                 <div class="panel-icon icon-yellow">📊</div>
                 <div>
                   <h2>技术路线与流程图</h2>
-                  <p>Agent 梳理关键实施节点与路线；确认节点后生成高保真可视化图表并自动嵌入 Word。</p>
+                  <p>核对步骤后生成图表，导出 Word 时会一并插入。</p>
                 </div>
               </div>
               <div class="diagram-controls">
@@ -576,7 +514,7 @@
                 <div class="panel-icon icon-mint">🛡</div>
                 <div>
                   <h2>合规质检与 Word 交付</h2>
-                  <p>执行完整性自检；可选体验模拟专家评审；一键导出标准 `.docx` 格式申报书。</p>
+                  <p>检查材料是否齐全，导出可编辑的 Word 文档。</p>
                 </div>
                 <button id="validateBtn" class="button button-secondary button-small">执行完整性检查</button>
               </div>
@@ -609,7 +547,7 @@
                     <label class="field"><span>修订通知</span><select id="amendmentCurrent"></select></label>
                   </div>
                   <button type="button" id="amendmentMaterials" class="button button-small button-secondary">上传或确认通知</button>
-                  <label><input type="checkbox" id="amendmentModel"> 使用当前模型运行四角色协作</label>
+                  <label><input type="checkbox" id="amendmentModel"> 使用当前模型分析通知变更</label>
                   <small id="amendmentModelHint" class="inline-hint">当前使用免费规则预览，不调用模型。</small>
                   <button type="button" id="amendmentPreview" class="button button-small button-secondary">预览通知变更</button>
                   <p id="amendmentStatus" role="status" class="inline-hint"></p>
@@ -648,7 +586,7 @@
                 <div class="agent-avatar">✦</div>
                 <div class="chat-header-info">
                   <strong>Stardust Agent</strong>
-                  <small><span class="status-dot"></span> 申报材料协作 · 赛道专家</small>
+                  <small><span class="status-dot"></span> 申报助手</small>
                 </div>
                 <div class="chat-menu-container">
                   <button id="clearChatBtn" class="icon-button" title="会话选项" aria-expanded="false">···</button>
@@ -675,18 +613,13 @@
                 <button data-template-answer="有模板">有学校模板</button>
                 <button data-template-answer="没有模板">没有模板（按通用标准）</button>
               </div>
-              <div class="chat-tools" id="chatTools">
-                <button data-prompt="请根据我已确认的项目材料，找出与当前项目相关的依据，并标明文件和页码。">⌕ 查项目材料</button>
-                <button data-prompt="请搜索与当前项目方向相关的真实论文，给出标题、作者、年份、DOI/链接和摘要；不要编造。">⌕ 查相关论文</button>
-                <button data-prompt="请查找当前赛道、当前学校或官方机构发布的申报通知，给出年份和来源链接；没有结果就明确说查不到。">⌕ 查官方通知</button>
-                <button data-prompt="请根据当前研究构思，帮我提炼项目的核心科学挑战与技术难点。">💡 提炼技术难点</button>
-                <button data-prompt="请帮我拟订一个为期一年的实施进度安排与甘特图里程碑节点。">⏰ 规划一年进度</button>
-              </div>
+              <div class="chat-tools" id="chatTools"
+                   data-paper-prompt="请搜索与当前项目方向相关的真实论文，给出标题、作者、年份、DOI/链接和摘要；不要编造。"></div>
               <div id="freeChatHint" class="free-chat-hint hidden">
-                <span class="sparkle">🎁</span> 新手福利：免费对话剩余 <strong id="freeChatCountNum">3</strong> 次
+                免费对话剩余 <strong id="freeChatCountNum"></strong> 次
               </div>
               <form id="chatForm" class="chat-compose">
-                <textarea id="chatInput" rows="2" placeholder="描述你的研究想法，或回答 Agent 的启发式提问…" maxlength="12000"></textarea>
+                <textarea id="chatInput" rows="2" placeholder="说说你的需求，或补充材料信息…" maxlength="12000"></textarea>
                 <input type="file" id="chatFileInput" multiple hidden>
                 <div class="compose-footer">
                   <div class="compose-attachments">
@@ -704,10 +637,6 @@
                 </div>
               </form>
             </section>
-            <div class="assistant-safety">
-              <span class="safety-icon">✦</span>
-              <span>整理资料、修改草稿，逐步完成申报材料。</span>
-            </div>
           </aside>
         </div>
       </section>
@@ -727,27 +656,26 @@
   <dialog id="modelSettingsDialog" class="model-settings-dialog">
     <div class="model-settings-head">
       <div>
-        <div class="eyebrow"><span class="sparkle">✦</span> LLM RUNTIME ENGINE</div>
-        <h2>模型与推理配置</h2>
+        <h2>模型配置</h2>
       </div>
       <button type="button" id="closeModelSettingsBtn" class="icon-button" aria-label="关闭">×</button>
     </div>
     <p class="model-settings-intro">
-      平台模式将自动组合 DeepSeek Flash 写作与 GPT Image 生图，无需选择模型；也可使用本地 Ollama 或自带 API Key。
+      选择写作和生图使用的模型。
     </p>
     <div class="model-provider-options">
       <label class="model-provider-option">
         <input type="radio" name="llmProvider" value="preset" id="providerPreset" checked>
         <span>
-          <strong>平台融合模型包</strong>
-          <small>免配置 API Key；写作自动走 DeepSeek Flash，生图自动走 GPT Image，按实际用量扣积分。</small>
+          <strong>平台模型</strong>
+          <small>无需配置 API Key，按实际用量扣除积分。</small>
         </span>
       </label>
       <label class="model-provider-option">
         <input type="radio" name="llmProvider" value="ollama" id="providerOllama">
         <span>
           <strong>本地离线引擎 (Ollama)</strong>
-          <small>本地主机直接推理，数据完全不出网；需安装并运行 Ollama 桌面应用。</small>
+          <small>在本机运行模型，需先安装并启动 Ollama。</small>
         </span>
       </label>
       <label class="model-provider-option">
@@ -768,7 +696,7 @@
         <span>Ollama 模型名称 (Tag)</span>
         <input id="localModelName" value="qwen2.5:7b" placeholder="例如 qwen2.5:7b, qwen2.5:14b, deepseek-r1:8b">
       </label>
-      <small>本地推理模式零外部网络调用开销，无需 API Key。</small>
+      <small>使用本地模型无需 API Key。</small>
     </div>
     <div id="customModelFields" class="model-config-fields hidden">
       <div class="custom-model-group-title" style="font-size: 13px; font-weight: 700; color: var(--stardust-primary-dark); margin: 4px 0 2px;">📝 文本撰写模型 (Chat LLM)</div>
@@ -823,7 +751,6 @@
   <dialog id="rechargeDialog" class="recharge-dialog">
     <div class="model-settings-head">
       <div>
-        <div class="eyebrow"><span class="sparkle">✦</span> CREDITS & CHECKOUT</div>
         <h2>积分中心与充值</h2>
       </div>
       <button type="button" id="closeRechargeBtn" class="icon-button" aria-label="关闭">×</button>
@@ -833,10 +760,10 @@
         <span class="balance-label">当前账户剩余积分</span>
         <span class="balance-val"><strong id="rechargeModalCredits">—</strong> <small>点</small></span>
       </div>
-      <div class="balance-sub">积分仅在已验证的支付或有效兑换后到账。</div>
+      <div id="freeChatsBalance" class="balance-sub hidden"></div>
     </div>
-    <div id="cardShopUnavailable" class="balance-sub">购买入口暂时不可用；已购买卡密仍可在下方兑换。请保留订单号，勿在群里公开卡密。</div>
-    <div class="recharge-steps">
+    <div id="cardShopUnavailable" class="balance-sub">暂时无法购买卡密。</div>
+    <div id="rechargeSteps" class="recharge-steps hidden">
       <strong>使用流程</strong>
       <span>① 获取对应面值的卡密</span>
       <span>② 粘贴卡密兑换到账</span>
@@ -844,18 +771,18 @@
     <a id="cardShopLink" class="button button-primary button-large hidden" href="#" target="_blank" rel="noopener noreferrer">
       获取卡密 ↗
     </a>
-    <div class="balance-sub">积分按实际用量计费，文字每次预留 2 积分，生图每次预留 20 积分，结算后多余退回。支持使用卡密充值，也可在模型配置中直接使用自备 Key。</div>
+    <div class="balance-sub">积分按实际用量计费，文字每次预留 2 积分，生图每次预留 20 积分，结算后多余退回。</div>
 
-    <div class="redeem-box">
-      <div class="redeem-title">✦ 或使用卡密/兑换码兑换：</div>
+    <div id="redeemBox" class="redeem-box hidden">
+      <div class="redeem-title">兑换卡密</div>
       <div class="redeem-row">
         <input type="text" id="redeemCodeInput" placeholder="粘贴店铺发放的完整卡密">
-        <button type="button" id="submitRedeemBtn" class="button button-secondary" disabled>代兑暂未开通</button>
+        <button type="button" id="submitRedeemBtn" class="button button-secondary" disabled>立即兑换</button>
       </div>
       <output id="redeemFeedback" class="balance-sub" aria-live="polite"></output>
     </div>
     <div id="pilotFingerprintBox" class="redeem-box hidden">
-      <div class="redeem-title">联调专用：购买后先生成核对编号，不会消耗卡密或发放积分。</div>
+      <div class="redeem-title">生成订单核对编号不会消耗卡密或发放积分。</div>
       <div class="redeem-row">
         <button type="button" id="pilotFingerprintBtn" class="button button-secondary">生成核对编号</button>
         <input type="text" id="pilotFingerprintOutput" readonly placeholder="核对编号会显示在这里">
@@ -868,7 +795,7 @@
       </div>
     </div>
     <div class="recharge-footer-note">
-      仅余额码可增加积分；订阅码、并发码和已使用的卡密不能兑换。遇到充值问题？<button type="button" id="rechargeContactDevBtn" class="link-btn">联系售后/开发者微信</button>
+      <span id="redeemNote" class="hidden">仅支持未使用的余额码。请妥善保管卡密。</span>遇到充值问题？<button type="button" id="rechargeContactDevBtn" class="link-btn">联系售后/开发者微信</button>
     </div>
   </dialog>
 
@@ -885,7 +812,6 @@
   <dialog id="usageDialog" class="usage-dialog">
     <div class="model-settings-head">
       <div>
-        <div class="eyebrow"><span class="sparkle">✦</span> USAGE ANALYTICS & LOGS</div>
         <h2>模型调用与用量明细</h2>
       </div>
       <button type="button" id="closeUsageBtn" class="icon-button" aria-label="关闭">×</button>
@@ -944,15 +870,14 @@
   <dialog id="onboardingDialog" class="onboarding-dialog">
     <div class="model-settings-head">
       <div>
-        <div class="eyebrow"><span class="sparkle">✦</span> GETTING STARTED</div>
-        <h2>新手引导 · 3分钟玩转申报 Agent</h2>
+        <h2>使用教程</h2>
       </div>
       <button type="button" id="closeOnboardingBtn" class="icon-button" aria-label="关闭">×</button>
     </div>
 
     <div class="onboarding-step-indicator">
       <div class="onboarding-step-tab active" data-step="1">1. 需求与赛道</div>
-      <div class="onboarding-step-tab" data-step="2">2. 两种模型模式</div>
+      <div class="onboarding-step-tab" data-step="2">2. 模型配置</div>
       <div class="onboarding-step-tab" data-step="3">3. 整理申报资料</div>
       <div class="onboarding-step-tab" data-step="4">4. 导出 Word 草稿</div>
     </div>
@@ -963,10 +888,10 @@
         <div class="onboarding-card">
           <div class="onboarding-card-title">
             <span class="step-badge">STEP 01</span>
-            <span>一句话需求，自动锁定 35 个高校赛道</span>
+            <span>选择要准备的材料</span>
           </div>
           <div class="onboarding-card-body">
-            <p>在首页输入框直接说出你的申报诉求，Agent 会自动识别并匹配专业评审标准：</p>
+            <p>在首页输入申请目标，系统会匹配材料类型。</p>
             <ul>
               <li><strong>科研与立项</strong>：大创创新训练/创业训练、校级/院级立项、挑战杯课外科技等。</li>
               <li><strong>荣誉与奖学金</strong>：国家奖学金、国家励志奖学金、校级/企业单项奖学金等。</li>
@@ -984,17 +909,15 @@
         <div class="onboarding-card">
           <div class="onboarding-card-title">
             <span class="step-badge">STEP 02</span>
-            <span>推理算力：平台免配置 vs 自带 Key 免积分</span>
+            <span>选择写作模型</span>
           </div>
           <div class="onboarding-card-body">
-            <p>点击右上角 <strong>「⚙ 模型配置」</strong>，可随时自由切换 2 种算力方式：</p>
+            <p>打开「模型配置」查看可用的模型和计费方式。</p>
             <ul>
-              <li><strong>💎 平台融合模型包（默认）</strong>：免配 API Key 开箱即用。<strong>新用户注册即赠 3 次免费对话体验</strong>！文本撰写自动走 DeepSeek Flash，路线图/配图走 GPT Image，按实际用量扣积分（点击「充值积分」可到店铺买卡密兑换）。</li>
-              <li><strong>🔑 自定义 API (自带 Key / BYOK)</strong>：云端版保存后将 Key 加密绑定当前账号，换设备登录自动同步；可随时删除。自定义模型不扣工作台积分，服务商仍可能收费。</li>
+              <li id="presetGuide">使用平台模型时，免费对话次数用完后按实际用量扣除积分。点击「积分」查看余额和流水。</li>
+              <li id="localGuide">使用本地模型时，请先在本机启动 Ollama。</li>
+              <li>使用自己的 API Key 时，费用由模型服务商收取。云端版会加密保存你提交的密钥，方便跨设备使用。</li>
             </ul>
-            <div class="onboarding-highlight">
-              🚀 <strong>小贴士</strong>：使用自定义 API 不扣工作台积分；模型服务商按其规则计费。
-            </div>
           </div>
         </div>
       </div>
@@ -1028,32 +951,22 @@
             <span>逐章协同润色，一键导出规范 Word 草稿</span>
           </div>
           <div class="onboarding-card-body">
-            <p>材料创作全流程透明可控，随时微调修改：</p>
+            <p>导出前请核对学校通知和模板要求。</p>
             <ul>
               <li><strong>拟定大纲</strong>：先确认目录结构与赛道要求，可随时增删章节。</li>
               <li><strong>逐章共创</strong>：各章节单独撰写与润色，不满意可一键重新生成。</li>
-              <li><strong>路线图与流程图</strong>：自动提炼节点并生成高保真图表，直接嵌入文档。</li>
-              <li><strong>一键下载 Word</strong>：点击「📥 导出草稿」，直接下载符合高校字体、字号、表格规范的 <code>.docx</code> 文件！</li>
+              <li><strong>路线图与流程图</strong>：部分材料支持插入图表，请先核对图中的步骤。</li>
+              <li><strong>下载 Word</strong>：在导出页面下载草稿，检查格式和待补充项。</li>
             </ul>
-            <div class="onboarding-highlight">
-              🎉 <strong>准备好了吗？</strong> 点击下方“开始使用”，开启你的第一篇申报材料吧！
-            </div>
           </div>
         </div>
       </div>
     </div>
 
     <div class="onboarding-footer">
-      <div class="onboarding-footer-left">
-        <label>
-          <input type="checkbox" id="dontShowOnboardingAgain" checked> 下次打开不再自动弹出
-        </label>
-      </div>
-      <div class="onboarding-footer-right">
-        <button type="button" id="prevOnboardingBtn" class="button button-secondary hidden">上一步</button>
-        <button type="button" id="nextOnboardingBtn" class="button button-primary">下一步 (1/4)</button>
-        <button type="button" id="finishOnboardingBtn" class="button button-primary hidden">开始使用工作台 🚀</button>
-      </div>
+      <button type="button" id="prevOnboardingBtn" class="button button-secondary hidden">上一步</button>
+      <button type="button" id="nextOnboardingBtn" class="button button-primary">下一步 (1/4)</button>
+      <button type="button" id="finishOnboardingBtn" class="button button-primary hidden">完成</button>
     </div>
   </dialog>
 
@@ -1098,7 +1011,6 @@
   <dialog id="contactDevDialog" class="contact-dialog" aria-labelledby="contactDevTitle">
     <div class="model-settings-head">
       <div>
-        <div class="eyebrow"><span class="sparkle">✦</span> SUPPORT & COMMUNITY</div>
         <h2 id="contactDevTitle">售后咨询 / 进群交流</h2>
       </div>
       <button type="button" id="closeContactDevBtn" class="icon-button" aria-label="关闭">×</button>
