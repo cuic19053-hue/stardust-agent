@@ -10,12 +10,14 @@ import hashlib
 import json
 import os
 import re
+from collections.abc import Callable
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from .policy_search import asks_for_exception, asks_requirement, percentages, policy_text, question_topics
 from .retrieval import _tokens
 from .skills import ROOT, redact_source_contacts, registry
 
@@ -303,11 +305,33 @@ def matching_sources(skill_id: str, school: str = "", year: int | None = None,
             and (source["kind"] == "example" or source["application_year"] is None or source["application_year"] == year)]
 
 
-def _local_candidates(skill_id: str, school: str, year: int | None, query: str,
-                      *, variant: str = "", filters: dict[str, str] | None = None,
+_WHEN = r"(?:什么时候|啥时候|何时|哪天|几月几[日号]|几号|几点)"
+_SUBMISSION = (
+    r"(?:申报|报名|申请|上报|报送|提交|递交|上传|交表|报上去|报给|交材料|交齐|交到|交给|审核"
+    r"|(?:接收|收取|收齐|收|受理)[^，,。；;！？?]{0,12}(?:申请|材料|资料|附件|文件))"
+)
+_DEADLINE_QUERY = re.compile(
+    rf"(?:截止|截至)(?:(?:时间|日期|日(?!期))(?!之?[前后])|(?:到|至|是)?{_WHEN})|{_WHEN}(?:截止|截至)"
+    rf"|(?:最晚|最迟)[是到在]?{_WHEN}"
+    rf"|{_SUBMISSION}.{{0,16}}(?:截止到|截至|到){_WHEN}"
+    rf"|{_SUBMISSION}.{{0,16}}{_WHEN}(?:之?前|结束|关闭|停止|关网)"
+    rf"|{_WHEN}(?:之?前)?.{{0,12}}{_SUBMISSION}"
+    r"|(?:申报|报名|申请|提交)截止[？?。]?$"
+)
+_DAY = r"(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|(?:\d{4}年)?\d{1,2}月\d{1,2}[日号])"
+_CLOCK = r"(?:\d{1,2}(?:时|点|[:：]\d{2})(?:\d{1,2}分)?)?"
+_DATED_DEADLINE = re.compile(
+    rf"(?:截止(?:时间|日期)?|(?:申报|申请|报名|提交|报送|上报)截至|(?:提交|报送|上报)节点)"
+    rf"(?:为|是|到|至)?[:：]?{_DAY}"
+    rf"|{_DAY}{_CLOCK}(?:截止|前[^，,。；;\n]{{0,16}}(?:提交|报送|上报|交由|申报|报名))"
+)
+
+
+def _local_candidates(skill_id: str, school: str, year: int | None, terms: set[str],
+                      *, expansion: set[str], variant: str = "", filters: dict[str, str] | None = None,
                       guidance_only: bool = False, official_only: bool = False,
-                      include_examples: bool = False) -> list[dict[str, Any]]:
-    terms = _tokens(query)
+                      include_examples: bool = False,
+                      priority: Callable[[dict[str, Any]], tuple] | None = None) -> list[dict[str, Any]]:
     scored = []
     for source in matching_sources(skill_id, school, year, variant=variant, filters=filters,
                                    guidance_only=guidance_only, official_only=official_only,
@@ -318,7 +342,11 @@ def _local_candidates(skill_id: str, school: str, year: int | None, query: str,
             if source["kind"] == "example":
                 indexed_text += " " + source.get("title", "") + " " + source.get("scope", "")
             terms_in_chunk = _tokens(indexed_text)
-            overlap = len(terms & terms_in_chunk)
+            # Expansion can recover a missed passage, but several synonyms
+            # should not outweigh an exact match in the original question.
+            overlap = float(len(terms & terms_in_chunk))
+            if expansion and not expansion.isdisjoint(terms_in_chunk):
+                overlap += 0.5
             if not overlap:
                 continue
             # Normalize long chunks without making one generic match dominant.
@@ -326,6 +354,8 @@ def _local_candidates(skill_id: str, school: str, year: int | None, query: str,
             scored.append({**metadata, **chunk, "source_id": source["id"],
                            "lexical_score": score, "vector_score": 0.0})
     scored.sort(key=lambda item: (-item["lexical_score"], item["id"]))
+    if priority:
+        scored.sort(key=priority, reverse=True)
     return scored[:30]
 
 
@@ -362,11 +392,15 @@ def has_writing_intent(query: str) -> bool:
 
 def is_policy_question(query: str) -> bool:
     """Treat explicit eligibility, deadlines and policy claims as evidence-only."""
-    normalized = re.sub(r"\s+", "", query)
+    normalized = policy_text(query)
     if has_writing_intent(query):
         # Do not mistake an incidental mention of a policy for a question
         # about that policy. Actual factual questions remain evidence-only,
         # even when the same message also asks for drafting or editing.
+        for clause in re.split(r"[，,。；;！？?]", normalized):
+            if (not has_writing_intent(clause) and re.search(r"吗|多少|几|什么|哪些|能否|能不能|多久", clause)
+                    and (question_topics(clause) or asks_requirement(clause) or _DEADLINE_QUERY.search(clause))):
+                return True
         eligibility_questions = (
             "是否符合", "符不符合", "是否达标", "是否合格", "能不能申请", "能否申请", "能否申报",
             "可以申请吗", "能申请吗", "能报名吗", "可以报名吗", "我有资格吗", "有没有资格",
@@ -408,7 +442,8 @@ def is_policy_question(query: str) -> bool:
               "评选标准", "评审标准", "截止时间", "资助标准", "奖学金金额",
               "排名门槛", "是否符合", "能不能申请", "能否申请", "可以申请吗",
               "可以报名吗", "我有资格吗")
-    if any(term in normalized for term in strong):
+    if (any(term in normalized for term in strong) or _DEADLINE_QUERY.search(normalized)
+            or question_topics(normalized) or asks_requirement(normalized)):
         return True
     if re.search(r"(?:可以|能|能否|能不能|是否能)(?:申请|申报|报名)[^。；;！？?]{0,20}(?:吗|么)", normalized):
         return True
@@ -453,15 +488,24 @@ def mixed_drafting_request(query: str) -> str | None:
     return "，".join(allowed)
 
 
-def policy_scope_conflict(query: str, school: str, year: int | None) -> str:
+def policy_scope_conflict(query: str, school: str, year: int | None, skill_id: str = "") -> str:
     """Never answer a named school/year using a different confirmed scope."""
     if not is_policy_question(query):
         return ""
     mentioned_years = {int(value) for value in re.findall(r"(?<!\d)((?:19|20|21)\d{2})(?!\d)", query)}
     if len(mentioned_years) > 1 or (mentioned_years and (year is None or year not in mentioned_years)):
         return "问题中的年度与项目已确认的单一申报年度不一致，请先核对并更新项目年度。"
+    sources = public_sources()
+    # A host university in a matching exchange notice is a destination, not
+    # the applicant's school. Other institutions still trigger the scope check.
+    if skill_id == "exchange-program":
+        for source in sources:
+            if (source["kind"] == "official" and source["skill_id"] == skill_id
+                    and source["school"] == school and source["application_year"] == year):
+                for host in re.findall(r"赴([\u4e00-\u9fff]{2,16}?(?:大学|学院))", source["title"]):
+                    query = re.sub(r"(?:赴|去|到|前往)" + re.escape(host) + r"(?=交流|交换|访学)", "", query)
     mentioned_schools = {
-        source["school"] for source in public_sources()
+        source["school"] for source in sources
         if source.get("school") and source["school"] in query
     }
     if len(mentioned_schools) > 1 or (mentioned_schools and (not school or school.strip() not in mentioned_schools)):
@@ -469,7 +513,9 @@ def policy_scope_conflict(query: str, school: str, year: int | None) -> str:
     # If an unfamiliar named school appears, do not assume it means the
     # current school. Generic references to “我的学院” are not named schools.
     if not mentioned_schools and school and school.strip() not in query:
-        school_like = re.findall(r"[\u4e00-\u9fff]{2,16}(?:大学|学院)(?!生)", query)
+        # "材料由学院汇总" describes a procedural role, not a named institution.
+        names = re.sub(r"由学院(?=汇总|审核|报送|上报|推荐)|在大学(?=期间|里|四年)", "", query)
+        school_like = re.findall(r"[\u4e00-\u9fff]{2,16}(?:大学|学院)(?!生)", names)
         generic = ("我的学院", "本学院", "所在学院", "各学院", "该学院", "我院", "学校学院")
         if any(not any(token.endswith(word) for word in generic) for token in school_like):
             return "问题可能提到其他学校，请先核对项目学校后再检索。"
@@ -489,13 +535,49 @@ class PublicKnowledgeRetriever:
         if not query.strip():
             return {"results": [], "retrieval_mode": "empty_query", "message": "请输入检索问题。"}
         try:
-            conflict = policy_scope_conflict(query, school, year)
+            conflict = policy_scope_conflict(query, school, year, skill_id)
         except (OSError, ValueError, UnicodeError):
             conflict = "公共来源清单不可用，请先核对来源。"
         if conflict:
             return {"results": [], "official_evidence_found": False, "retrieval_mode": "scope_conflict",
                     "scope_conflict": conflict, "message": "无法核对适用范围，未引用规则。"}
         official_only = is_policy_question(query)
+        normalized = policy_text(query)
+        deadline_query = official_only and bool(_DEADLINE_QUERY.search(normalized))
+        topics = question_topics(normalized) if official_only else ()
+        terms = _tokens(query)
+        expansion = _tokens(" ".join(topic.vocabulary for topic in topics))
+        if official_only and normalized != query:
+            expansion.update(_tokens(normalized))
+        if deadline_query:
+            expansion.update(("截止", "截至", "提交", "报送", "上报", "日前"))
+        expansion.difference_update(terms)
+        thresholds = percentages(normalized)
+        exception = asks_for_exception(normalized)
+        stages = [stage for stage in ("申报", "报名", "申请", "结题", "验收", "答辩", "初赛", "决赛")
+                  if stage in normalized]
+        if not stages and re.search(r"立项|报送|报上去|上报", normalized):
+            stages.append("申报")
+
+        def topic_matches(content: str) -> int:
+            return sum(bool(re.search(topic.evidence, content)) for topic in topics)
+
+        def evidence_priority(row: dict[str, Any]) -> tuple:
+            if not official_only:
+                return (row.get("kind") == "official",)
+            content = re.sub(r"\s+", "", row["content"])
+            deadline = 0
+            if deadline_query and _DATED_DEADLINE.search(content):
+                passage = f"{row.get('source_ref', '')} {content}"
+                deadline = 2 if any(stage in passage for stage in stages) else 1
+            # Preserve hard qualifiers through both rank fusion and model reranking.
+            return (
+                deadline,
+                len(thresholds & percentages(content)) if thresholds else 0,
+                exception and asks_for_exception(content),
+                topic_matches(content),
+            )
+
         failure = ""
         use_db = (os.environ.get("RAG_PUBLIC_DB_ENABLED", "").lower() == "true"
                   and callable(getattr(self.store, "search_public_knowledge", None)))
@@ -523,8 +605,9 @@ class PublicKnowledgeRetriever:
                 failure = "免费模型服务配置未验证，已使用关键词召回。"
         if use_db:
             try:
+                original = sorted(terms, key=lambda term: (-len(term), term))
                 rows = self.store.search_public_knowledge(skill_id, school, year,
-                    sorted(_tokens(query), key=lambda term: (-len(term), term))[:80],
+                    (original + sorted(expansion))[:80],
                     cloud_embedding, cloud_revision, variant, filters or {}, official_only, include_examples)
                 has_vector_results = bool(cloud_embedding) and any(
                     float(row.get("vector_score", 0) or 0) > 0 for row in rows
@@ -542,8 +625,9 @@ class PublicKnowledgeRetriever:
                 use_db = False
         else:
             try:
-                rows = _local_candidates(skill_id, school, year, query, variant=variant, filters=filters,
-                                         official_only=official_only, include_examples=include_examples)
+                rows = _local_candidates(skill_id, school, year, terms, variant=variant, filters=filters,
+                                         official_only=official_only, include_examples=include_examples,
+                                         expansion=expansion, priority=evidence_priority if official_only else None)
                 mode = "local_keyword"
             except (OSError, ValueError, UnicodeError):
                 # A corrupt or oversized approval manifest must not resurrect
@@ -573,10 +657,16 @@ class PublicKnowledgeRetriever:
         if official_only:
             # Defense in depth for an out-of-date backend or injected test store.
             rows = [row for row in rows if row.get("kind") == "official"]
+            # A weak synonym match alone (e.g. "经费" in a budget template)
+            # cannot establish that a notice contains the requested amount.
+            if topics and not deadline_query and not any(
+                topic_matches(re.sub(r"\s+", "", row["content"])) for row in rows
+            ):
+                rows = []
         rows = _fuse(rows)
         # An applicable reviewed official source outranks project guidance; the
         # latter must never displace the former merely due to lexical frequency.
-        rows.sort(key=lambda row: row.get("kind") != "official")
+        rows.sort(key=evidence_priority, reverse=True)
         reranked = False
         reranker = self.reranker
         if (reranker is None and os.environ.get("RAG_LOCAL_RERANK_MODEL", "").strip()
@@ -612,7 +702,7 @@ class PublicKnowledgeRetriever:
                     failure = (failure + " " if failure else "") + "重排结果无效，已保留融合排序。"
             except Exception:
                 failure = (failure + " " if failure else "") + "重排服务不可用，已保留融合排序。"
-        rows.sort(key=lambda row: row.get("kind") != "official")
+        rows.sort(key=evidence_priority, reverse=True)
         results = []
         for row in rows[:max(1, min(top_k, 10))]:
             results.append({key: row.get(key) for key in (

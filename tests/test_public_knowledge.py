@@ -3,6 +3,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "server"))
 
@@ -38,6 +40,56 @@ def test_historical_official_source_is_not_generalized():
     assert all(s["kind"] != "official" for s in no_school + wrong_school + no_year + wrong_year)
     assert sum(s["kind"] == "official" for s in right_scope) == 3
     assert all("摘要" in s["scope"] for s in right_scope if s["kind"] == "official")
+
+
+@pytest.mark.parametrize(("skill", "school", "query", "expected"), [
+    ("innovation-research", "东南大学", "创新训练项目申报截止时间是什么时候？", "2026-04-20"),
+    ("innovation-research", "东南大学", "什么时候截止？", "2026-04-20"),
+    ("innovation-research", "无锡学院", "最晚哪天提交？", "2026年4月17日"),
+    ("major-transfer", "无锡学院", "转专业申请截至哪天？", "2026年9月5日"),
+    ("social-survey", "无锡学院", "三下乡项目申报截止时间是什么时候？", "2026年6月12日"),
+    ("social-survey", "无锡学院", "三下乡项目结题截止时间是什么时候？", "2026年9月11日"),
+    ("innovation-research", "东南大学", "创新训练团队人数限制", "不得超过5人"),
+    ("innovation-research", "东南大学", "校级SRTP项目申报资格是什么", "中期检查成绩优良"),
+])
+def test_first_public_passage_answers_the_question(monkeypatch, skill, school, query, expected):
+    monkeypatch.delenv("RAG_LOCAL_VECTOR_INDEX", raising=False)
+    monkeypatch.delenv("RAG_LOCAL_RERANK_MODEL", raising=False)
+    result = PublicKnowledgeRetriever(None).search(
+        skill, query, school, 2026, top_k=1, filters={"education_level": "本科"})
+    assert expected in result["results"][0]["content"]
+
+
+def test_deadline_ranking_respects_scope_and_survives_model_reranking(monkeypatch):
+    class Reverse:
+        def rerank(self, query, docs):
+            return list(reversed(range(len(docs))))
+
+    monkeypatch.delenv("RAG_LOCAL_VECTOR_INDEX", raising=False)
+    searcher = PublicKnowledgeRetriever(None, Reverse())
+    result = searcher.search("innovation-research", "创新训练项目申报截止时间？", "东南大学", 2026, top_k=1)
+    assert result["reranked"]
+    assert result["results"][0]["source_ref"] == "第4页，四、申报与评审流程，第1条"
+    missing = searcher.search("innovation-research", "最晚哪天提交？", "东南大学", 2027)
+    assert missing["official_only"] and not missing["results"]
+
+
+def test_database_candidates_distinguish_submission_deadline_from_dated_statistics(monkeypatch):
+    class FakeStore:
+        def search_public_knowledge(self, skill, school, year, terms, *args):
+            assert "截止" in terms
+            return [
+                {"id": "stats", "kind": "official", "lexical_score": 5,
+                 "content": "截至2026年4月1日，已收到学生提交的申报材料二十份。"},
+                {"id": "due", "kind": "official", "lexical_score": 1,
+                 "content": "材料提交截止日期为：2026年4月20日。"},
+            ]
+
+    monkeypatch.setenv("RAG_PUBLIC_DB_ENABLED", "true")
+    result = PublicKnowledgeRetriever(FakeStore()).search(
+        "innovation-research", "最晚哪天提交？", "东南大学", 2026, top_k=1)
+    assert result["retrieval_mode"] == "database_keyword"
+    assert result["results"][0]["id"] == "due"
 
 
 def test_tool_uses_server_project_scope_not_query_contents(tmp_path):
