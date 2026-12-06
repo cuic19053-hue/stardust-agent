@@ -4,6 +4,8 @@
 
 Prepare a research proposal, scholarship application or competition entry using your school's notice, your own records and the form you need to submit. Stardust Agent helps you find supporting passages and draft one section at a time. You choose what to keep and export the saved text to an editable Word document.
 
+Users have generated **20+ documents for real applications** with Stardust Agent.
+
 [Open the workbench](https://agent.stardust.website) · [Download a sample proposal](./examples/demos/demo_innovation_research.docx) · [Get the desktop app](https://github.com/cuic19053-hue/stardust-agent/releases/latest) · [简体中文](./README.md)
 
 ## Write your first proposal
