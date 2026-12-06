@@ -123,7 +123,7 @@ function harness(sharedSession = new Map()) {
       syncAuthControls, initializeCloudAuth, submitAuthForm, handleRedeemCode,
       readPublicCache, writePublicCache, sameOriginAuthFetch, storeLlmConfig, loadCloudModelConfig, saveSelectedLlmConfig,
       sendChat, syncChatControls, clearInterruptedChatMessages, loadProject, refreshProjects, closeDeletedProject, startApplication, deleteCurrentProject, startGeneralChat, selectConversationSkill, configureSkillWorkspace, renderFacts, recordFactInput, saveFacts, renderSections, restoreOutlineEditor, renderOutline, generateOutline, recommendOutline, saveOutline, validate, restoreInterruptedChatMessage, updateRecoveredChatInput, startBatchGeneration, cancelBatchGeneration,
-      exportDoc, fetchExportBlob, flushDraftEdits, showChatDrafts, clearExportArtifacts, focusDraftSection,
+      exportDoc, fetchExportBlob, flushDraftEdits, showChatDrafts, clearExportArtifacts, focusDraftSection, handleTabNavigation,
       setApi(fn) { api = fn; },
       setLoadProject(fn) { loadProject = fn; },
       setChatRefresh(fn) { refreshProjects = fn; loadUserBalance = fn; },
@@ -475,6 +475,24 @@ test("student validation displays the limited scope of the check", async () => {
   await h.ui.validate();
   const box = h.element("#validationResult");
   assert.ok(box.children.some(child => child.textContent.includes("具体以学校通知和模板为准")));
+});
+
+test("switching to a new conversation clears research prompts and keeps diagrams out of the overview", () => {
+  const h = harness();
+  const diagrams = h.element("#diagrams-panel");
+  diagrams.id = "diagrams-panel";
+  diagrams.scrollIntoView = () => {};
+  h.setWorkspacePanels([diagrams]);
+  h.ui.configureSkillWorkspace({ state: { skill_id: "innovation-research", skill_category: "research" } });
+  h.ui.handleTabNavigation("diagrams-panel");
+  assert.ok(h.element("#chatTools").children.length);
+  assert.equal(diagrams.classList.contains("hidden"), false);
+
+  h.ui.configureSkillWorkspace({ state: { skill_id: "" } });
+  assert.equal(h.ui.state.activeTab, "all");
+  assert.equal(h.element("#chatTools").children.length, 0);
+  h.ui.handleTabNavigation("all");
+  assert.equal(diagrams.classList.contains("hidden"), true);
 });
 
 test("national scholarship workspace offers relevant prompts and hides innovation review", () => {

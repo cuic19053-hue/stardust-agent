@@ -492,6 +492,7 @@
 
   function showModelStatus(localStatus) {
     updateIntakeModelNote();
+    renderFreeChatsIndicator();
     window.AmendmentAgents?.updateModel();
     if (typeof localStatus?.ollama_local === "boolean") {
       state.ollamaLocal = localStatus.ollama_local;
@@ -499,36 +500,28 @@
     renderPrivacyNotice();
     const status = $("#modelStatus");
     if (state.llmConfig.provider === "preset") {
-      status.textContent = "平台融合模型 · DeepSeek Flash + GPT Image";
+      status.textContent = "平台模型";
       status.classList.remove("offline");
       status.classList.add("remote-warning");
       return;
     }
     if (state.llmConfig.provider === "openai_compatible") {
-      const imageModel = (state.savedModelStatus || state.llmConfig).image_model;
-      const imgTag = imageModel ? ` + ${imageModel}` : "";
-      status.textContent = `自定义 API · ${state.llmConfig.model || "未设置模型"}${imgTag}`;
+      status.textContent = state.llmConfig.model ? "自定义模型" : "请配置模型";
       status.classList.remove("offline");
       status.classList.add("remote-warning");
       return;
     }
     if (!localStatus) {
-      status.textContent = `本地模型 · ${state.llmConfig.model || "qwen2.5:7b"}（请测试连接）`;
+      status.textContent = "本地模型待连接";
       status.classList.remove("offline", "remote-warning");
       return;
     }
     const ready = localStatus.ollama_available && localStatus.ollama_model_installed;
     const model = state.llmConfig.model || localStatus.ollama_model;
     const selectedIsHealthModel = model === localStatus.ollama_model;
-    status.textContent = ready && selectedIsHealthModel
-      ? `本地引擎已连接 · ${model}`
-      : localStatus.ollama_available && selectedIsHealthModel
-        ? `缺少模型 · 请先 ollama pull ${model}`
-        : localStatus.ollama_available
-          ? `本地 Ollama · ${model}（请测试连接）`
-      : !localStatus.ollama_available
-        ? `Ollama 未启动 · ${model}`
-        : `缺少模型 · 请先 ollama pull ${model}`;
+    if (!localStatus.ollama_available) status.textContent = "Ollama 未启动";
+    else if (!selectedIsHealthModel) status.textContent = "本地模型待验证";
+    else status.textContent = ready ? "本地模型已连接" : "本地模型未安装";
     status.classList.toggle("offline", !localStatus.ollama_available || (selectedIsHealthModel && !ready));
     status.classList.remove("remote-warning");
   }
@@ -798,23 +791,12 @@
   }
 
   function renderFreeChatsIndicator() {
-    const badge = $("#freeChatsTopbarBadge");
-    const hint = $("#freeChatHint");
-    const countNum = $("#freeChatCountNum");
     const remaining = Number(state.freeChatsRemaining || 0);
-    if (remaining > 0) {
-      if (badge) {
-        badge.textContent = `🎁 免费对话剩 ${remaining} 次`;
-        badge.classList.remove("hidden");
-      }
-      if (hint) {
-        if (countNum) countNum.textContent = String(remaining);
-        hint.classList.remove("hidden");
-      }
-    } else {
-      if (badge) badge.classList.add("hidden");
-      if (hint) hint.classList.add("hidden");
-    }
+    const balance = $("#freeChatsBalance");
+    balance.textContent = `免费对话剩余 ${remaining} 次`;
+    balance.classList.toggle("hidden", remaining <= 0 || !state.authConfig?.preset_enabled);
+    $("#freeChatCountNum").textContent = String(remaining);
+    $("#freeChatHint").classList.toggle("hidden", remaining <= 0 || state.llmConfig.provider !== "preset");
   }
 
   function renderCreditTransactions(transactions) {
@@ -1004,20 +986,7 @@
   }
 
   function closeOnboardingDialog() {
-    if ($("#dontShowOnboardingAgain")?.checked) {
-      try {
-        localStorage.setItem("stardust_onboarding_dismissed", "true");
-      } catch {}
-    }
     $("#onboardingDialog")?.close();
-  }
-
-  function checkInitialOnboarding() {
-    try {
-      if (!localStorage.getItem("stardust_onboarding_dismissed")) {
-        openOnboardingDialog();
-      }
-    } catch {}
   }
 
   async function loadPresetModelsAndPlans() {
@@ -1052,8 +1021,8 @@
     const description = document.createElement("div");
     description.className = "preset-card-desc";
     description.textContent = bundle?.available
-      ? "Agent 会按任务自动路由两种能力，统一从当前账户积分扣费。"
-      : "服务账户、卡密核验与成本结算尚未全部接通；当前不会调用或扣费。";
+      ? "写作和生图共用账户积分。"
+      : "平台模型暂不可用，请稍后重试或使用自定义模型。";
     card.append(top, description);
     container.appendChild(card);
   }
@@ -1212,7 +1181,6 @@
         showWelcomeView();
       }
     }
-    if (activeSession()) checkInitialOnboarding();
   }
 
   function resetAccountWorkspace() {
@@ -1263,13 +1231,11 @@
     state.llmConfig = { provider: "preset", model: "workbench-bundle", base_url: "", api_key: "" };
     try { sessionStorage.removeItem(llmConfigKey); } catch {}
     const localBadge = $(".sidebar-footer .local-badge");
-    if (localBadge) localBadge.textContent = "云端同步 · 安全存储";
-    const sidebarNote = $(".sidebar-footer p");
-    if (sidebarNote) sidebarNote.textContent = "项目与材料已安全同步，可根据需要随时导出为 Word。";
+    if (localBadge) localBadge.textContent = "项目保存在云端";
     const modelIntro = $(".model-settings-intro");
     if (modelIntro) {
       modelIntro.textContent = config.preset_enabled
-        ? "默认使用平台融合模型，按当前账号积分结算；也可选择自带 Key。"
+        ? "平台模型使用账户积分，也可使用自己的 API Key。"
         : "通过用户配置的 OpenAI 兼容 API 推理；模型服务费用由你与服务商直接结算。";
     }
     if (!window.supabase?.createClient) {
@@ -1532,11 +1498,7 @@
     $("#createPanel").classList.add("hidden");
     $("#workspace").classList.remove("hidden");
     $("#crumbProject").textContent = state.project?.title || "项目";
-    const skillBadge = $("#crumbSkillBadge");
-    if (skillBadge) {
-      skillBadge.textContent = state.project?.state?.skill_name || "通用材料";
-      skillBadge.classList.remove("hidden");
-    }
+    $("#toggleChatBtn").classList.remove("hidden");
     $("#quickExportTopBtn")?.classList.remove("hidden");
   }
 
@@ -1545,7 +1507,7 @@
     $("#createPanel").classList.add("hidden");
     $("#welcome").classList.remove("hidden");
     $("#crumbProject").textContent = "欢迎";
-    $("#crumbSkillBadge")?.classList.add("hidden");
+    $("#toggleChatBtn").classList.add("hidden");
     $("#quickExportTopBtn")?.classList.add("hidden");
     $$(".project-item").forEach(item => item.classList.remove("active"));
     if (mobileLayout?.matches) window.scrollTo(0, 0);
@@ -1633,10 +1595,7 @@
       configureSkillWorkspace(project);
       $("#projectHeading").textContent = project.title;
       $("#projectSkillName").textContent = project.state?.skill_name || "申报材料工作区";
-      $("#projectMetaLevel").textContent = project.level || "级别暂未确定";
-      $("#projectMetaDiscipline").textContent = project.discipline || "学科待补充";
-      const schoolEl = $("#projectMetaSchool");
-      if (schoolEl) schoolEl.textContent = project.school || "高校待补充";
+      $("#projectMeta").textContent = [project.level, project.discipline, project.school].filter(Boolean).join(" · ");
       renderTemplateStatus(project);
       renderDocuments();
       renderFacts();
@@ -1710,7 +1669,7 @@
       selector.replaceChildren();
       const empty = document.createElement("option");
       empty.value = "";
-      empty.textContent = "选择材料类型";
+      empty.textContent = "选择材料类型（可选）";
       selector.append(empty);
       for (const skill of state.skills) {
         const option = document.createElement("option");
@@ -1731,13 +1690,14 @@
     if (diagramTab) diagramTab.classList.toggle("hidden", !diagramsAvailable);
     const mobileDiagramOption = $('#mobileMoreStages option[value="diagrams-panel"]');
     if (mobileDiagramOption) {
+      mobileDiagramOption.hidden = !diagramsAvailable;
       mobileDiagramOption.disabled = !diagramsAvailable;
       if (!diagramsAvailable && $("#workspaceGrid").dataset.mobileView === "diagrams-panel") {
         showMobileWorkspaceView("chat");
       }
     }
-    const diagramPanel = $("#diagrams-panel");
-    if (diagramPanel) diagramPanel.classList.toggle("hidden", !diagramsAvailable);
+    if (!diagramsAvailable && state.activeTab === "diagrams-panel") state.activeTab = "all";
+    renderWorkspaceTabs();
     const photoTab = $('.upload-tab[data-kind="photo"]');
     if (photoTab) photoTab.classList.toggle("hidden", !(researchOrCompetition || practical));
     $("#innovationReviewRow")?.classList.toggle("hidden", skillId !== "innovation-research");
@@ -1756,18 +1716,19 @@
     if (materialHeading) materialHeading.textContent = personalApplication ? "个人参考材料与知识库" : "项目参考材料与知识库";
     if (materialDescription) materialDescription.textContent = personalApplication
       ? "上传个人资料、成绩证明或学校模板，帮助整理申请材料。"
-      : "上传你的实验记录、已有阶段报告或学校模板，作为申报书撰写的参考依据。";
-    if (sourceHeading) sourceHeading.textContent = personalApplication ? "学校通知与申报依据" : "学术文献检索与官方立项依据";
-    if (sourceDescription) sourceDescription.textContent = personalApplication
-      ? "查找学校和官方发布的评审通知，了解申请条件和材料要求。"
-      : "通过 Crossref 检索真实前沿文献；通过白名单检索 edu.cn / gov.cn 官方立项文件。";
-    if (sourceTab) sourceTab.textContent = personalApplication ? "🔍 学校通知与依据" : "🔍 学术文献与通知";
+      : "上传已有资料、学校通知或模板，作为写作参考。";
+    if (sourceHeading) sourceHeading.textContent = researchOrCompetition ? "学术文献检索与官方立项依据" : "学校通知与申报依据";
+    if (sourceDescription) sourceDescription.textContent = researchOrCompetition
+      ? "查找相关论文、学校通知和申报指南。"
+      : "查找学校和官方发布的评审通知，了解申请条件和材料要求。";
+    if (sourceTab) sourceTab.textContent = researchOrCompetition ? "🔍 学术文献与通知" : "🔍 学校通知与依据";
     if (sourceUploadTab) sourceUploadTab.textContent = personalApplication ? "个人资料" : "项目资料";
 
     // 动态调整右侧对话快捷提示词
     const toolsRoot = $("#chatTools");
     if (toolsRoot) {
       toolsRoot.replaceChildren();
+      if (!skillId) return;
       let customPrompts = [];
       if (skillId === "national-scholarship") {
         customPrompts = [
@@ -1835,11 +1796,8 @@
         ];
       } else {
         customPrompts = [
-          { label: "⭐ 提炼个人综合亮点", prompt: "请根据我的基本情况，帮我提炼出最核心的竞争优势与思想学业闪光点。" },
-          { label: "🏛️ 阐明思想认识与成长", prompt: "请帮我撰写思想品德与政治素养成长的心路历程，表述庄重大方、积极向上。" },
-          { label: "👥 总结学生干部履职成效", prompt: "请帮我把学生干部与服务同学的琐碎工作，量化转化为有成效的履职总结。" },
-          { label: "🎯 规划下一阶段发展目标", prompt: "请帮我结合未来学业与职业规划，撰写切实可行、态度明确的承诺与展望。" },
-          { label: "📋 检查材料完整性与格式", prompt: "请核对本申报材料的各个段落是否齐全、格式是否规范无错漏。" },
+          { label: "整理已有材料", prompt: "请按申请要求整理我已提供的材料，并标明还需要补充的信息。" },
+          { label: "检查材料完整性", prompt: "请根据学校通知核对材料是否齐全，并列出需要确认的事项。" },
         ];
       }
       for (const item of customPrompts) {
@@ -1849,6 +1807,7 @@
         btn.dataset.prompt = item.prompt;
         btn.addEventListener("click", () => {
           $("#chatInput").value = item.prompt;
+          autoResizeChatInput();
           $("#chatInput").focus();
         });
         toolsRoot.append(btn);
@@ -1881,6 +1840,9 @@
     $("#welcome").classList.add("hidden");
     $("#workspace").classList.add("hidden");
     $("#createPanel").classList.remove("hidden");
+    $("#crumbProject").textContent = "新建工作空间";
+    $("#toggleChatBtn").classList.add("hidden");
+    $("#quickExportTopBtn").classList.add("hidden");
     if (mobileLayout?.matches) window.scrollTo(0, 0);
   }
 
@@ -2040,7 +2002,7 @@
     const template = (project.documents || []).find((document) => document.kind === "template");
     box.classList.remove("hidden", "warning", "ready");
     if (project.state?.skill_id === "" && !template) {
-      box.textContent = "你可以先对话，确定要准备的材料后再选择或上传模板。";
+      box.classList.add("hidden");
     } else if (template) {
       box.classList.add("ready");
       box.textContent = template.original_name.toLowerCase().endsWith(".docx")
@@ -3660,11 +3622,10 @@
       if (!active()) return;
       const note = document.createElement("p");
       note.className = "inline-hint";
-      const prefix = result.model ? "本次模型 " + result.model + "。" : "";
-      note.textContent = prefix + (result.decision === "needs_manual_review"
-        ? "这次输出未通过校验，请在对话中补充原话或手动填写。"
+      note.textContent = result.decision === "needs_manual_review"
+        ? "暂时无法核对，请在对话中补充原话或手动填写。"
         : result.decision === "partial_review" ? "部分信息无法核对。请逐项查看下方候选，其余信息可在对话中补充。"
-        : result.facts.length ? "请选择已核对的条目。" : "没有可核对的口述候选。");
+        : result.facts.length ? "请选择已核对的条目。" : "没有可核对的口述候选。";
       root.append(note);
       for (const record of result.facts) {
         const card = intakeCard(record);
@@ -6654,22 +6615,19 @@
       return;
     }
     state.activeTab = targetId;
+    renderWorkspaceTabs();
+    if (targetId !== "all") $(`#${targetId}`)?.scrollIntoView({ block: "start" });
+  }
+
+  function renderWorkspaceTabs() {
     $$(".workspace-tab-btn").forEach(btn => {
-      btn.classList.toggle("active", btn.dataset.target === targetId);
+      btn.classList.toggle("active", btn.dataset.target === state.activeTab);
     });
-    const panels = $$(".workspace-main .panel");
-    if (targetId === "all") {
-      panels.forEach(panel => panel.classList.remove("hidden"));
-    } else {
-      panels.forEach(panel => {
-        const isMatch = panel.id === targetId || panel.classList.contains(targetId);
-        panel.classList.toggle("hidden", !isMatch);
-      });
-      const targetPanel = $(`#${targetId}`);
-      if (targetPanel) {
-        targetPanel.scrollIntoView({ block: "start" });
-      }
-    }
+    $$(".workspace-main .panel").forEach(panel => {
+      const tab = $(`.workspace-tab-btn[data-target="${panel.id}"]`);
+      const selected = state.activeTab === "all" || panel.id === state.activeTab;
+      panel.classList.toggle("hidden", !selected || tab?.classList.contains("hidden"));
+    });
   }
 
   function showMobileWorkspaceView(targetId) {
@@ -6810,8 +6768,10 @@
     $("#newProjectBtn").addEventListener("click", startConversation);
     $("#newChatBtn").addEventListener("click", startGeneralChat);
     $("#conversationSkillApply").addEventListener("click", selectConversationSkill);
-    $("#welcomeCreateBtn").addEventListener("click", startConversation);
-    $("#welcomeSetupBtn").addEventListener("click", createPanel);
+    $("#welcomeSetupBtn").addEventListener("click", () => {
+      createPanel();
+      $("#projectSkill").focus();
+    });
     $("#heroStartBtn")?.addEventListener("click", triggerHeroStart);
     $("#heroProjectRequest")?.addEventListener("keydown", (e) => {
       if (mobileLayout?.matches) return;
@@ -6842,10 +6802,7 @@
     $("#closeChatDraftsBtn")?.addEventListener("click", () => $("#chatDraftDialog").close());
     $("#renameProjectBtn")?.addEventListener("click", renameCurrentProject);
     $("#projectHeading")?.addEventListener("click", renameCurrentProject);
-    $("#closeCreateBtn").addEventListener("click", () => {
-      $("#createPanel").classList.add("hidden");
-      $("#welcome").classList.remove("hidden");
-    });
+    $("#closeCreateBtn").addEventListener("click", showWelcomeView);
     $("#createForm").addEventListener("submit", createProject);
     $$('input[name="hasTemplate"]').forEach((radio) => radio.addEventListener("change", updateTemplateExplain));
     $$(".upload-tab").forEach((tab) => tab.addEventListener("click", () => setUploadKind(tab.dataset.kind)));
@@ -6956,11 +6913,6 @@
       autoResizeChatInput();
       updateRecoveredChatInput();
     });
-    $$(".chat-tools button").forEach((button) => button.addEventListener("click", () => {
-      $("#chatInput").value = button.dataset.prompt;
-      autoResizeChatInput();
-      $("#chatInput").focus();
-    }));
     $$("#templateQuickActions button").forEach((button) => button.addEventListener("click", () => {
       $("#chatInput").value = button.dataset.templateAnswer;
       sendChat();
@@ -7038,8 +6990,6 @@
       $("#customImageSeparateFields")?.classList.toggle("hidden", e.target.checked);
     });
     $("#creditsBadgeBtn")?.addEventListener("click", openRechargeDialog);
-    $("#openRechargeBtn")?.addEventListener("click", openRechargeDialog);
-    $("#sidebarRechargeBtn")?.addEventListener("click", openRechargeDialog);
     $("#closeRechargeBtn")?.addEventListener("click", () => $("#rechargeDialog")?.close());
     $("#chatRunsBtn")?.addEventListener("click", () => showChatRuns());
     $("#chatRunsRefresh")?.addEventListener("click", () => showChatRuns());
@@ -7149,7 +7099,7 @@
     } finally {
       if (startBtn) {
         startBtn.disabled = false;
-        startBtn.innerHTML = '<span>立即开启</span><span class="arrow">→</span>';
+        startBtn.innerHTML = '<span>开始准备</span><span class="arrow">→</span>';
       }
     }
   }
@@ -7172,23 +7122,25 @@
     $("#syncCloudModelConfigBtn")?.classList.toggle("hidden", !config.cloud_mode);
     state.turnstileSiteKey = config.turnstile_site_key || "";
     updateTurnstileState();
-    $("#pilotFingerprintBox")?.classList.toggle(
-      "hidden", new URLSearchParams(window.location.search).get("pilot") !== "1"
-    );
+    $("#presetGuide").hidden = !config.preset_enabled;
+    $("#localGuide").hidden = config.cloud_mode;
+    const pilot = new URLSearchParams(window.location.search).get("pilot") === "1";
+    $("#pilotFingerprintBox").classList.toggle("hidden", !pilot);
     $("#workbenchImageControls")?.classList.toggle("hidden", !config.preset_enabled);
     state.cardRedemptionEnabled = Boolean(config.card_redemption_enabled);
     state.cardShopUrl = config.card_shop_url || "";
-    const redeemButton = $("#submitRedeemBtn");
-    if (redeemButton) {
-      redeemButton.disabled = !state.cardRedemptionEnabled;
-      redeemButton.textContent = state.cardRedemptionEnabled ? "立即兑换" : "代兑暂未开通";
-    }
-    const shopLink = $("#cardShopLink");
-    const shopUnavailable = $("#cardShopUnavailable");
-    if (shopLink && state.cardRedemptionEnabled && config.card_shop_url) {
-      shopLink.href = config.card_shop_url;
-      shopLink.classList.remove("hidden");
-      shopUnavailable?.classList.add("hidden");
+    const canRedeem = state.cardRedemptionEnabled;
+    $("#creditsBadgeBtn").classList.toggle("hidden", !config.cloud_mode && !config.preset_enabled && !canRedeem && !pilot);
+    $("#rechargeLabel").classList.toggle("hidden", !canRedeem);
+    $("#redeemBox").classList.toggle("hidden", !canRedeem && !pilot);
+    $("#submitRedeemBtn").classList.toggle("hidden", !canRedeem);
+    $("#submitRedeemBtn").disabled = !canRedeem;
+    $("#redeemNote").classList.toggle("hidden", !canRedeem);
+    if (canRedeem && config.card_shop_url) {
+      $("#cardShopLink").href = config.card_shop_url;
+      $("#cardShopLink").classList.remove("hidden");
+      $("#rechargeSteps").classList.remove("hidden");
+      $("#cardShopUnavailable").classList.add("hidden");
     }
     if (!config.preset_enabled && state.llmConfig.provider === "preset") {
       storeLlmConfig({ provider: config.cloud_mode ? "openai_compatible" : "ollama",
