@@ -485,7 +485,7 @@ test("switching to a new conversation clears research prompts and keeps diagrams
   h.setWorkspacePanels([diagrams]);
   h.ui.configureSkillWorkspace({ state: { skill_id: "innovation-research", skill_category: "research" } });
   h.ui.handleTabNavigation("diagrams-panel");
-  assert.ok(h.element("#chatTools").children.length);
+  assert.ok(h.element("#chatTools").children.some(button => button.textContent.includes("论文")));
   assert.equal(diagrams.classList.contains("hidden"), false);
 
   h.ui.configureSkillWorkspace({ state: { skill_id: "" } });
@@ -501,6 +501,7 @@ test("national scholarship workspace offers relevant prompts and hides innovatio
   h.ui.configureSkillWorkspace(project);
   const prompts = h.element("#chatTools").children.map(child => child.textContent);
   assert.ok(prompts.some(text => text.includes("学业")));
+  assert.ok(prompts.every(text => !text.includes("论文")));
   assert.ok(prompts.some(text => text.includes("起草申请书")));
   assert.ok(prompts.every(text => !text.includes("家庭经济") && !text.includes("勤工助学")));
   assert.equal(h.element("#innovationReviewRow").classList.contains("hidden"), true);
