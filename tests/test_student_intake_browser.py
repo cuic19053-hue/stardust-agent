@@ -349,3 +349,74 @@ def test_full_length_last_line_keeps_only_own_unconditional_deliverables(tail, e
     else:
         assert len(plans) == 1 and plans[0]["value"] == expected and plans[0]["status"] == "planned"
         assert plans[0]["evidence"][0]["turn_id"] == "u12"
+
+
+def test_record_reconstruction_precedes_duplicate_model_ids():
+    first = "我在青云杯获得市级金奖"
+    second = "在水彩展获得校级银奖"
+    result = device_review(f"{first}，{second}。",
+                           model_fact("award.name", "青云杯", "stated", "u1", first),
+                           model_fact("award.name", "水彩展", "stated", "u1", second))
+    names = [row["fact"] for row in result["facts"] if row["fact"]["field"] == "award.name"]
+    assert [(f["record_id"], f["value"]) for f in names] == [("award_1", "青云杯"), ("award_2", "水彩展")]
+
+
+def test_ordinal_ranks_bind_only_the_matching_population_and_period():
+    result = device_review("我本学期班级排名第6，班上共有29人。\n上学期我在专业排第12，班上共有31人。")
+    records = {}
+    for item in result["facts"]:
+        fact = item["fact"]
+        records.setdefault(fact["record_id"], {})[fact["field"]] = fact["value"]
+        if fact["field"] == "academic.rank_total":
+            assert fact["evidence"] == [{"turn_id": "u1", "quote": "班上共有29人"}]
+    assert records == {
+        "rank_1": {"academic.rank": "6", "academic.rank_total": "29", "academic.rank_scope": "班级",
+                   "academic.rank_period": "本学期"},
+        "rank_2": {"academic.rank": "12", "academic.rank_scope": "专业", "academic.rank_period": "上学期"},
+    }
+
+
+def test_planned_track_and_missing_deadline_retain_subject_and_uncertainty():
+    plan = "关于今年大创，我准备申报创业实践项目"
+    deadline = "报名截止时间我记不清了"
+    result = device_review(f"{plan}。{deadline}。")
+    assert [r["fact"] for r in result["facts"]] == [
+        model_fact("application.type", "大创", "planned", "u1", plan),
+        model_fact("application.track", "创业实践", "planned", "u1", plan),
+        model_fact("application.deadline", None, "unknown", "u1", deadline),
+    ]
+    assert len(result["questions"]) == 1 and not result["facts"][-1]["can_confirm"]
+
+
+def test_only_an_explicit_gpa_system_resolves_the_scale_question():
+    result = device_review("我们用五分制，绩点4.03。")
+    assert {row["fact"]["field"]: row["fact"]["value"] for row in result["facts"]} == {
+        "academic.gpa": "4.03", "academic.gpa_scale": "5"}
+    assert result["questions"] == []
+    assert len(device_review("我用五分制。我的绩点是3.78。")["questions"]) == 1
+
+
+def test_one_recognized_duration_cannot_override_a_two_source_conflict():
+    first, second = "我的项目周期是八个月", "但另一份项目表写了十个月"
+    conflict = model_fact("project.duration", None, "conflict", "u1", first)
+    conflict["evidence"].append({"turn_id": "u2", "quote": second})
+    result = device_review(first + "。\n" + second + "。", conflict)
+    row, = result["facts"]
+    assert row["fact"] == conflict and not row["can_confirm"]
+    assert len(result["questions"]) == 1
+
+
+@pytest.mark.parametrize("text", [
+    "同学说：“我在年级排第2，我的分工是收集样本。”",
+    "我负责写问卷吗？",
+    "如果通过选拔，我负责主持活动。",
+    "我的任务是待定。",
+    "我准备邀请孙老师做导师，还没去问。\n现在我放弃了。",
+    "我准备报大创，我想报创业实践赛道。\n我已经撤回申请。",
+    "我本学期班级排名第31，班上一共30人。",
+    "我的项目是一个面向游客的小程序。",
+    "我们用四分制。",
+    "家庭人数为四人。",
+])
+def test_incomplete_or_qualified_claims_do_not_become_confirmable(text):
+    assert device_review(text)["facts"] == []

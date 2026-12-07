@@ -53,6 +53,8 @@ SCALAR_SUBJECT = {
     "project.team_size": r"(?:我们?(?:的)?|本(?:项目的)?)?",
 }
 GPA_SCALE = re.compile(r"(?P<label>(?:(?:绩点|GPA)满分|满分))(?:为|是|[：:])?\s*(?P<value>" + MONEY_OR_NUMBER + r")\s*分?", re.I)
+GPA_SYSTEM = re.compile(r"我(?:们)?(?:的绩点|学校)?(?:采用|用|按|是)(?P<scale>[一二三四五六七八九十]|\d{1,3})分制"
+                        r"(?P<gpa>(?:计算|记|算)绩点)?")
 UNCERTAIN_FIELDS = {"academic.gpa","academic.rank","academic.rank_total","academic.rank_percent",
                     "service.volunteer_hours","project.budget_yuan","project.duration","project.team_size",
                     "financial.annual_income_yuan","financial.household_size"}
@@ -80,10 +82,10 @@ ADVISOR = r"(?:指导老师|指导教师|导师)"
 ADVISOR_NEGATION = r"(?:还没有|没有|尚无|还没找到|没找到|尚未找到|未找到)" + ADVISOR
 NO_ADVISOR = re.compile(r"我(?:本人|自己)?(?:目前|现在)?" + ADVISOR_NEGATION)
 NO_ADVISOR_CONTINUATION = re.compile(r"(?:也)?" + ADVISOR_NEGATION)
-NO_RESEARCH = re.compile(r"我(?:本人|自己)?(?:目前|现在)?(?:还没有|没有|尚无|从未有过)科研(?:项目)?经历")
+NO_RESEARCH = re.compile(r"(?:目前|现在)?我(?:本人|自己)?(?:目前|现在)?(?:还没有|没有|尚无|从未有过)科研(?:项目)?经历")
 RESEARCH_HISTORY = re.compile(r"科研(?:项目)?经历|(?:参加|参与|做过|加入)(?:了|过)?[^，。]{0,12}(?:课题|科研项目)")
 TEAM_UNSET = re.compile(r"(?:我(?:们)?(?:的)?)?(?:目前|最终)?团队(?:总)?人数(?:尚未确定|未定|还没定|还没确定|不确定|待定)")
-HOUSEHOLD_COUNT = re.compile(r"(?:我家(?:里)?|我们家|家里|家中|我的家庭)(?:一共|共有|有)?\s*(?P<count>"
+HOUSEHOLD_COUNT = re.compile(r"(?:我家(?:里)?|我们家|家里|家中|我的家庭|(?:我的)?家庭(?:人数|人口))(?:一共|共有|有|是|为)?\s*(?P<count>"
                              + MONEY_OR_NUMBER + r")\s*(?:口(?:人)?|人)")
 DEADLINE = re.compile(r"(?:申报|申请|提交)?截止(?:日期|时间)?(?:是|为|到|[：:])?\s*"
                       r"(?P<date>(?:(?:本|这|下下|下)(?:周|星期)[一二三四五六日天]|"
@@ -98,8 +100,52 @@ STUDY_INTRO = re.compile(r"(?:我(?:目前|现在)?)?在(?P<school>[\u3400-\u9ff
                          r"(?:就读|攻读|读|主修)(?!到|完|过|了|着|一篇|一本)(?P<major>[\u3400-\u9fff]{2,24}?)(?:专业)?")
 FIELD_OF_STUDY = re.compile(r"(?:学|工程|设计|管理|技术|教育|护理|会计|语言|科学)$")
 GRADE_INTRO = re.compile(r"(?:我)?(?:目前|现在|现读)(?P<grade>大[一二三四五]|[研博][一二三四五六])")
-ACTIVE_APPLICATION = re.compile(r"(?:这次)?我(?:这次|本次|目前)?(?:想|准备|计划|打算|要)(?:申请|申报|报名|报)"
-                                r"(?P<target>" + TARGET.pattern + r")")
+SELF_GRADE = re.compile(r"(?:我(?:本人|自己)?(?:现在|目前)?(?:是|读|就读)|"
+                        r"(?:这(?:个|次)(?:对话|申请|项目)(?:里|中)?)?我(?:本人|自己)(?:只)?(?:补充|说明)[：:]\s*我是)"
+                        r"(?P<grade>大[一二三四五]|[研博][一二三四五六])")
+ACTIVE_APPLICATION = re.compile(r"(?:这次)?我(?:们|本人|自己)?(?:这次|本次|目前)?"
+                                r"(?:想|准备|计划|打算|要)"
+                                r"(?:申请|申报|报名|报|参加(?=大创))(?:的是)?(?P<target>" + TARGET.pattern + r")")
+APPLICATION_YEAR = re.compile(r"我(?:的|这次的?)?(?:申请|申报)年度(?:是|为|[：:])\s*(\d{4})年?")
+UNCERTAIN_LABELS = {
+    "application.deadline": r"(?:报名|申请|申报|提交)?截止(?:日期|时间)?",
+    "application.track": r"(?:具体|申报)?(?:赛道|类别)",
+    "academic.gpa": r"(?:绩点|GPA)",
+    "financial.annual_income_yuan": r"(?:家庭)?年收入",
+    "project.name": r"(?:项目名称|项目名|题目)",
+}
+UNCERTAIN_CLAIM = re.compile(
+    r"(?:我的)?(?P<label>" + "|".join(UNCERTAIN_LABELS.values()) + r")(?:是多少|是哪天|是什么)?"
+    r"(?:我)?(?:还|暂时|目前|真)?(?:不知道|不清楚|不确定|没听清|没弄清|记不清|记不准|说不准|没定)了?", re.I)
+PROJECT_DURATION = re.compile(r"(?:我(?:们)?(?:的|填的)?)?项目周期(?:是|为|[：:])?\s*"
+                              r"((?:[1-9]\d{0,2}|[一二两三四五六七八九十百]{1,5})(?:个)?(?:月|周|星期|学期|年|天))")
+MEMBER_ROLE = re.compile(r"(?:我(?:本人|自己)?(?:实际|具体|目前)?的(?:分工|任务|职责)(?:就是|是|为|[：:])|"
+                         r"(?:(?:在)?(?:项目|团队)(?:分工)?(?:里|中)?(?:由)?)?(?P<owner>我负责))"
+                         r"(?P<task>[\u3400-\u9fffA-Za-z0-9· -]{2,40})")
+PROJECT_TITLE = re.compile(r"(?:我(?:们)?(?:的)?(?:项目|课题)(?:叫做?|(?:名|名称|题目)(?:是|为|[：:]))|"
+                           r"(?:(?:要做的)?题目|项目名称)(?:叫做|叫|是|为|[：:]))"
+                           r"(?P<title>[^“”《》\s]{1,50}|“[^“”]{1,50}”|《[^《》]{1,50}》)")
+TITLE_ERROR = re.compile(r"(?:[\u3400-\u9fff]{0,16}发现)?我(?:们)?(?:把|的)?(?:项目名(?:称)?|课题名(?:称)?)"
+                         r"(?:写错|填错|说错|打错|记错)了?")
+CORRECTED_TITLE = re.compile(r"(?:更正|改|纠正)(?:为|成)([\u3400-\u9fffA-Za-z0-9·-]{1,50})")
+PROJECT_STAGE = re.compile(r"我(?:们)?(?:的)?(?:项目)?(?P<stage>(?:开题|立项|调研|采样|访谈|原型制作|测试|结题)"
+                           r"(?:已经|已)(?:完成|做完|结束|通过)了?)")
+RESEARCH_CLAIM = re.compile(r"我(?:本人|自己)?(?:确实|实际)?(?:做过的|的科研(?:项目)?经历)(?:是|为|[：:])"
+                            r"((?:参加|参与|开展|负责)[\u3400-\u9fffA-Za-z]{2,35}"
+                            r"(?:研究|调查|普查|监测|实验|采样|分析|调研|课题|科研项目))")
+ADVISOR_INVITATION = re.compile(r"我(?:只是|只)?(?:打算|计划|准备|想)(?:邀请|请)"
+                                r"([\u3400-\u9fff·]{1,5}(?:老师|教授))(?:做导师|当导师|担任指导老师|指导(?:我们)?)")
+ADVISOR_PENDING = re.compile(r"(?:目前|现在)?(?:还没|尚未)(?:去)?(?:问|联系|邀请|确认|征求同意)(?:过|他|她)?")
+TRACK_INTRO = re.compile(r"(?:对于|关于|至于)?(?:本次|这次|下一轮|今年|明年)?大创")
+TRACK_PLAN = re.compile(r"我(?:们)?(?:只)?(?:打算|想|准备|计划|要)(?:申报|报名|报|申请|选)"
+                        r"(创新训练|创业训练|创业实践)(?:项目|赛道|类)?")
+UNCLEAR_TEAM = re.compile(r"(?:我们(?:的)?)?团队(?:总)?人数(?:那句|这句|部分)?(?:录得很糊|没听清|听不清|没录清楚)")
+STILL_UNSURE = re.compile(r"我(?:本人|自己)?(?:也|还)?(?:不知道|不清楚|不确定|说不准)(?:具体人数|有几人)?")
+RELATIVE_DEADLINE = re.compile(r"(?:申请|受理|材料|报名|申报|提交)?截止(?:日期|时间)?(?:是|为|到|[：:])"
+                               r"([\u3400-\u9fff]{1,12}(?:前|后)(?:第)?[\d一二三四五六七八九十]{1,3}天)")
+SUBMISSION_PLAN = re.compile(r"(?:这篇(?:文章|论文)我|我的(?:文章|论文)|我(?:的这篇)?(?:文章|论文)?)"
+                             r"(?:只是|还只)?(?:打算|计划|准备)(投给[\u3400-\u9fff]{1,20}(?:刊|报|杂志)|"
+                             r"投稿(?:一篇)?(?:综述|论文|文章))")
 WITHDRAWN_APPLICATION = re.compile(r"改报|换报|(?:取消|撤回|放弃)(?:了)?(?:这次|本次)?(?:申请|申报)|"
                                    r"不(?:再|准备|打算|想)(?:申请|申报|报名|报)")
 PLANNED_ARTIFACT = re.compile(
@@ -113,14 +159,17 @@ NAME_CUE = re.compile(r"项目名|名称|题名|题目|命名|取名|叫作|名�
 OTHER_PROJECT = re.compile(r"另(?:一[个项]|外的?)(?:项目|课题|团队)|子项目")
 PROJECT_LABEL = re.compile(r"([甲乙丙丁AB])项目|项目([甲乙丙丁AB])|第([一二三四\d]+)个项目")
 SENTENCE_BREAK = re.compile(r"[。！？!?；;\n]")
-RANK_TIME = r"(?:上|下|本|这|上一|下一)学期|大[一二三四](?:全年|上|下)|今年|去年|明年"
+RANK_TIME = r"(?:上|下|本|这|上一|下一)学期|大[一二三四](?:全年|上|下)|(?:今年|去年|明年)(?:[春夏秋冬]季)?"
 RANK_PERIOD_ALIASES = {"本学期": "这学期", "上一学期": "上学期", "下一学期": "下学期"}
 RANK_CLAIM = re.compile(
-    r"(?P<period>" + RANK_TIME + r")?我(?:本人|自己)?(?:的)?(?P<scope>专业|班级|年级|学院|综测)?"
-    r"(?:的)?(?:排名|名次)(?:是|为|[：:])?\s*(?P<approx>大约|大概|大致|约|差不多)?\s*(?:是|为)?\s*"
+    r"(?:(?:到了?)?(?P<period>" + RANK_TIME + r"))?我(?:本人|自己)?(?:的)?(?P<when>" + RANK_TIME + r")?"
+    r"(?:在)?(?P<scope>专业|班级|年级|学院|综测)?(?:的)?(?:排名|名次|排(?=第))"
+    r"(?:是|为|[：:])?\s*(?P<approx>大约|大概|大致|约|差不多)?\s*(?:是|为)?\s*"
     r"(?:前(?:百分之(?P<spoken_percent>" + MONEY_OR_NUMBER + r")|(?P<percent>\d+(?:\.\d+)?)\s*[%％])|"
-    r"(?:第)?(?P<rank>\d+)\s*(?:名)?\s*[/／]\s*(?:共)?(?P<total>\d+)\s*(?:人)?)\s*(?P<tail>左右|上下)?"
+    r"(?:第)?(?P<rank>\d+)\s*(?:名)?\s*[/／]\s*(?:共)?(?P<total>\d+)\s*(?:人)?|"
+    r"第(?P<ordinal>\d+)名?)\s*(?P<tail>左右|上下)?"
 )
+RANK_TOTAL = re.compile(r"(?P<scope>班上|班里|全班|专业|年级|学院)(?:一共|共有|共|有)(?P<total>\d+)人")
 AWARD_CLAIM = re.compile(
     r"(?P<owner>我(?:本人|自己)?)?(?P<time>今年|去年|前年|[上本这]学期|\d{4}年(?:\d{1,2}月)?)?"
     r"(?:在(?P<name>[\u3400-\u9fffA-Za-z0-9·（）()《》 -]{2,45}?)(?:中|里)?)?"
@@ -238,6 +287,30 @@ def source_parts(e, turns, parts):
             and any(p.start < i+len(e.quote) and i < p.end for i in hits)]
 
 
+def with_subject(fact, contexts, source):
+    """Restore ownership when a model cites only the result in a unique visible clause."""
+    if fact.value is None or len(contexts) != 1 or len(contexts[0]) != 1:
+        return fact
+    part = contexts[0][0]
+    clause = part.text.strip()
+    quote = fact.evidence[0].quote
+    if (quote not in clause or not len(quote) < len(clause) <= MAX_QUOTE_CHARS
+            or MASK in clause or REFUSE.search(clause) or not assertion_context(part, source)):
+        return fact
+    prefix = clause.removesuffix(quote)
+    if fact.field == "academic.english":
+        supported = re.fullmatch(r"我(?:本人|自己)?(?:的)?(?:成绩单(?:上)?(?:写的)?(?:是|为|[：:])?)?", prefix)
+    elif fact.field == "financial.household_size":
+        supported = re.fullmatch(r"(?:家庭)?(?:经济情况)?我(?:本人|自己)?(?:只)?(?:愿意?|可以|能)(?:说|提供|透露)", prefix)
+    elif fact.field.startswith("award."):
+        supported = re.search(r"获奖|是我(?:得|拿到|获得)的", clause)
+    else:
+        return fact
+    if not supported:
+        return fact
+    return fact.model_copy(update={"evidence": [Evidence(turn_id=part.turn, quote=clause)]})
+
+
 def review_field(f, turns, parts, allowed, refused, identities, plans, record_anchors, record_ids):
     quotes = " ".join(e.quote for e in f.evidence)
     if MASK in quotes:
@@ -245,6 +318,12 @@ def review_field(f, turns, parts, allowed, refused, identities, plans, record_an
     contexts = [source_parts(e,turns,parts) for e in f.evidence]
     if not all(contexts) or any(p.external for ps in contexts for p in ps):
         return None, "unverified_source_or_owner"
+    if f.field == "application.type" and f.value in {"参与", "参加", "申请", "申报", "报名", "办理"}:
+        return None, "missing_application_target"
+    if f.field == "service.role" and f.value and re.fullmatch(r".{0,20}(?:协会|社团|学校|学院|志愿队)", f.value):
+        return None, "organization_is_not_a_role"
+    f = with_subject(f, contexts, turns)
+    quotes = " ".join(e.quote for e in f.evidence)
     if f.field == "academic.gpa_scale" and not re.search(r"满分|分制|量表", quotes):
         return None, "missing_gpa_scale_context"
     families = {record_anchors.get((p.turn, p.start)) for ps in contexts for p in ps}
@@ -391,7 +470,29 @@ def adjacent(part, neighbor, source):
             and bool(re.fullmatch(r"\s*[，,]\s*", source[part.turn][neighbor.end:part.start])))
 
 
-def explicit_fields(part, before, preceding, source):
+def project_fields(text, previous):
+    """Only recover whole declarations. A title, duty and plan carry different statuses."""
+    if OTHER_PROJECT.search(previous) or WITHDRAWAL.search(text):
+        return ()
+    if duration := PROJECT_DURATION.fullmatch(text):
+        return (("project.duration", duration[1], "stated"),)
+    if stage := PROJECT_STAGE.fullmatch(text):
+        return (("project.stage", stage["stage"], "stated"),)
+    if role := MEMBER_ROLE.fullmatch(text):
+        task = role["task"].strip()
+        if (task and not any(pattern.search(task) for pattern in (NON_VALUE, UNKNOWN, REFUSE, NEG, PLAN))
+                and not re.search(r"谁|别人|同学|分配|待定|由.+负责", task)):
+            return (("project.member_role", (role["owner"] or "") + task, "stated"),)
+    title = PROJECT_TITLE.fullmatch(text)
+    if title and (text.startswith("我") or ACTIVE_APPLICATION.fullmatch(previous)):
+        name = title["title"].strip("“”《》")
+        if (name and not any(pattern.search(name) for pattern in (NON_VALUE, UNKNOWN, REFUSE, NEG))
+                and not re.search(r"待定|未定|暂定|考虑|拟定|什么|改成", name)):
+            return (("project.name", name, "stated"),)
+    return ()
+
+
+def explicit_fields(part, before, preceding, source, following):
     """Find additional single-valued declarations and bind continuations to their subject."""
     text = part.text.strip()
     if part.external or not text or len(text) > MAX_QUOTE_CHARS or not assertion_context(part, source):
@@ -409,22 +510,53 @@ def explicit_fields(part, before, preceding, source):
     if grade and (text.startswith("我") or SELF_INTRO.fullmatch(previous)
                   or (SELF_INTRO.fullmatch(earlier) and STUDY_INTRO.fullmatch(previous))):
         return (("identity.grade", grade["grade"], "stated"),)
+    if (grade := SELF_GRADE.fullmatch(text)) and (not before or before.turn != part.turn
+            or not before.external or OWN.search(text)):
+        return (("identity.grade", grade["grade"], "stated"),)
     if application := ACTIVE_APPLICATION.fullmatch(text):
         return (("application.type", application["target"], "planned"),)
+    if year := APPLICATION_YEAR.fullmatch(text):
+        return (("application.year", year[1], "stated"),)
+    if uncertain := UNCERTAIN_CLAIM.fullmatch(text):
+        for field, label in UNCERTAIN_LABELS.items():
+            if re.fullmatch(label, uncertain["label"], re.I):
+                return ((field, None, "unknown"),)
     if ACTIVE_APPLICATION.fullmatch(previous) and (deadline := DEADLINE.fullmatch(text)):
         return (("application.deadline", deadline["date"], "stated"),)
+    if (deadline := RELATIVE_DEADLINE.fullmatch(text)) and not re.search(r"大约|可能|估计|应该|好像|不", text):
+        return (("application.deadline", deadline[1], "stated"),)
     if NO_RESEARCH.fullmatch(text):
         return (("research.experience", None, "negated"),)
+    if (experience := RESEARCH_CLAIM.fullmatch(text)) and not NON_VALUE.search(experience[1]):
+        return (("research.experience", experience[1], "stated"),)
+    if submission := SUBMISSION_PLAN.fullmatch(text):
+        if not NON_VALUE.search(submission[1]):
+            return (("research.output", submission[1], "planned"),)
     if NO_ADVISOR.fullmatch(text) or (NO_RESEARCH.fullmatch(previous) and NO_ADVISOR_CONTINUATION.fullmatch(text)):
         return (("project.advisor", None, "negated"),)
     if TEAM_UNSET.fullmatch(text):
         return (("project.team_size", None, "unknown"),)
+    if fields := project_fields(text, previous):
+        return fields
     if household := HOUSEHOLD_COUNT.fullmatch(text):
         try:
             count = number(household["count"])
         except (ValueError, KeyError, ArithmeticError):
             return ()
         return (("financial.household_size", count, "stated"),) if count > 0 and count == count.to_integral_value() else ()
+    system = GPA_SYSTEM.fullmatch(text)
+    if system and (system["gpa"] or "绩点" in text or current_scalar(previous, "academic.gpa") is not None
+                   or (following and adjacent(following, part, source)
+                       and SCALAR["academic.gpa"].fullmatch(following.text.strip()))):
+        value = number(system["scale"])
+        if value > 0:
+            return (("academic.gpa_scale", value, "stated"),)
+    if GPA_SYSTEM.fullmatch(previous) and (gpa := SCALAR["academic.gpa"].fullmatch(text)):
+        try:
+            value = number(gpa[1])
+        except (ValueError, KeyError, ArithmeticError):
+            return ()
+        return (("academic.gpa", value, "approximate" if APPROX.search(text) else "stated"),)
     scale = GPA_SCALE.fullmatch(text)
     if scale and (scale["label"] != "满分" or current_scalar(previous, "academic.gpa") is not None):
         try:
@@ -444,6 +576,31 @@ def explicit_fields(part, before, preceding, source):
     return ()
 
 
+def linked_declarations(part, following, source):
+    """Keep the context when a qualifier or the subject is in the adjacent clause."""
+    if (part.external or following.external or not adjacent(following, part, source)
+            or not assertion_context(part, source) or not assertion_context(following, source)):
+        return ()
+    text, tail = part.text.strip(), following.text.strip()
+    quote = source[part.turn][part.start:following.end].strip()
+    if len(quote) > MAX_QUOTE_CHARS:
+        return ()
+    if TRACK_INTRO.fullmatch(text) and (plan := TRACK_PLAN.fullmatch(tail)):
+        return (("application.type", "大创", "planned", quote),
+                ("application.track", plan[1], "planned", quote))
+    if TITLE_ERROR.fullmatch(text) and (correction := CORRECTED_TITLE.fullmatch(tail)):
+        name = correction[1]
+        if not any(pattern.search(name) for pattern in (NON_VALUE, UNKNOWN, REFUSE, NEG, PLAN)):
+            if source[part.turn][following.end:following.end+1] == "。":
+                quote += "。"
+            return (("project.name", name, "stated", quote),)
+    if UNCLEAR_TEAM.fullmatch(text) and STILL_UNSURE.fullmatch(tail):
+        return (("project.team_size", None, "unknown", quote),)
+    if ADVISOR_PENDING.fullmatch(tail) and (invite := ADVISOR_INVITATION.fullmatch(text)):
+        return (("project.advisor", invite[1], "planned", quote),)
+    return ()
+
+
 def unclear_gpa_quote(part, following, clarification, source):
     """Bind explicit transcription doubt to the named field and keep the literal alternatives."""
     if (part.external or not GPA_LABEL.fullmatch(part.text.strip()) or not adjacent(following, part, source)
@@ -458,7 +615,7 @@ def unclear_gpa_quote(part, following, clarification, source):
     return quote if len(quote) <= MAX_QUOTE_CHARS else None
 
 
-def explicit_record(part, previous, previous_record, source):
+def explicit_record(part, previous, previous_record, source, following):
     """Read a whole rank or award claim, keeping its related fields together."""
     if part.external or len(part.text) > MAX_QUOTE_CHARS:
         return None
@@ -469,12 +626,27 @@ def explicit_record(part, previous, previous_record, source):
     if not (rank or award or unknown_name) or not assertion_context(part, source):
         return None
     if rank:
+        if rank["period"] and rank["when"]:
+            return "rank", ()
         rough = "approximate" if rank["approx"] or rank["tail"] else "stated"
         if rank["rank"]:
             place, total = int(rank["rank"]), int(rank["total"])
             if not 0 < place <= total:
                 return "rank", ()
             fields = [("academic.rank", str(place), rough), ("academic.rank_total", str(total), "stated")]
+        elif rank["ordinal"]:
+            place = int(rank["ordinal"])
+            if place <= 0:
+                return "rank", ()
+            fields = [("academic.rank", str(place), rough)]
+            if following and adjacent(following, part, source):
+                total = RANK_TOTAL.fullmatch(following.text.strip())
+                if total and assertion_context(following, source):
+                    scope = "班级" if "班" in total["scope"] else total["scope"]
+                    if scope == rank["scope"]:
+                        if int(total["total"]) < place:
+                            return "rank", ()
+                        fields.append(("academic.rank_total", str(int(total["total"])), "stated"))
         else:
             try:
                 percent = number(rank["spoken_percent"] or rank["percent"])
@@ -483,7 +655,10 @@ def explicit_record(part, previous, previous_record, source):
             if not 0 < percent <= 100:
                 return "rank", ()
             fields = [("academic.rank_percent", decimal_text(percent), rough)]
-        fields.extend((f"academic.rank_{key}", rank[key], "stated") for key in ("scope", "period") if rank[key])
+        if rank["scope"]:
+            fields.append(("academic.rank_scope", rank["scope"], "stated"))
+        if period := rank["period"] or rank["when"]:
+            fields.append(("academic.rank_period", period, "stated"))
         return "rank", tuple(fields)
     award_continues = previous_record and previous_record[0] == "award" and adjacent(part, previous, source)
     if award and (award["owner"] or award_continues):
@@ -511,13 +686,19 @@ def source_declarations(original, visible_parts, visible_source):
         identity_readings[key].add(explicit_identity(part, source))
         previous = original_parts[i - 1] if i else None
         preceding = original_parts[i - 2] if i >= 2 else None
-        fields = tuple((*field, part.text.strip()) for field in explicit_fields(part, previous, preceding, source))
         following = original_parts[i + 1] if i + 1 < len(original_parts) else None
+        quote = part.text.strip()
+        if ((RESEARCH_CLAIM.fullmatch(quote) or MEMBER_ROLE.fullmatch(quote))
+                and source[part.turn][part.end:part.end+1] == "。"):
+            quote += "。"
+        fields = tuple((*field, quote) for field in explicit_fields(part, previous, preceding, source, following))
         clarification = original_parts[i + 2] if i + 2 < len(original_parts) else None
+        if following:
+            fields += linked_declarations(part, following, source)
         if following and (quote := unclear_gpa_quote(part, following, clarification, source)):
             fields += (("academic.gpa", None, "unknown", quote),)
         field_readings[key].add(fields)
-        previous_record = explicit_record(part, previous, previous_record, source)
+        previous_record = explicit_record(part, previous, previous_record, source, following)
         record_readings[key].add(previous_record)
         artifact = PLANNED_ARTIFACT.fullmatch(part.text.strip())
         if artifact:
@@ -536,8 +717,10 @@ def source_declarations(original, visible_parts, visible_source):
         if not visible.external and not FINANCIAL_CONTEXT.search(visible.text):
             if WITHDRAWAL.search(visible.text) or COMPLETED_PLAN.search(visible.text):
                 plan_superseded = True
+            if WITHDRAWAL.search(visible.text) or re.search(r"已(?:经)?(?:投稿|投出|录用|发表)", visible.text):
+                retracted.add("research.output")
             if WITHDRAWN_APPLICATION.search(visible.text):
-                retracted.add("application.type")
+                retracted.update(("application.type", "application.track"))
             if IDENTITY_EVIDENCE["identity.major"].search(visible.text) and (
                     UNKNOWN.search(visible.text) or REFUSE.search(visible.text)
                     or re.search(r"专业.{0,3}(?:说错|记错|换了|改了)|(?:不是|不再主修)", visible.text)):
@@ -571,7 +754,7 @@ def source_records(parts, source, readings):
     groups = defaultdict(list)
     anchored = {}
     previous_award = None
-    for part in parts:
+    for index, part in enumerate(parts):
         found = readings.get((part.turn, part.text), ())
         if part.external or len(found) != 1 or len(part.text) > MAX_QUOTE_CHARS:
             continue
@@ -595,6 +778,16 @@ def source_records(parts, source, readings):
             name = values.get("award.name")
             identity = (values.get("award.time"), name) if name else location
         group = [(*field, part) for field in fields]
+        if family == "rank" and "academic.rank_total" in values and not re.search(r"[/／]", part.text):
+            if index + 1 >= len(parts) or not adjacent(parts[index + 1], part, source):
+                continue
+            total_part = parts[index + 1]
+            total = RANK_TOTAL.fullmatch(total_part.text.strip())
+            if not total or str(int(total["total"])) != values["academic.rank_total"]:
+                continue
+            anchored[total_part.turn, total_part.start] = "rank"
+            group = [(key, value, state, total_part if key == "academic.rank_total" else part)
+                     for key, value, state in fields]
         groups[family, identity].append(group)
         if family == "award":
             previous_award = (part, group)
@@ -653,11 +846,15 @@ def source_reconciliation(parts, source, identities, direct):
         if len({v for _,v in claims}) == 1:
             part, value = claims[0]
             match = preferred.get((field, value))
-            if field == "research.experience" and any(not p.external and RESEARCH_HISTORY.search(p.text)
+            if field == "research.experience" and value is None and any(not p.external and RESEARCH_HISTORY.search(p.text)
                     and not NO_RESEARCH.fullmatch(p.text.strip()) for p in parts):
                 continue
-            if field == "project.advisor" and any(not p.external and re.search(ADVISOR, p.text)
+            if field == "project.advisor" and any(p != part and not p.external and re.search(ADVISOR, p.text)
                     and not (NO_ADVISOR.fullmatch(p.text.strip()) or NO_ADVISOR_CONTINUATION.fullmatch(p.text.strip()))
+                    for p in parts):
+                continue
+            if field == "project.advisor" and value is not None and any(
+                    not p.external and (WITHDRAWAL.search(p.text) or re.search(r"拒绝|答应|同意了|另请|改请", p.text))
                     for p in parts):
                 continue
             if match or field == "identity.major":
@@ -694,6 +891,8 @@ def source_reconciliation(parts, source, identities, direct):
             continue
         if cue:
             quote = source[p.turn][start:p.end]
+            if field == "project.name" and TITLE_ERROR.fullmatch(p.text.strip()):
+                quote = direct[p.turn, p.start][0][3]
             if len(quote) > MAX_QUOTE_CHARS:
                 resolved[field] = None
                 continue
@@ -777,7 +976,7 @@ def parse_fact(item, source, parts, plans):
     return IntakeFact.model_validate(item)
 
 
-def parse_proposal(raw, source, parts, identities, plans, reconciled):
+def parse_proposal(raw, source, parts, identities, plans, reconciled, record_anchors):
     data = json.loads(raw)
     if not isinstance(data, dict) or not isinstance(data.get("facts"), list) or len(data["facts"]) > MAX_FACTS:
         raise ValueError("invalid candidate envelope")
@@ -796,6 +995,15 @@ def parse_proposal(raw, source, parts, identities, plans, reconciled):
             blocked.add(item["field"])
             events.append(f"{item['field']}/invalid_claim")
             continue
+        # Source-linked records are numbered independently of the model. Discard
+        # covered proposals before a reused model ID can block both records.
+        if fact.field.startswith(("award.", "academic.rank")):
+            family = "award" if fact.field.startswith("award.") else "rank"
+            contexts = [source_parts(e, source, parts) for e in fact.evidence]
+            if all(context and all(record_anchors.get((p.turn, p.start)) == family for p in context)
+                   for context in contexts):
+                events.append(f"{fact.field}/covered_by_source_record")
+                continue
         if fact.field == "project.expected_output" and (fact.field, fact.status, fact.value) != (
                 item["field"], item.get("status"), item.get("value")):
             events.append(f"{item['field']}/source_planned_artifact")
@@ -826,7 +1034,7 @@ def inspect_candidate(raw, turns, original_turns=None):
     records, record_anchors = source_records(parts, source, record_readings)
     record_ids = {(fact.record_id.split("_", 1)[0], fact.record_id) for fact in records}
     try:
-        parsed, invalid_fields, events = parse_proposal(raw, source, parts, identities, plans, reconciled)
+        parsed, invalid_fields, events = parse_proposal(raw, source, parts, identities, plans, reconciled, record_anchors)
     except (ValueError, TypeError, RecursionError):
         return {"decision":"needs_manual_review","candidate":None,"events":["invalid_response"]}
     allowed = financial_scope(parts)
@@ -871,8 +1079,19 @@ def inspect_candidate(raw, turns, original_turns=None):
     for field, conflict in reconciled.items():
         if field in refused:
             continue
-        if field in invalid_fields and (conflict is None or conflict.status != "conflict"):
+        if field in invalid_fields and (conflict is None or conflict.status not in {"conflict", "unknown"}):
             continue
+        existing = accepted.get((field, "self"))
+        if existing is not None and conflict is not None:
+            # Recognizing just one of two cited claims cannot settle a disagreement.
+            if (existing.status == "conflict" and conflict.status not in {"conflict", "withheld"}
+                    and not any(CORRECT.search(e.quote) for e in conflict.evidence)):
+                continue
+            # Keep a longer verified explanation for an unknown value.
+            if (existing.status == conflict.status == "unknown" and len(existing.evidence) == 1
+                    and existing.evidence[0].turn_id == conflict.evidence[0].turn_id
+                    and conflict.evidence[0].quote in existing.evidence[0].quote):
+                continue
         accepted.pop((field,"self"),None)
         if conflict is not None and (allowed or (not field.startswith("financial.")
                 and not any(ECON.search(e.quote) for e in conflict.evidence))):

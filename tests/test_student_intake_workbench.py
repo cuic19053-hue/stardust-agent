@@ -74,6 +74,24 @@ def test_preview_confirm_retry_and_mismatched_context(api):
     assert client.post(url + "/confirm", json=payload).status_code == 409
 
 
+def test_unasked_advisor_invitation_can_only_be_saved_as_a_plan(api):
+    client, store, pid, model = api
+    quote = "我打算请周教授当导师，目前还没去问"
+    store.add_message(pid, "user", quote + "。")
+    model._post.return_value = response(fact("project.advisor", "negated", None, quote))
+    url = f"/api/projects/{pid}/intake"
+    preview = client.post(url + "/propose").json()
+    assert preview["facts"][0]["fact"] == fact("project.advisor", "planned", "周教授", quote)
+    assert not preview["saved"]
+    request = body(preview)
+    forged = deepcopy(request)
+    forged["fact"]["status"] = "stated"
+    assert client.post(url + "/confirm", json=forged).status_code == 422
+    assert client.post(url + "/confirm", json=request).status_code == 200
+    saved, = store.get_project(pid)["state"][intake.ARCHIVE]
+    assert saved["fact"] == request["fact"]
+
+
 def test_preview_withdraws_conflict_and_shows_both_quotes(api):
     client, store, pid, model = api
     store.add_message(pid, "user", "我的绩点是3.11。")
