@@ -2307,11 +2307,31 @@ test("signup sends one request only after explicit submission and preserves emai
   assert.equal(calls.length, 1);
   assert.equal(calls[0].email, "test@gmail.com");
   assert.equal(calls[0].options.emailRedirectTo, "https://workbench.example.test");
-  finish({ data: { session: null }, error: null });
+  finish({ data: { session: null, user: { id: "new-student" } }, error: null });
   await submitting;
   assert.match(h.element("#authFeedback").textContent, /账号已创建.*验证后登录/);
   assert.equal(h.element("#authSubmitBtn").disabled, false);
   assert.equal(h.ui.state.authBusy, false);
+});
+
+test("signup handles an unreadable or incomplete response without reporting success or resubmitting", async () => {
+  const h = harness();
+  h.ui.state.authStatus = "ready";
+  h.ui.state.authMode = "signup";
+  h.element("#authEmail").value = "student@qq.com";
+  h.element("#authPassword").value = "fixture-only";
+  const responses = [
+    { error: { name: "AuthUnknownError", message: "The string did not match the expected pattern." } },
+    { data: { user: null, session: null }, error: null },
+  ];
+  let requests = 0;
+  h.ui.state.authClient = { auth: { signUp: async () => responses[requests++] } };
+  for (let i = 0; i < responses.length; i++) {
+    await h.ui.submitAuthForm({ preventDefault() {} });
+    assert.equal(requests, i + 1);
+    assert.match(h.element("#authFeedback").textContent, /无法确认注册结果/);
+    assert.equal(h.element("#authSubmitBtn").disabled, false);
+  }
 });
 
 test("network failures render actionable text and never automatically retry a signup", async () => {
@@ -2428,6 +2448,9 @@ test("all SDK auth and storage operations use same-origin proxy", async () => {
   await fetcher("https://project.supabase.co/auth/v1/user", {method:"GET"});
   await fetcher("https://project.supabase.co/auth/v1/logout", {method:"POST"});
   assert.equal(h.requests[0].url, "/api/auth/proxy/token?grant_type=refresh_token");
+  assert.equal(h.requests[0].options.referrerPolicy, "strict-origin");
+  assert.equal(h.requests[0].options.mode, "same-origin");
+  assert.equal(h.requests[0].options.redirect, "error");
   assert.equal(h.requests[1].url, "/api/auth/proxy/user");
   assert.equal(h.requests[2].url, "/api/auth/proxy/logout");
   await fetcher("https://project.supabase.co/storage/v1/object/stardust-project-files/test");
@@ -2452,6 +2475,7 @@ test("Spring SDK transport preserves the Request body and rejects unmapped desti
   assert.deepEqual(await calls[0].json(), { refresh_token: "test" });
   assert.equal(calls[0].mode, "same-origin");
   assert.equal(calls[0].redirect, "error");
+  assert.equal(calls[0].referrerPolicy, "strict-origin");
   for (const url of [origin + "/rest/v1/projects", origin + "/v1/projects/list", "https://other.test/auth/v1/token"])
     await assert.rejects(fetcher(new URL(url)), /SDK 请求/);
   assert.equal(calls.length, 1);
