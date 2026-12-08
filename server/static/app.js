@@ -28,6 +28,10 @@
     } catch {} // 禁用存储或空间不足时，仍然使用网络结果。
   }
 
+  // Under the page's no-referrer policy, WebKit sends Origin: null on
+  // same-origin POSTs. Send just the site origin, never the page URL or query.
+  const sameOriginOptions = { mode: "same-origin", redirect: "error", referrerPolicy: "strict-origin" };
+
   function sameOriginAuthFetch(supabaseUrl, direct = false) {
     return async (input, options) => {
       const upstream = new URL(supabaseUrl);
@@ -46,7 +50,7 @@
       }
       const target = typeof Request !== "undefined" && input instanceof Request
         ? new Request(new URL(proxy, window.location.origin), input) : proxy;
-      return fetch(target, direct ? { ...options, mode: "same-origin", redirect: "error" } : options);
+      return fetch(target, { ...options, ...sameOriginOptions });
     };
   }
 
@@ -423,8 +427,7 @@
     if (state.authConfig?.direct_spring === true) {
       if (targetUrl.origin !== window.location.origin || !targetUrl.pathname.startsWith("/api/"))
         throw new Error("工作台请求地址无效。");
-      requestOptions.mode = "same-origin";
-      requestOptions.redirect = "error";
+      Object.assign(requestOptions, sameOriginOptions);
     }
     const path = targetUrl.pathname;
     const targetProject = path.match(/^\/api\/projects\/([^/]+)/)?.[1];
@@ -1313,6 +1316,22 @@
     }
   }
 
+  function authFailureMessage(error) {
+    const message = error?.message || "";
+    if (error?.status === 429 || /rate limit/i.test(message)) return "操作过于频繁，请稍后再试。";
+    if (/invalid login credentials/i.test(message)) return "邮箱或密码错误，请重新核对。";
+    if (/email not confirmed/i.test(message)) return "请先完成邮箱验证后登录。";
+    if (/user already registered/i.test(message)) return "该邮箱已注册，请返回登录。";
+    if (error?.code === "weak_password") return "密码强度不足，请使用至少 8 位的更强密码。";
+    if (error?.name === "AuthRetryableFetchError" || /Failed to fetch|NetworkError|fetch failed|Load failed/i.test(message)) {
+      return "无法连接登录服务，请稍后重试或检查网络。";
+    }
+    if (error?.name === "AuthApiError" && /[\u4e00-\u9fff]/.test(message)) return message;
+    return state.authMode === "signup"
+      ? "暂时无法确认注册结果，请先尝试登录，或稍后重试。"
+      : "登录服务响应异常，请刷新页面后重试。";
+  }
+
   async function submitAuthForm(event) {
     event.preventDefault();
     const feedback = $("#authFeedback");
@@ -1365,22 +1384,18 @@
         ? await authClient.auth.signUp({ email, password, options: signupOptions })
         : await authClient.auth.signInWithPassword({ email, password });
       if (result.error) throw result.error;
-      if (result.data.session) {
+      if (result.data?.session) {
         await startApplication(result.data.session);
         await loadUserBalance();
-      } else if (state.authMode === "signup") {
+      } else if (state.authMode === "signup" && result.data?.user?.id) {
         feedback.textContent = "账号已创建。请查收邮箱并完成验证后登录。";
         feedback.classList.add("success");
       } else {
-        feedback.textContent = "登录成功，正在载入你的项目…";
+        feedback.textContent = authFailureMessage();
+        feedback.classList.add("error");
       }
     } catch (error) {
-      const message = error.message || "";
-      feedback.textContent = /Cannot read properties|undefined|Failed to fetch|NetworkError|fetch failed/i.test(message)
-        ? "无法连接登录服务，请稍后重试或检查网络。"
-        : /invalid login credentials/i.test(message) ? "邮箱或密码错误，请重新核对。"
-        : /email not confirmed/i.test(message) ? "请先完成邮箱验证后登录。"
-        : message || "登录失败，请检查邮箱和密码。";
+      feedback.textContent = authFailureMessage(error);
       feedback.classList.add("error");
     } finally {
       if (window.turnstile && state.turnstileWidgetId !== null && state.authMode === "signup") {
@@ -6116,7 +6131,7 @@
           headers,
           body: JSON.stringify(body),
           signal: chatAbort.signal,
-          mode: "same-origin", redirect: "error",
+          ...sameOriginOptions,
         });
       } catch {
         throw new Error(chatTimedOut ? waitingTimeoutReply : uncertainReply);

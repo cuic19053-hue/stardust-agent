@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const { readFile } = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
-const { chromium } = require(process.env.STARDUST_PLAYWRIGHT_MODULE || "playwright");
+const { chromium, webkit } = require(process.env.STARDUST_PLAYWRIGHT_MODULE || "playwright");
 
 const root = path.resolve(__dirname, "../..");
 const origin = "http://127.0.0.1:37921";
@@ -405,7 +405,9 @@ test("Spring Boot serves and authenticates the browser and streams its uploaded 
   t.after(() => upstream.close());
   const upstreamOrigin = "http://127.0.0.1:" + upstream.address().port;
   const site = await startJar(t, upstreamOrigin, { STARDUST_DIRECT_WORKBENCH: "true", TURNSTILE_SITE_KEY: "fixture-site-key" });
-  const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
+  const browser = process.env.WEBKIT_BIN
+    ? await webkit.launch({ executablePath: process.env.WEBKIT_BIN })
+    : await chromium.launch({ executablePath: process.env.CHROME_BIN });
   t.after(() => browser.close());
   const page = await browser.newPage({ serviceWorkers: "block" });
   page.setDefaultTimeout(12000);
@@ -435,7 +437,7 @@ test("Spring Boot serves and authenticates the browser and streams its uploaded 
   });
   page.on("pageerror", e => failures.push(e.message));
   await page.addInitScript(() => localStorage.setItem("stardust_onboarding_dismissed", "1"));
-  await page.goto(site);
+  await page.goto(site + "/?source=private-fixture");
   const digest = require("node:crypto").createHash("sha256").update(await readFile(path.join(root, "server/static/app.js")))
     .digest("hex").slice(0, 16);
   assert.equal(await page.locator('script[src^="/static/app.js"]').getAttribute("src"), "/static/app.js?v=" + digest);
@@ -464,7 +466,12 @@ test("Spring Boot serves and authenticates the browser and streams its uploaded 
     assert.equal(destination.origin, site);
     assert.equal(destination.searchParams.get("redirect_to"), site);
     assert.equal(request.method(), "POST");
-    assert.match((await request.allHeaders()).cookie, /workbench_fixture=browser-only/);
+    const requestHeaders = await request.allHeaders();
+    assert.equal(requestHeaders.origin, site);
+    assert.equal(requestHeaders.referer, site + "/");
+    // Playwright WebKit omits Cookie from request.allHeaders().
+    if (browser.browserType() === chromium) assert.match(requestHeaders.cookie, /workbench_fixture=browser-only/);
+    else assert.ok((await page.context().cookies(site)).some(c => c.name === "workbench_fixture" && c.value === "browser-only"));
     const body = request.postDataJSON();
     assert.equal(body.email, signupEmail);
     assert.equal(body.password, "fixture-only");
