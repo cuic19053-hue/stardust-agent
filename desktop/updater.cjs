@@ -6,11 +6,34 @@ const fsp = require("node:fs/promises");
 const path = require("node:path");
 const { Readable, Transform } = require("node:stream");
 const { pipeline } = require("node:stream/promises");
+const { setTimeout: delay } = require("node:timers/promises");
 const {
   compareVersions, manifestName, releaseAsset, releaseURL, sha256, signatureName, verifyManifest,
 } = require("./update-manifest.cjs");
 
 const checkInterval = 6 * 60 * 60 * 1000;
+
+function installLock() {
+  return path.join(app.getPath("userData"), "desktop-installing");
+}
+
+async function resumeAfterInstall() {
+  if (!app.isPackaged || process.platform === "win32") return false;
+  const lock = installLock();
+  if (!fs.existsSync(lock)) return false;
+  while (true) {
+    const owner = await fsp.readFile(lock, "utf8").catch(() => "");
+    const pid = Number(owner);
+    if (!Number.isSafeInteger(pid) || pid <= 0) break;
+    try { process.kill(pid, 0); } catch { break; }
+    await delay(300);
+  }
+  await fsp.rm(lock, { force: true });
+  // This process was started from the previous bundle while it was being replaced.
+  app.relaunch();
+  app.exit();
+  return true;
+}
 
 function installTarget() {
   const arch = process.arch;
@@ -81,6 +104,7 @@ async function download(url, file, asset) {
 
 function runInstaller(target, pending, relaunch, servicePID, logPath) {
   const log = fs.openSync(logPath, "a", 0o600);
+  const lock = target.platform === "win" ? null : installLock();
   try {
     let command = pending.file;
     // NSIS reuses the installation directory saved by the first installation.
@@ -90,11 +114,15 @@ function runInstaller(target, pending, relaunch, servicePID, logPath) {
       const script = fs.readFileSync(path.join(__dirname, "install-update.sh"), "utf8");
       args = [
         "-c", script, "stardust-install-update", target.extension, pending.file, target.directory || "",
-        relaunch ? "yes" : "no", process.execPath, String(process.pid), String(servicePID || 0),
+        relaunch ? "yes" : "no", process.execPath, String(process.pid), String(servicePID || 0), lock,
       ];
     }
     const child = spawn(command, args, { detached: true, cwd: path.dirname(pending.file), stdio: ["ignore", log, log] });
-    child.on("error", (error) => console.error("Desktop update installer:", error.message));
+    child.on("error", (error) => {
+      if (lock) fs.rmSync(lock, { force: true });
+      console.error("Desktop update installer:", error.message);
+    });
+    if (lock && child.pid) fs.writeFileSync(lock, String(child.pid), { mode: 0o600 });
     child.unref();
   } finally {
     fs.closeSync(log);
@@ -183,4 +211,4 @@ function createDesktopUpdater(logPath) {
   };
 }
 
-module.exports = { createDesktopUpdater };
+module.exports = { createDesktopUpdater, resumeAfterInstall };

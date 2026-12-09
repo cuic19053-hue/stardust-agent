@@ -6,7 +6,7 @@ const path = require("node:path");
 const readline = require("node:readline");
 const { setTimeout: delay } = require("node:timers/promises");
 const { pathToFileURL } = require("node:url");
-const { createDesktopUpdater } = require("./updater.cjs");
+const { createDesktopUpdater, resumeAfterInstall } = require("./updater.cjs");
 
 const statusPage = path.join(__dirname, "status.html");
 const statusURL = pathToFileURL(statusPage).href;
@@ -232,7 +232,8 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.once("quit", () => desktopUpdater?.apply(servicePID));
   app.on("window-all-closed", () => app.quit());
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
+    if (await resumeAfterInstall()) return;
     desktopUpdater = createDesktopUpdater(path.join(app.getPath("userData"), "desktop-update.log"));
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       ...(process.platform === "darwin" ? [{ role: "appMenu" }] : []),

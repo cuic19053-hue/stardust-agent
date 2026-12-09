@@ -8,6 +8,20 @@ launch=$4
 executable=$5
 app_pid=$6
 service_pid=$7
+lock=$8
+work=
+backup=
+cleanup() {
+    if [ -n "$work" ]; then
+        if [ -e "$backup" ] && [ ! -e "$destination" ]; then
+            mv "$backup" "$destination" || return
+        fi
+        rm -rf "$work"
+    fi
+    rm -f "$lock"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 
 # Wait for both the GUI and its Python service to release the installation.
 attempts=0
@@ -25,14 +39,6 @@ fi
 
 work=$(mktemp -d "$(dirname "$destination")/.stardust-update.XXXXXXXX")
 backup="$work/previous"
-cleanup() {
-    if [ -e "$backup" ] && [ ! -e "$destination" ]; then
-        mv "$backup" "$destination" || return
-    fi
-    rm -rf "$work"
-}
-trap cleanup EXIT
-trap 'exit 1' HUP INT TERM
 
 case "$kind" in
     zip)
