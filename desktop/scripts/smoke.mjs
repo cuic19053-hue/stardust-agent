@@ -141,6 +141,7 @@ try {
   const text = "Stardust Desktop acceptance test. 这是用于验收的合成正文。";
   const editor = first.locator("#draft-panel textarea");
   await editor.fill(text);
+  await first.locator(".section-status-pill").filter({ hasText: "✓ 已保存" }).waitFor();
   const file = path.join(temporary, "exported.docx");
   await running.evaluate(({ BrowserWindow }, destination) => {
     const session = BrowserWindow.getAllWindows()[0].webContents.session;
@@ -158,7 +159,6 @@ try {
     "    assert archive.testzip() is None",
     '    assert sys.argv[2] in archive.read("word/document.xml").decode("utf-8")',
   ].join("\n"), file, text]);
-  await first.locator(".section-status-pill").filter({ hasText: "✓ 已保存" }).waitFor();
   await close();
   await verifyStopped(baseURL);
 
