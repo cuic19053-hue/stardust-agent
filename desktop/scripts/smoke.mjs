@@ -148,7 +148,7 @@ try {
     const session = BrowserWindow.getAllWindows()[0].webContents.session;
     session.once("will-download", (_event, item) => item.setSavePath(destination));
   }, file);
-  await first.locator("#quickExportTopBtn").click();
+  await first.locator("#quickExportTopBtn:visible, #headingExportBtn:visible").click();
   await first.locator("#exportResult a").waitFor({ state: "attached", timeout: 30_000 });
   for (let attempt = 0; attempt < 75 && !existsSync(file); attempt += 1) {
     await delay(200);
