@@ -1,6 +1,6 @@
 const { createHash } = require("node:crypto");
 const fs = require("node:fs");
-const { verify } = require("sigstore");
+const { createVerifier } = require("sigstore");
 
 const repository = "cuic19053-hue/stardust-agent";
 const manifestName = "desktop-update.json";
@@ -42,10 +42,11 @@ async function verifyManifest(bytes, bundle) {
   // GitHub signs an in-toto statement containing the manifest's SHA-256.
   const envelope = bundle?.dsseEnvelope;
   if (envelope?.payloadType !== "application/vnd.in-toto+json") throw new Error("无效的更新证明。");
-  await verify(bundle, undefined, {
+  const verifier = await createVerifier({
     certificateIssuer: "https://token.actions.githubusercontent.com",
     certificateIdentityURI: "^https://github\\.com/cuic19053-hue/stardust-agent/\\.github/workflows/desktop-release\\.yml@refs/heads/main$",
   });
+  await verifier.verify(bundle);
   const statement = JSON.parse(Buffer.from(envelope.payload, "base64"));
   const digest = createHash("sha256").update(bytes).digest("hex");
   if (statement._type !== "https://in-toto.io/Statement/v1" ||

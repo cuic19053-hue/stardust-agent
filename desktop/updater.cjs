@@ -83,7 +83,8 @@ function runInstaller(target, pending, relaunch, servicePID, logPath) {
   const log = fs.openSync(logPath, "a", 0o600);
   try {
     let command = pending.file;
-    let args = ["/S", "--updated", ...(relaunch ? ["--force-run"] : []), `/D=${path.dirname(process.execPath)}`];
+    // NSIS reuses the installation directory saved by the first installation.
+    let args = ["/S", "--updated", ...(relaunch ? ["--force-run"] : [])];
     if (target.platform !== "win") {
       command = "/bin/sh";
       const script = fs.readFileSync(path.join(__dirname, "install-update.sh"), "utf8");
@@ -104,7 +105,9 @@ function createDesktopUpdater(logPath) {
   if (!app.isPackaged || app.commandLine.hasSwitch("stardust-diagnostics")) return null;
   const target = installTarget();
   if (!target) return null;
-  const root = path.join(app.getPath("userData"), "desktop-update");
+  const userData = app.getPath("userData");
+  if (target.directory && (userData === target.directory || userData.startsWith(target.directory + path.sep))) return null;
+  const root = path.join(userData, "desktop-update");
   let pending = null;
   let checkInProgress;
   let relaunch = false;

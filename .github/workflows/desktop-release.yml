@@ -137,9 +137,11 @@ jobs:
         shell: pwsh
         run: |
           $installer = Get-Item ./dist/Stardust-Agent-*-win-${{ matrix.arch }}.exe
-          $destination = Join-Path $env:RUNNER_TEMP stardust-desktop-install
+          $destination = Join-Path $env:RUNNER_TEMP "stardust desktop install"
           $installation = Start-Process -FilePath $installer.FullName -ArgumentList "/S", "/D=$destination" -PassThru -Wait
           if ($installation.ExitCode -ne 0) { throw "Installer failed ($($installation.ExitCode))" }
+          $upgrade = Start-Process $installer.FullName -ArgumentList "/S", "--updated" -PassThru -Wait
+          if ($upgrade.ExitCode -ne 0) { throw "Update installer failed ($($upgrade.ExitCode))" }
           $app = Join-Path $destination 'Stardust Agent.exe'
           if (!(Test-Path -LiteralPath $app)) { throw "Installed application is missing from $destination" }
           npm run smoke -- "--executable=$app"
