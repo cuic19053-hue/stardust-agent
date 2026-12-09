@@ -5,6 +5,22 @@ on:
     paths:
       - 'desktop/**'
       - '.github/workflows/desktop-release.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/desktop-release.yml'
+      - 'server/**'
+      - '!server/evals/**'
+      - 'subskills/**'
+      - 'utils/**'
+      - 'references/**'
+      - 'index.json'
+      - 'version.json'
+      - 'SKILL.md'
+      - 'LICENSE'
+      - 'assets/logo.png'
+      - 'pyproject.toml'
   workflow_dispatch:
     inputs:
       publish:
@@ -15,8 +31,52 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: desktop-packages-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      number: ${{ steps.select.outputs.number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.2'
+      - run: npm ci --prefix desktop --omit=dev --no-audit --no-fund
+      - name: Select the desktop version
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish) }}
+        run: |
+          set -euo pipefail
+          base=$(jq -er '.version' desktop/package.json)
+          latest=
+          if [[ "$PUBLISH" == true ]]; then
+            release=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases \
+              --limit 100 --json tagName --jq '.[].tagName' | sed -n 's/^desktop-v//p' | sort -V | tail -1)
+            if [[ -n "$release" ]]; then
+              published=$(git rev-list -n 1 "refs/tags/desktop-v${release}")
+              if [[ "$published" == "$GITHUB_SHA" ]] || git merge-base --is-ancestor "$GITHUB_SHA" "$published"; then
+                echo "A desktop build from this or a newer commit is already published." >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+              git merge-base --is-ancestor "$published" "$GITHUB_SHA"
+              latest=$release
+            fi
+          fi
+          number=$(node desktop/scripts/update-release.cjs version "$base" "$latest")
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+
   package:
+    needs: version
+    if: needs.version.outputs.number != ''
     name: ${{ matrix.platform }} ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -36,7 +96,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '22.22.2'
           architecture: ${{ matrix.arch }}
           cache: npm
           cache-dependency-path: desktop/package-lock.json
@@ -56,12 +116,16 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends xvfb xauth libgtk-3-0t64 libnss3 libgbm1 libasound2t64
       - name: Package the native build
+        shell: bash
         working-directory: desktop
         env:
           CSC_FOR_PULL_REQUEST: 'true'
+          DESKTOP_VERSION: ${{ needs.version.outputs.number }}
         run: |
           node -e "if (process.arch !== '${{ matrix.arch }}') throw new Error('Runner architecture mismatch: ' + process.arch)"
           npm ci --no-audit --no-fund
+          npm test
+          npm version "$DESKTOP_VERSION" --allow-same-version --no-git-tag-version
           npm run package -- --${{ matrix.arch }}
       - name: Test the packaged macOS app
         if: matrix.platform == 'mac'
@@ -79,6 +143,16 @@ jobs:
           $app = Join-Path $destination 'Stardust Agent.exe'
           if (!(Test-Path -LiteralPath $app)) { throw "Installed application is missing from $destination" }
           npm run smoke -- "--executable=$app"
+      - name: Create the macOS update archive from the tested bundle
+        if: matrix.platform == 'mac'
+        working-directory: desktop
+        env:
+          DESKTOP_VERSION: ${{ needs.version.outputs.number }}
+          DESKTOP_ARCH: ${{ matrix.arch }}
+        run: |
+          app=$(find dist -maxdepth 2 -name 'Stardust Agent.app' -print -quit)
+          test -n "$app"
+          /usr/bin/ditto -c -k --keepParent "$app" "dist/Stardust-Agent-${DESKTOP_VERSION}-mac-${DESKTOP_ARCH}.zip"
       - name: Verify the packaged macOS signature after running the app
         if: matrix.platform == 'mac'
         working-directory: desktop
@@ -96,6 +170,7 @@ jobs:
           name: stardust-desktop-${{ matrix.platform }}-${{ matrix.arch }}
           path: |
             desktop/dist/Stardust-Agent-*.dmg
+            desktop/dist/Stardust-Agent-*.zip
             desktop/dist/Stardust-Agent-*.exe
             desktop/dist/Stardust-Agent-*.deb
             desktop/dist/Stardust-Agent-*.tar.gz
@@ -105,11 +180,13 @@ jobs:
 
   publish:
     name: Publish the verified installers
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
-    needs: package
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish)
+    needs: [version, package]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -119,42 +196,53 @@ jobs:
           pattern: stardust-desktop-*
           path: release-assets
           merge-multiple: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.2'
+      - run: npm ci --prefix desktop --omit=dev --no-audit --no-fund
+      - name: Generate the update manifest
+        env:
+          VERSION: ${{ needs.version.outputs.number }}
+        run: |
+          set -euo pipefail
+          # Debian calls the x64 architecture amd64.
+          deb="release-assets/Stardust-Agent-${VERSION}-linux-amd64.deb"
+          if [[ -f "$deb" ]]; then
+            mv -- "$deb" "release-assets/Stardust-Agent-${VERSION}-linux-x64.deb"
+          fi
+          node desktop/scripts/update-release.cjs manifest release-assets "$VERSION"
+      - name: Attest the update manifest
+        id: attest
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: release-assets/desktop-update.json
+      - name: Verify the proof with the desktop client's verifier
+        env:
+          BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          cp -- "$BUNDLE_PATH" release-assets/desktop-update.sigstore.json
+          node desktop/scripts/update-release.cjs verify release-assets/desktop-update.json release-assets/desktop-update.sigstore.json
       - name: Publish one release after verifying all assets
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.number }}
         shell: bash
         run: |
           set -euo pipefail
-          version=$(jq -er '.version' desktop/package.json)
-          jq -e --arg version "$version" '.version == $version and .packages[""].version == $version' desktop/package-lock.json
-          tag="desktop-v${version}"
-          assets=()
+          tag="desktop-v${VERSION}"
           cd release-assets
-          # Debian calls the x64 architecture amd64. Use x64 in public asset names.
-          deb_amd64="Stardust-Agent-${version}-linux-amd64.deb"
-          if [[ -f "$deb_amd64" ]]; then
-            mv -- "$deb_amd64" "Stardust-Agent-${version}-linux-x64.deb"
-          fi
-          for arch in arm64 x64; do
-            for platform_extension in mac.dmg win.exe linux.deb linux.tar.gz; do
-              platform=${platform_extension%%.*}
-              extension=${platform_extension#*.}
-              file="Stardust-Agent-${version}-${platform}-${arch}.${extension}"
-              test -s "$file"
-              assets+=("$file")
-            done
-          done
-          sha256sum -- "${assets[@]}" > SHA256SUMS.txt
-          assets+=("SHA256SUMS.txt")
+          mapfile -t assets < <(jq -r '.assets | keys[]' desktop-update.json)
+          assets+=(SHA256SUMS.txt desktop-update.json desktop-update.sigstore.json)
           if existing=$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json targetCommitish,isDraft 2>/dev/null); then
             jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish == $sha' <<< "$existing"
           else
             gh release create "$tag" -R "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
-              --title "Stardust Agent 桌面客户端 v${version}" --notes-file ../desktop/RELEASE_NOTES.md
+              --title "Stardust Agent 桌面客户端 v${VERSION}" --notes-file ../desktop/RELEASE_NOTES.md --generate-notes
           fi
           gh release upload "$tag" -R "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
           gh release view "$tag" -R "$GITHUB_REPOSITORY" --json assets \
             --jq '.assets[] | select(.state == "uploaded") | "\(.digest | sub("^sha256:"; ""))  \(.name)"' |
             LC_ALL=C sort > uploaded-digests.txt
-          { cat SHA256SUMS.txt; sha256sum SHA256SUMS.txt; } | LC_ALL=C sort | diff - uploaded-digests.txt
+          { cat SHA256SUMS.txt; sha256sum SHA256SUMS.txt desktop-update.json desktop-update.sigstore.json; } |
+            LC_ALL=C sort | diff - uploaded-digests.txt
           gh release edit "$tag" -R "$GITHUB_REPOSITORY" --draft=false --latest
