@@ -474,3 +474,28 @@ def test_official_failure_after_rate_limit(tmp_path, monkeypatch, caplog, outcom
             saved = db.execute("select request_id,provider_id,review_only from workbench_direct_receipts").fetchone()
         assert tuple(saved) == (row["request_id"], "deepseek_fixture-blank", 1)
         assert row["request_id"] in caplog.text and "deepseek_fixture-blank" not in caplog.text
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_slow_primary_keeps_remaining_turn_budget(tmp_path, monkeypatch, stream):
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setenv("DEEPSEEK_REVIEW_FALLBACK_KEY", "test-official")
+    store, meter, agent = setup_agent(tmp_path, monkeypatch)
+    response = frame("完成", "stop") if stream else json.dumps({
+        "choices": [{"message": {"content": "完成"}}],
+    }).encode()
+    calls = []
+
+    def primary(request, timeout):
+        calls.append(timeout)
+        if timeout < 28:
+            raise TimeoutError("first response takes 28 seconds")
+        return io.BytesIO(response)
+
+    monkeypatch.setattr("proposal.agent.wopally_urlopen", primary)
+    if stream:
+        answer = list(agent._stream_post({"messages": []}))[-1]
+    else:
+        answer = agent._post("/api/chat", {"messages": []})
+    assert answer["message"]["content"] == "完成"
+    assert len(calls) == 1 and 28 <= calls[0] <= 45

@@ -652,3 +652,28 @@ def test_free_chats_policy_allows_three_chats_before_requiring_credits(monkeypat
     res4 = client.post(f"/api/projects/{proj['id']}/chat", json=payload)
     assert res4.status_code == 402
     assert "积分不足" in res4.json()["detail"]
+
+
+def test_new_unfunded_stream_returns_402_and_can_resume_after_recharge(monkeypatch, isolated_store):
+    monkeypatch.setattr(server_app, "_platform_bundle_ready", lambda: True)
+    monkeypatch.setenv("WOPALLY_MODEL_BASE_URL", "https://api.wopally.cn/v1")
+    monkeypatch.setenv("WOPALLY_WORKBENCH_API_KEY", "test-only")
+    monkeypatch.setenv("WOPALLY_WORKBENCH_API_KEY_ID", "692")
+    isolated_store.get_workbench_credit_balance("local_user")
+    with isolated_store.connect() as db:
+        db.execute("UPDATE workbench_credit_wallets SET free_chat_count=0")
+    project = isolated_store.create_project(title="额度预检")
+    route = f"/api/projects/{project['id']}/chat"
+    body = {"message": "请用一句话解释目标和方法的区别。", "stream": True,
+            "llm_config": {"provider": "preset"}, "idempotency_key": "quota-check"}
+    reply = client.post(route, json=body)
+    assert reply.status_code == 402 and "积分不足" in reply.json()["detail"]
+    with isolated_store.connect() as db:
+        assert db.execute("SELECT count(*) FROM agent_operations").fetchone()[0] == 0
+    isolated_store.grant_workbench_payment_credits("local_user", "acceptance", 1_000_000)
+    monkeypatch.setattr(server_app.OllamaAgent, "_stream_post", lambda *_: iter([
+        {"type": "final", "message": {"role": "assistant", "content": "目标说明要解决的问题。"}}
+    ]))
+    reply = client.post(route, json=body)
+    assert reply.status_code == 200 and "event: done" in reply.text
+    assert len(isolated_store.messages(project["id"])) == 2

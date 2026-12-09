@@ -428,13 +428,11 @@ class OllamaAgent:
                     opener = wopally_urlopen if self.platform_transport else urllib.request.urlopen
                 try:
                     upstream_timeout = self._provider_timeout(timeout)
-                    if fallback_key:
-                        upstream_timeout = min(upstream_timeout, deepseek_fallback.PRIMARY_TIMEOUT)
                 except ModelUnavailable:
                     if usage_request_id:
                         self.meter.refund(usage_request_id)  # No upstream POST has been sent.
                     raise
-                read_deadline = min(deadline, time.monotonic() + upstream_timeout) if fallback_key else self._execution_deadline
+                read_deadline = deadline if fallback_key else self._execution_deadline
                 with opener(request, timeout=upstream_timeout) as response, _watch_stream_deadline(response, read_deadline):
                     raw = response.read()
                     if not raw and fallback_key:
@@ -634,8 +632,6 @@ class OllamaAgent:
                     opener = wopally_urlopen if self.platform_transport else urllib.request.urlopen
                 try:
                     upstream_timeout = self._provider_timeout(timeout)
-                    if fallback_key:
-                        upstream_timeout = min(upstream_timeout, deepseek_fallback.PRIMARY_TIMEOUT)
                 except ModelUnavailable:
                     if usage_request_id:
                         self.meter.refund(usage_request_id)  # No upstream POST has been sent.
@@ -657,8 +653,7 @@ class OllamaAgent:
                             raw = getattr(getattr(response, "fp", None), "raw", None)
                             sock = getattr(raw, "_sock", None)
                             if sock is not None:
-                                sock.settimeout(min(remaining, deepseek_fallback.PRIMARY_TIMEOUT)
-                                                if fallback_key and not full_content and not tool_calls_dict else remaining)
+                                sock.settimeout(remaining)
                         try:
                             line = next(lines)
                         except StopIteration:

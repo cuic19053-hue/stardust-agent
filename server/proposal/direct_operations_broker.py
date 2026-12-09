@@ -253,7 +253,8 @@ _JOURNAL_FIELDS = {
 }
 
 
-def _journal(store, action, body):
+def run_journal(store, action, body):
+    _require(action in _JOURNAL_FIELDS, 404)
     _keys(body, *_JOURNAL_FIELDS[action])
     token, _ = _owned(store, body)
     if action in ("detail", "resolve", "begin", "record", "complete", "suspend"):
@@ -318,7 +319,7 @@ def operations_router(get_store, platform_ready=lambda: False):
 
     def journal_handler(action):
         def endpoint(body: dict):
-            return _journal(get_store(), action, body)
+            return run_journal(get_store(), action, body)
         return endpoint
 
     for action in ("ready", "submit", "followup", "list", "get"):

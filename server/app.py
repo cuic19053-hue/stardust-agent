@@ -48,7 +48,9 @@ if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
 from proposal import cloud_business, deepseek_fallback, material_acceptance, review_standby
-from proposal.agent import DEFINITE_HTTP_REJECTIONS, ModelUnavailable, OllamaAgent, _watch_stream_deadline
+from proposal.agent import (DEFINITE_HTTP_REJECTIONS, LOCAL_MODEL_TIMEOUT_MESSAGE, ModelRequestRejected,
+                            ModelUnavailable, OllamaAgent, _http_model_error, _watch_stream_deadline)
+from proposal.agent_journal import JournalConflict
 from proposal.document_selection import document_removal_fields
 from proposal.notice_citations import document_citation
 from proposal.documents import ALLOWED_EXTENSIONS, MAX_UPLOAD_BYTES, Extraction, extract_file
@@ -2577,6 +2579,72 @@ def _material_question_reply(project, question, payload, request, *, prefix):
     return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
 
+_CHAT_MODEL_FAILURE = "本次生成未完成，请先查看对话结果和用量记录，再决定是否重试。"
+_PAPER_LOOKUP_HINT = " 也可以在「检索学术论文」输入主题关键词直接查 Crossref。"
+_CHAT_MODEL_NOTICES = {
+    LOCAL_MODEL_TIMEOUT_MESSAGE,
+    *(str(_http_model_error(code, True, True)) for code in (400, 401, 403)),
+    "本次生成未完成，请稍后查看。",
+    "本机 Ollama 拒绝连接，请检查服务是否已启动。",
+    "无法连接模型服务，请检查网络或稍后重试。",
+    "本轮处理时间已用完，请缩小问题范围后重试。",
+    "本轮资料检索时间已用完，回复尚未完成。系统没有自动重试，请缩小检索范围后继续。",
+    "模型连接中断，本次回复未完成，请稍后重试。",
+    "模型未返回可用正文，本次请求未完成。请稍后重试。",
+    "模型未返回可用正文，请查看本次预留积分的用量记录。",
+    "模型未返回完整申请书草稿，本次请求未完成；请先查看结果与费用状态，再决定是否重试。",
+    "生成内容过长，未能完整返回。预留积分待核对。",
+    "本次积分预留状态待核对，请稍后查看积分记录。",
+    "本次生成未完成，请查看原任务和积分记录。",
+    "本次生成超时，请稍后查看任务状态。",
+    "本次生成超时，请稍后重试。",
+}
+
+
+def _chat_model_notice(exc: ModelUnavailable) -> str:
+    # Some transports interpolate endpoint URLs or provider diagnostics. Only
+    # publish known copy, including the fixed recovery suffix from paper_lookup.
+    detail = str(exc)
+    message = detail.removesuffix(_PAPER_LOOKUP_HINT)
+    suffix = _PAPER_LOOKUP_HINT if message != detail else ""
+    if message in _CHAT_MODEL_NOTICES or re.fullmatch(
+        r"模型服务返回 HTTP [1-5][0-9]{2}。请检查 API 地址、密钥、模型名和账户额度。", message
+    ):
+        return message + suffix
+    if message.startswith("无法连接本机 Ollama（"):
+        return "无法连接本机 Ollama。请先启动 Ollama，并确认已下载所选模型。" + suffix
+    if isinstance(exc, ModelRequestRejected):
+        return "模型服务暂时拒绝了本次请求。" + suffix
+    return _CHAT_MODEL_FAILURE + suffix
+
+
+def _chat_stream_failure(exc: Exception) -> tuple[str, str, str]:
+    if isinstance(exc, InsufficientCreditsError):
+        return "INSUFFICIENT_CREDITS", "warning", "积分不足，请充值后继续，或使用自带 API Key。"
+    if isinstance(exc, PendingUsageError):
+        return "BILLING_RECONCILIATION_PENDING", "warning", "有一笔模型用量正在核对，请稍后重试。"
+    if isinstance(exc, ModelUnavailable):
+        code = "UPSTREAM_REJECTED" if isinstance(exc, ModelRequestRejected) else "MODEL_EXECUTION_FAILED"
+        return code, "error", _chat_model_notice(exc)
+    if isinstance(exc, JournalConflict):
+        message = str(exc)
+        if message not in {
+            "本轮执行租约已失效，请查看原任务。", "材料版本已变化，请重新发起。",
+            "材料索引已变化，请重新发起。", "材料版本或索引已变化，请重新发起。",
+            "本轮对话历史已变化，请重新发起。", "该轮对话仍在执行，请稍后用原请求恢复。",
+            "项目、材料或对话已变化，请保留原结果并发起新一轮。",
+            "上次调用结果尚未确认，不会自动重发。请查看用量记录。",
+            "上次调用结果尚未确认，不会自动重发。请查看已收到的内容和用量记录。",
+            "恢复步骤与原请求不一致，已停止执行。", "这一步的执行结果尚未确认，不会自动重发。",
+            "恢复步骤与原请求不一致或结果未确认，已停止执行。", "单步结果过大，已停止自动恢复。",
+        }:
+            message = "本轮状态尚未确认。请保留原输入，稍后恢复原任务；系统不会自动重发未知调用。"
+        return "REVISION_CONFLICT", "warning", message
+    if isinstance(exc, RuntimeError) and exc.args == ("本次对话无法安全保存，模型请求未发送。",):
+        return "OPERATION_FAILED", "error", "本次对话无法安全保存，模型请求未发送。"
+    return "OPERATION_FAILED", "error", "本轮对话处理失败，请先查看对话记录，再决定是否重试。"
+
+
 def _chat_model_response(project_id, payload, request, fields, *, material_answer=None):
     from proposal.agent_chat_api import trial_operation, refund_legacy_trial
     from proposal.agent_journal import active_journal
@@ -2589,7 +2657,19 @@ def _chat_model_response(project_id, payload, request, fields, *, material_answe
 
     if cfg is not None and cfg.provider == "preset":
         wallet = store.get_workbench_credit_balance(user_id)
-        if active_journal.get() or (wallet.get("trial_eligible") and wallet["free_chat_count"] > 0):
+        journal = active_journal.get()
+        has_trial = wallet.get("trial_eligible") and wallet["free_chat_count"] > 0
+        if (journal and journal.is_new and not has_trial
+                and wallet["balance_micro_cny"] < WorkbenchMeter.TEXT_HOLD_MICRO_CNY):
+            # Recovered turns may already own a trial or a completed model response.
+            # A clarification or a deadline follow-up can also finish without inference.
+            from proposal.chat_context import ambiguous_confirmation
+            from proposal.policy_evidence import deadline_followup
+            history = journal.runtime_history
+            if material_answer is not None or (not ambiguous_confirmation(history, text)
+                    and deadline_followup(text, history[-6:]) == text):
+                raise HTTPException(402, "积分不足，本次模型请求未发送。请充值或切换自带 API Key。")
+        if journal or has_trial:
             if not _platform_bundle_ready():
                 raise HTTPException(status_code=503, detail="工作台服务账户与实际用量结算尚未接通")
             # The atomic store operation rechecks eligibility in case recharge
@@ -2632,31 +2712,26 @@ def _chat_model_response(project_id, payload, request, fields, *, material_answe
                 else:
                     events = stream_candidate.chat_stream(project_id, text)
                 for event in events:
-                    if event.get("type") in {"done", "error"}:
-                        failed = event["type"] == "error"
-                        observability.emit("model.stream", stage="result_returned", status="failed" if failed else "completed",
-                                           level="error" if failed else "info", code="MODEL_EXECUTION_FAILED" if failed else None)
+                    kind = event["type"]
+                    if kind == "error":
+                        missing = event.get("error") == "找不到这个项目。"
+                        code = "NOT_FOUND" if missing else "MODEL_EXECUTION_FAILED"
+                        event = {"type": "error", "error": "找不到这个项目。" if missing else _CHAT_MODEL_FAILURE}
                     event["setup_updated"] = bool(fields)
                     event["free_chat"] = is_free
                     event["free_chats_remaining"] = free_chats_snapshot
-                    yield f"event: {event['type']}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
-            except InsufficientCreditsError:
-                observability.emit("model.stream", stage="invoke", status="failed", level="error", code="MODEL_EXECUTION_FAILED")
-                if is_free:
-                    refund_legacy_trial(store, user_id)
-                err = {"type": "error", "error": "积分不足，请充值后继续，或使用自带 API Key。"}
-                yield f"event: error\ndata: {json.dumps(err, ensure_ascii=False)}\n\n"
-            except ModelUnavailable as exc:
-                observability.emit("model.stream", stage="invoke", status="failed", level="error", code="MODEL_EXECUTION_FAILED")
-                if is_free:
-                    refund_legacy_trial(store, user_id)
-                err = {"type": "error", "error": str(exc)}
-                yield f"event: error\ndata: {json.dumps(err, ensure_ascii=False)}\n\n"
+                    frame = f"event: {kind}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+                    if kind == "done":
+                        observability.emit("model.stream", stage="result_returned", status="completed")
+                    elif kind == "error":
+                        observability.emit("model.stream", stage="result_returned", status="failed", level="error", code=code)
+                    yield frame
             except Exception as exc:
-                observability.emit("model.stream", stage="invoke", status="failed", level="error", code="MODEL_EXECUTION_FAILED")
+                code, level, message = _chat_stream_failure(exc)
+                observability.emit("model.stream", stage="invoke", status="failed", level=level, code=code)
                 if is_free:
                     refund_legacy_trial(store, user_id)
-                err = {"type": "error", "error": str(exc)}
+                err = {"type": "error", "error": message}
                 yield f"event: error\ndata: {json.dumps(err, ensure_ascii=False)}\n\n"
 
         return StreamingResponse(
