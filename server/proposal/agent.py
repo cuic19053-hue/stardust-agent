@@ -23,7 +23,7 @@ from anyio.from_thread import start_blocking_portal
 from .storage import Store
 from .openai_adapter import build_request, tool_call_id
 from .tools import ProposalTools
-from .wopally_transport import wopally_urlopen
+from .wopally_transport import RelayConnectionNotEstablished, wopally_urlopen
 from .materials import requirement_prompt
 from . import deepseek_fallback
 from . import observability as obs
@@ -439,10 +439,16 @@ class OllamaAgent:
                         raise EOFError("empty relay response")
                     body = json.loads(raw.decode("utf-8"))
                 break
-            except urllib.error.HTTPError as exc:
-                if fallback_key and deepseek_fallback.can_replace_primary(exc):
-                    exc.close()
+            except (urllib.error.HTTPError, RelayConnectionNotEstablished) as exc:
+                if fallback_key and (
+                        isinstance(exc, RelayConnectionNotEstablished) or deepseek_fallback.can_replace_primary(exc)):
+                    if isinstance(exc, urllib.error.HTTPError):
+                        exc.close()
                     return self._official_completion(request_body, fallback_key, usage_request_id, deadline, start_t)
+                if isinstance(exc, RelayConnectionNotEstablished):
+                    if usage_request_id:
+                        self.meter.refund(usage_request_id)
+                    raise ModelRequestRejected("无法连接模型服务，请检查网络或稍后重试。") from exc
                 if exc.code == 429 and attempt < attempts - 1:
                     time.sleep(0.5 * (attempt + 1))
                     continue
@@ -714,14 +720,20 @@ class OllamaAgent:
                 if not stream_complete and not full_content and not tool_calls_dict:
                     raise EOFError("empty relay stream")
                 break
-            except urllib.error.HTTPError as exc:
-                if fallback_key and not full_content and not tool_calls_dict and deepseek_fallback.can_replace_primary(exc):
-                    exc.close()
+            except (urllib.error.HTTPError, RelayConnectionNotEstablished) as exc:
+                if fallback_key and not full_content and not tool_calls_dict and (
+                        isinstance(exc, RelayConnectionNotEstablished) or deepseek_fallback.can_replace_primary(exc)):
+                    if isinstance(exc, urllib.error.HTTPError):
+                        exc.close()
                     result = self._official_completion(request_body, fallback_key, usage_request_id, deadline, start_t)
                     if result["message"]["content"]:
                         yield {"type": "delta", "text": result["message"]["content"]}
                     yield {"type": "final", **result}
                     return
+                if isinstance(exc, RelayConnectionNotEstablished):
+                    if usage_request_id:
+                        self.meter.refund(usage_request_id)
+                    raise ModelRequestRejected("无法连接模型服务，请检查网络或稍后重试。") from exc
                 if (exc.code == 429 and attempt < attempts - 1
                         and not full_content and not tool_calls_dict):
                     time.sleep(0.5 * (attempt + 1))

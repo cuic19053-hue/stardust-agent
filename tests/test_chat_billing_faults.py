@@ -393,7 +393,9 @@ def test_long_sse_reply_does_not_query_wallet_per_delta(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_rate_limited_official_fallback_reuses_and_settles_one_hold(tmp_path, monkeypatch, stream):
+@pytest.mark.parametrize("failure", ["rate_limit", "connect"])
+def test_official_fallback_reuses_and_settles_one_hold(tmp_path, monkeypatch, stream, failure):
+    from proposal.wopally_transport import RelayConnectionNotEstablished
     from types import SimpleNamespace
     from proposal.official_pricing import direct_flash_receipt
 
@@ -404,6 +406,8 @@ def test_rate_limited_official_fallback_reuses_and_settles_one_hold(tmp_path, mo
     def gateway(req, timeout):
         sent.append("gateway")
         assert req.get_header("Authorization") == "Bearer test-only-key"
+        if failure == "connect":
+            raise RelayConnectionNotEstablished(TimeoutError())
         raise urllib.error.HTTPError(req.full_url, 429, "", {}, io.BytesIO())
 
     receipt = {

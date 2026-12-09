@@ -5,30 +5,42 @@ import ipaddress
 import os
 import socket
 import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
 
 
+class RelayConnectionNotEstablished(urllib.error.URLError):
+    """The pinned TCP/TLS connection failed before any HTTP data was sent."""
+
+
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
     """Connect to a fixed origin while verifying its public DNS TLS identity."""
 
-    def __init__(self, host: str, *, origin_ip: str, **kwargs: Any):
+    def __init__(self, host: str, *, origin_ip: str, chat: bool, **kwargs: Any):
         super().__init__(host, **kwargs)
         self._origin_ip = origin_ip
+        self._chat = chat
 
     def connect(self) -> None:
-        sock = socket.create_connection(
-            (self._origin_ip, self.port), self.timeout, self.source_address
-        )
+        # Leave budget for the official route while letting a connected model
+        # use its normal response timeout.
+        timeout = min(5, self.timeout) if self._chat else self.timeout
+        started = time.monotonic()
         try:
-            # The original Host and SNI remain api.wopally.cn. The default SSL
-            # context verifies the certificate; do not use an unverified one.
-            self.sock = self._context.wrap_socket(sock, server_hostname="api.wopally.cn")
-        except BaseException:
-            sock.close()
-            raise
+            sock = socket.create_connection((self._origin_ip, self.port), timeout, self.source_address)
+            try:
+                if self._chat:
+                    sock.settimeout(max(0.001, timeout - (time.monotonic() - started)))
+                self.sock = self._context.wrap_socket(sock, server_hostname="api.wopally.cn")
+            except BaseException:
+                sock.close()
+                raise
+        except OSError as exc:
+            raise RelayConnectionNotEstablished(exc) from exc
+        self.sock.settimeout(self.timeout)
 
 
 class _PinnedHandler(urllib.request.HTTPSHandler):
@@ -39,7 +51,7 @@ class _PinnedHandler(urllib.request.HTTPSHandler):
     def https_open(self, request: urllib.request.Request):
         return self.do_open(
             lambda host, **kwargs: _PinnedHTTPSConnection(
-                host, origin_ip=self.origin_ip, **kwargs
+                host, origin_ip=self.origin_ip, chat=request.selector.endswith("/chat/completions"), **kwargs
             ),
             request,
         )
@@ -61,4 +73,10 @@ def wopally_urlopen(request: urllib.request.Request, timeout: int = 10):
     if not ip.is_global:
         raise ValueError("Wopally origin must be a public IP")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _PinnedHandler(str(ip)), _NoRedirect())
-    return opener.open(request, timeout=timeout)
+    try:
+        return opener.open(request, timeout=timeout)
+    except urllib.error.URLError as exc:
+        # HTTPSHandler wraps exceptions raised by HTTPSConnection.connect.
+        if isinstance(exc.reason, RelayConnectionNotEstablished):
+            raise exc.reason from exc.reason.reason
+        raise
