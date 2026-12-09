@@ -1,6 +1,6 @@
 {
   "name": "stardust-agent-desktop",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "description": "Stardust Agent 桌面工作台",
   "homepage": "https://agent.stardust.website",
   "author": "Stardust Agent",
@@ -11,7 +11,8 @@
     "stage": "node scripts/stage.mjs",
     "start": "electron .",
     "package": "npm run stage && electron-builder --publish never",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "test": "node --test scripts/update-manifest.test.cjs"
   },
   "devDependencies": {
     "electron": "45.4.1",
@@ -22,23 +23,38 @@
     "appId": "website.stardust.agent",
     "productName": "Stardust Agent",
     "artifactName": "Stardust-Agent-${version}-${os}-${arch}.${ext}",
-    "files": ["main.cjs", "status.html"],
+    "files": [
+      "main.cjs",
+      "updater.cjs",
+      "update-manifest.cjs",
+      "install-update.sh",
+      "status.html"
+    ],
     "directories": {
       "buildResources": ".stage/icons",
       "output": "dist"
     },
     "extraResources": [
-      {"from": ".stage/runtime", "to": "workbench-runtime"}
+      {
+        "from": ".stage/runtime",
+        "to": "workbench-runtime"
+      }
     ],
     "mac": {
       "category": "public.app-category.productivity",
-      "target": ["dmg"],
+      "target": [
+        "dmg"
+      ],
       "hardenedRuntime": false,
       "identity": "-",
-      "extendInfo": { "LSMinimumSystemVersion": "14.0" }
+      "extendInfo": {
+        "LSMinimumSystemVersion": "14.0"
+      }
     },
     "win": {
-      "target": ["nsis"],
+      "target": [
+        "nsis"
+      ],
       "signAndEditExecutable": false
     },
     "nsis": {
@@ -50,7 +66,13 @@
       "category": "Office",
       "executableName": "stardust-agent",
       "maintainer": "Stardust Agent <noreply@stardust.website>",
-      "target": ["deb", "tar.gz"]
+      "target": [
+        "deb",
+        "tar.gz"
+      ]
     }
+  },
+  "dependencies": {
+    "sigstore": "5.0.1"
   }
 }

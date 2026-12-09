@@ -139,14 +139,16 @@ try {
   await first.locator("#closeDocumentPreviewBtn").click();
   await first.locator("#workspaceTabs [data-target='draft-panel']").click();
   const text = "Stardust Desktop acceptance test. 这是用于验收的合成正文。";
-  const editor = first.locator("#draft-panel textarea");
-  await editor.fill(text);
+  const section = first.locator("#draft-sec-abstract");
+  await section.locator("textarea").fill(text);
+  await section.getByRole("button", { name: "保存", exact: true }).click();
+  await section.locator(".section-status-pill").filter({ hasText: "✓ 已保存" }).waitFor();
   const file = path.join(temporary, "exported.docx");
   await running.evaluate(({ BrowserWindow }, destination) => {
     const session = BrowserWindow.getAllWindows()[0].webContents.session;
     session.once("will-download", (_event, item) => item.setSavePath(destination));
   }, file);
-  await first.locator("#quickExportTopBtn").click();
+  await first.locator("#quickExportTopBtn:visible, #headingExportBtn:visible").click();
   await first.locator("#exportResult a").waitFor({ state: "attached", timeout: 30_000 });
   for (let attempt = 0; attempt < 75 && !existsSync(file); attempt += 1) {
     await delay(200);
@@ -158,7 +160,6 @@ try {
     "    assert archive.testzip() is None",
     '    assert sys.argv[2] in archive.read("word/document.xml").decode("utf-8")',
   ].join("\n"), file, text]);
-  await first.locator(".section-status-pill").filter({ hasText: "✓ 已保存" }).waitFor();
   await close();
   await verifyStopped(baseURL);
 
@@ -172,6 +173,7 @@ try {
   assert.ok(persisted.documents.some(document => document.original_name === "desktop-ocr.png"));
   console.log(`${process.platform}/${process.arch}: startup, local isolation, OCR, Word export, and restart persistence passed.`);
 } catch (error) {
+  console.error(error);
   if (currentPage && !currentPage.isClosed()) {
     console.error(await currentPage.evaluate(() => Object.fromEntries(
       ["message", "toast", "uploadResult", "documentPreviewStatus"].map(id =>
