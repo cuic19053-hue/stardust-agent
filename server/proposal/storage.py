@@ -2053,6 +2053,41 @@ class Store:
                 return False
         return True
 
+    def complete_generation_job(
+        self, job_id: str, project: dict[str, Any], section_id: str, result: dict[str, Any], *,
+        apply: bool = False, save_version: bool = True,
+    ) -> None:
+        """Serialize cancellation with applying or retaining an async draft."""
+        from .materials import MaterialConflict
+
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            job = db.execute("""SELECT 1 FROM generation_jobs
+                WHERE id=? AND project_id=? AND section_id=? AND status='running'""",
+                (job_id, project["id"], section_id)).fetchone()
+            if job is None:
+                return
+            row = db.execute("SELECT * FROM projects WHERE id=?", (project["id"],)).fetchone()
+            if row is None:
+                raise ProjectRemovedError("项目已删除")
+            content = result.get("content", "")
+            if apply:
+                if row["material_revision"] != project["material_revision"]:
+                    raise MaterialConflict("项目已变化，请刷新后重试")
+                self._write_project_fields(db, self._project_row(row),
+                                           {"sections": {**project["sections"], section_id: content}})
+                result = {**result, "material_applied": True, "material_revision": row["material_revision"] + 1}
+            if save_version:
+                version = self._insert_section_version(
+                    db, project["id"], section_id, content,
+                    "ai_generated" if apply else "ai_generated_alternative", result.get("review_card"),
+                )
+                if not apply:
+                    result = {**result, "alternative_version_id": version["id"]}
+            db.execute("""UPDATE generation_jobs SET status='completed', step='finished',
+                result_json=?, updated_at=? WHERE id=?""",
+                (json.dumps(result, ensure_ascii=False), utc_now(), job_id))
+
     def save_section_version(
         self,
         project_id: str,
@@ -2061,28 +2096,25 @@ class Store:
         source: str = "user_edit",
         review_card: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        with self.connect() as db:
+            return self._insert_section_version(db, project_id, section_id, content, source, review_card)
+
+    def _insert_section_version(
+        self, db: sqlite3.Connection, project_id: str, section_id: str, content: str,
+        source: str, review_card: dict[str, Any] | None,
+    ) -> dict[str, Any]:
         version_id = new_id()
         now = utc_now()
-        with self.connect() as db:
-            inserted = db.execute(
-                """INSERT INTO section_versions
-                (id, project_id, section_id, source, content, review_card_json, created_at)
-                SELECT ?, ?, ?, ?, ?, ?, ?
-                WHERE NOT ? OR EXISTS (SELECT 1 FROM projects WHERE id=?)""",
-                (
-                    version_id,
-                    project_id,
-                    section_id,
-                    source,
-                    content,
-                    json.dumps(review_card or {}, ensure_ascii=False),
-                    now,
-                    self.require_local_project,
-                    project_id,
-                ),
-            )
-            if not inserted.rowcount:
-                raise ProjectRemovedError("项目已删除")
+        inserted = db.execute(
+            """INSERT INTO section_versions
+            (id, project_id, section_id, source, content, review_card_json, created_at)
+            SELECT ?, ?, ?, ?, ?, ?, ?
+            WHERE NOT ? OR EXISTS (SELECT 1 FROM projects WHERE id=?)""",
+            (version_id, project_id, section_id, source, content, json.dumps(review_card or {}, ensure_ascii=False),
+             now, self.require_local_project, project_id),
+        )
+        if not inserted.rowcount:
+            raise ProjectRemovedError("项目已删除")
         return {
             "id": version_id,
             "project_id": project_id,

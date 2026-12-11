@@ -1411,23 +1411,57 @@ class SupabaseStore:
     # 异步生成任务 (Generation Jobs) 与版本保护代理
     # ------------------------------------------------------------------
 
+    def _legacy_section_job(self, action: str, **args: Any) -> Any:
+        identity = self._identity()
+        payload = {"p_action": action, "p_args": args}
+        if self.service_role_key:
+            return self._service_rpc("legacy_section_job", {**payload, "p_owner_id": identity["user_id"]})
+        return self._rest("rpc/legacy_section_job", "POST", payload={
+            **payload, "p_server_secret": self.backend_secret,
+        })
+
     def create_generation_job(self, project_id: str, section_id: str, idempotency_key: str = "", base_version: str = "") -> dict[str, Any]:
-        return self._job_store.create_generation_job(project_id, section_id, idempotency_key, base_version)
+        job = self._legacy_section_job("create", id=new_id(), project_id=project_id, section_id=section_id,
+                                       idempotency_key=idempotency_key, base_version=base_version)
+        if not job:
+            raise ValueError("找不到这个项目")
+        return job
 
     def get_generation_job(self, job_id: str) -> dict[str, Any] | None:
-        return self._job_store.get_generation_job(job_id)
+        return self._legacy_section_job("get", id=job_id) or self._job_store.get_generation_job(job_id)
 
     def find_job_by_idempotency_key(self, project_id: str, idempotency_key: str) -> dict[str, Any] | None:
-        return self._job_store.find_job_by_idempotency_key(project_id, idempotency_key)
+        return self._legacy_section_job("find_key", project_id=project_id, idempotency_key=idempotency_key) or (
+            self._job_store.find_job_by_idempotency_key(project_id, idempotency_key)
+        )
 
     def find_active_job(self, project_id: str, section_id: str) -> dict[str, Any] | None:
-        return self._job_store.find_active_job(project_id, section_id)
+        return self._legacy_section_job("find_active", project_id=project_id, section_id=section_id) or (
+            self._job_store.find_active_job(project_id, section_id)
+        )
 
     def update_generation_job(self, job_id: str, status: str, step: str | None = None, result: dict[str, Any] | None = None, error: str | None = None) -> dict[str, Any] | None:
-        return self._job_store.update_generation_job(job_id, status, step, result, error)
+        return self._legacy_section_job("update", id=job_id, status=status, step=step, error=error)
 
     def cancel_generation_job(self, job_id: str) -> bool:
-        return self._job_store.cancel_generation_job(job_id)
+        return bool(self._legacy_section_job("cancel", id=job_id)) or self._job_store.cancel_generation_job(job_id)
+
+    def complete_generation_job(
+        self, job_id: str, project: dict[str, Any], section_id: str, result: dict[str, Any], *,
+        apply: bool = False, save_version: bool = True,
+    ) -> None:
+        from .materials import MaterialConflict, prepare_update
+
+        fields = {}
+        if apply:
+            fields = prepare_update(project, {"sections": {**project["sections"], section_id: result.get("content", "")}})
+        outcome = self._legacy_section_job(
+            "finish", id=job_id, project_id=project["id"], section_id=section_id,
+            revision=project["material_revision"] if apply else None, state=fields.get("state"),
+            result=result, save_version=save_version,
+        )
+        if outcome == "conflict":
+            raise MaterialConflict("项目已变化，请刷新后重试")
 
     def save_section_version(self, project_id: str, section_id: str, content: str, source: str = "user_edit", review_card: dict[str, Any] | None = None) -> dict[str, Any]:
         rows = self._rest("material_revisions", "POST", payload={

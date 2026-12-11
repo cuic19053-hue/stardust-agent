@@ -20,7 +20,8 @@ from threading import Lock
 from typing import Any, Callable, Dict, Optional
 
 from . import observability as obs
-from .generation_safety import persist_generated_section
+from .generation_safety import mark_review_alternative, mark_review_save_uncertain, review_incomplete
+from .materials import MaterialConflict
 
 logger = logging.getLogger("proposal_agent.jobs")
 
@@ -71,6 +72,8 @@ class GenerationJobRunner:
             idempotency_key=idempotency_key,
             base_version=base_ver,
         )
+        if job.pop("_existing", False):
+            return job
         job_id = job["id"]
         state = obs.context.get() or {}
         obs.bind(trace_id=obs.correlated("job", state.get("owner_id") or "local", job_id), job_id=job_id)
@@ -134,7 +137,7 @@ class GenerationJobRunner:
                 return
 
             updated = self.store.update_generation_job(job_id, status="running", step="drafting")
-            if not updated or updated.get("status") == "cancelled":
+            if not updated or updated.get("status") != "running":
                 return
 
             # 核心调用（执行 Agentic 生成工作流）
@@ -148,16 +151,40 @@ class GenerationJobRunner:
             project = self.store.get_project(project_id)
             if project is None:
                 raise ValueError("找不到这个项目")
-            changed = content_hash(project["sections"].get(section_id, "")) != base_version
-            persist_generated_section(self.store, project, section_id, result, section_changed=changed)
+            current = project["sections"].get(section_id, "")
+            changed = content_hash(current) != base_version
+            if result.get("requires_student_input") and current.strip() and not changed:
+                self.store.complete_generation_job(job_id, project, section_id, result, save_version=False)
+                return
+            content = result.get("content")
+            if not isinstance(content, str) or not content.strip():
+                raise ValueError("未生成可保存的章节正文。")
 
-            # 状态转移：completed -> finished
-            self.store.update_generation_job(
-                job_id=job_id,
-                status="completed",
-                step="finished",
-                result=result,
-            )
+            incomplete = review_incomplete(result)
+            alternative = incomplete or changed
+            try:
+                if not alternative:
+                    try:
+                        self.store.complete_generation_job(job_id, project, section_id, result, apply=True)
+                    except MaterialConflict:
+                        alternative = True
+                    else:
+                        return
+                candidate = dict(result)
+                if incomplete:
+                    mark_review_alternative(candidate, job_id)
+                else:
+                    candidate.update(conflict_status="user_edit_preserved",
+                                     notice="项目在生成期间发生变化，生成草稿已保留在历史版本中。")
+                self.store.complete_generation_job(job_id, project, section_id, candidate)
+            except Exception:
+                logger.warning("Could not confirm the legacy chapter write")
+                if incomplete:
+                    mark_review_save_uncertain(result)
+                else:
+                    result.update(conflict_status="user_edit_preserved", result_save_uncertain=True,
+                                  notice="草稿保存结果待确认，请先核对最新正文。本次生成的内容可复制保留。")
+                self.store.complete_generation_job(job_id, project, section_id, result, save_version=False)
 
         except Exception as exc:
             logger.exception("Generation job %s failed: %s", job_id, exc)
