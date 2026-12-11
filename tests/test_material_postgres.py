@@ -158,6 +158,49 @@ def test_notice_amendment_owner_document_versions_and_single_write(sql):
     sql("set role anon; select public.apply_notice_amendment('p',0,'{}','{}');", ok=False)
 
 
+def test_legacy_section_cancel_and_finish_are_atomic(sql):
+    secret = "a" * 64
+    sql(f"""
+      create role service_role;
+      create function auth.jwt() returns jsonb language sql stable as $$
+        select nullif(current_setting('request.jwt.claims', true), '')::jsonb $$;
+      create table public.workbench_backend_capability(secret_hash bytea);
+      insert into public.workbench_backend_capability values (sha256(convert_to('{secret}','UTF8')));
+    """)
+    backend_migration = (ROOT / "supabase/migrations/20261012120000_workbench_backend_capability.sql").read_text()
+    verifier = backend_migration.split("create or replace function public.workbench_check_backend", 1)[1].split(
+        "create or replace function public.workbench_backend_lookup_paired_voucher", 1
+    )[0]
+    sql("create or replace function public.workbench_check_backend" + verifier)
+    sql(next((ROOT / "supabase/migrations").glob("*_atomic_legacy_section_jobs.sql")).read_text())
+
+    def call(action, uid=UID, capability=secret, ok=True, **args):
+        output = sql(as_user(f"select public.legacy_section_job('{action}', '{json.dumps(args)}', "
+                             f"p_server_secret => '{capability}');", uid), ok=ok)
+        return json.loads(output) if output else None
+
+    scope = {"project_id": "p", "section_id": "abstract"}
+    assert call("create", id="cancelled", capability="", ok=False, **scope) is None
+    assert call("create", id="cancelled", **scope)["status"] == "pending"
+    assert call("update", id="cancelled", status="running")["status"] == "running"
+    assert call("cancel", uid=OTHER, id="cancelled") is None
+    assert call("cancel", id="cancelled")["status"] == "cancelled"
+    draft = {"result": {"content": "generated"}, "save_version": True}
+    assert call("finish", id="cancelled", revision=0, **scope, **draft) is None
+    assert call("finish", id="cancelled", **scope, **draft) is None
+    assert sql("select material_revision || ':' || (sections_json->>'abstract') from projects where id='p'") == "0:old"
+    assert sql("select count(*) from material_revisions where project_id='p'") == "0"
+
+    call("create", id="completed", **scope)
+    call("update", id="completed", status="running")
+    assert call("finish", id="completed", revision=1, **scope, **draft) == "conflict"
+    assert call("get", id="completed")["status"] == "running"
+    assert call("finish", id="completed", revision=0, **scope, **draft) == "completed"
+    assert call("cancel", id="completed") is None
+    assert sql("select material_revision || ':' || (sections_json->>'abstract') from projects where id='p'") == "1:generated"
+    assert sql("select source from material_revisions where job_id='legacy:completed'") == "ai_generated"
+
+
 def submit(sql, **changes):
     args = {"id":JOB,"project_id":"p","kind":"section","target":"abstract","idempotency":"click",
             "payload":{"paid":True,"platform":True,"base_revision":0}}
