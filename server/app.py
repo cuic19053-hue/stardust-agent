@@ -2095,6 +2095,7 @@ async def upload_leader_photo(
     document_id = os.urandom(16).hex()
     stored_path = project_folder / f"{document_id}{ext}"
     old_photo_id = project.get("state", {}).get("leader_photo")
+    registered = False
     publishing = False
     try:
         stored_path.write_bytes(content)
@@ -2102,6 +2103,7 @@ async def upload_leader_photo(
             project_id, name, str(stored_path), "photo",
             mimetypes.guess_type(name)[0] or "image/png", document_id=document_id,
         )
+        registered = True
         store.update_document_extraction(document_id, "", "ready", "", 0, confirmed=True, confirmed_by_user=True)
         document = store.get_document(document_id)
         if not document or not document.get("confirmed"):
@@ -2113,11 +2115,13 @@ async def upload_leader_photo(
         publishing = True
         _set_leader_photo(current, document_id)
     except Exception as exc:
-        # A lost response after a committed remote update can leave the new
-        # photo live. Only discard it when publication definitely failed.
-        if not publishing or isinstance(exc, MaterialConflict):
+        # An unacknowledged cloud registration or publication can still commit.
+        can_discard = registered or isinstance(store, Store)
+        if (can_discard and (not publishing or isinstance(exc, MaterialConflict))
+                or isinstance(exc, DocumentRegistrationRejected)):
             try:
-                _discard_photo(project_id, document_id)
+                if can_discard:
+                    _discard_photo(project_id, document_id)
                 stored_path.unlink(missing_ok=True)
             except Exception:
                 logger.exception("清理未使用的负责人照片失败")
