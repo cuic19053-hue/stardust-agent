@@ -91,7 +91,17 @@ class AgentJournal:
         payload = {"p_action": action, "p_secret": os.environ.get("WORKBENCH_BACKEND_SECRET", ""),
                    "p_args": {"project_id": self.project_id, "id": self.task_id, "lease": self.lease, **args}}
         from .direct_engine import engine_only
-        if engine_only():
+        from . import direct_operations_broker
+        if direct_operations_broker.enabled():
+            # The direct JVM sends these commands back to this same engine.
+            # Use its existing owner-scoped handler with the current user session.
+            from fastapi import HTTPException
+            from .cloud_business import CloudBusinessError
+            try:
+                result = direct_operations_broker.run_journal(self.store, action, payload["p_args"])
+            except HTTPException as exc:
+                raise CloudBusinessError(exc.status_code) from None
+        elif engine_only():
             from . import cloud_business
             result = cloud_business.call("/v1/engine/journal/" + action, payload["p_args"],
                                          token=self.store._identity()["access_token"])
@@ -131,7 +141,8 @@ class AgentJournal:
             raise JournalConflict("未找到本项目的原任务。")
         if known and known["status"] == "completed":
             return known
-        if known is None and save_setup is not None:
+        self.is_new = known is None
+        if self.is_new and save_setup is not None:
             save_setup()
         self.runtime_chunks = []
         if known and known.get("snapshot_version", 1) == 1:

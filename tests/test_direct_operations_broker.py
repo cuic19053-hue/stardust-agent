@@ -200,3 +200,26 @@ def test_worker_calls_are_local_and_preserve_null_claim_and_leases(ctx):
     params = ctx.post.call_args.args[2]
     assert params["p_job"] == JOB and params["p_worker"] == MATERIAL and params["p_kind"] == "material"
     assert broker.local_worker_call("/v1/session", {}, "jwt") is broker.NOT_HANDLED
+
+
+def test_stream_journal_executes_on_authenticated_engine_without_callback(ctx):
+    from proposal.agent_journal import AgentJournal, JournalConflict
+
+    turn = AgentJournal(ctx.store, PID, "request-key", "profile", "test")
+    turn.task_id = JOB
+    ctx.post.return_value = {"cached": False}
+    idx, operation = turn.begin("model", {"message": "test"})
+    assert idx == 0 and operation == {"cached": False}
+    token, rpc, command = ctx.post.call_args.args
+    assert (token, rpc) == ("jwt", "rpc/proposal_agent_turn")
+    assert command["p_args"]["lease"] == turn.lease
+    assert command["p_args"]["project_id"] == PID
+    ctx.post.return_value = {"conflict": "lease expired"}
+    with pytest.raises(JournalConflict, match="lease expired"):
+        turn.record(idx, {"type": "response"})
+    ctx.rest.return_value = []
+    ctx.post.reset_mock()
+    with pytest.raises(cloud_business.CloudBusinessError) as denied:
+        turn.suspend()
+    assert denied.value.status == 404
+    ctx.post.assert_not_called()

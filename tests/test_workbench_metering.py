@@ -201,6 +201,45 @@ def test_pinned_origin_rejects_other_hosts_and_private_ips(monkeypatch):
         wopally_urlopen(urllib.request.Request("https://api.wopally.cn/health"))
 
 
+@pytest.mark.parametrize("failure", ["tcp", "tls", "read"])
+def test_pinned_chat_only_marks_errors_before_the_post(monkeypatch, failure):
+    import socket
+    import ssl
+    import http.client
+    from unittest.mock import Mock
+    from proposal.wopally_transport import RelayConnectionNotEstablished
+
+    monkeypatch.setenv("WOPALLY_ORIGIN_IP", "138.91.107.2")
+    sock = Mock()
+    def connect(address, timeout, source):
+        assert timeout == 5
+        if failure == "tcp":
+            raise TimeoutError()
+        return sock
+
+    def handshake(context, raw, server_hostname):
+        assert raw is sock and server_hostname == "api.wopally.cn"
+        if failure == "tls":
+            raise ssl.SSLError()
+        return sock
+
+    def interrupted_read(response):
+        raise ConnectionResetError()
+
+    monkeypatch.setattr(socket, "create_connection", connect)
+    monkeypatch.setattr(ssl.SSLContext, "wrap_socket", handshake)
+    monkeypatch.setattr(http.client.HTTPResponse, "begin", interrupted_read)
+    req = urllib.request.Request("https://api.wopally.cn/v1/chat/completions", data=b"test")
+    with pytest.raises(OSError) as err:
+        wopally_urlopen(req, timeout=40)
+    assert isinstance(err.value, RelayConnectionNotEstablished) == (failure != "read")
+    if failure == "read":
+        assert sock.sendall.called
+        sock.settimeout.assert_called_with(40)
+    else:
+        sock.sendall.assert_not_called()
+
+
 def test_official_2x_pricing():
     from proposal.official_pricing import official_2x_charge
     row_text = {"input_tokens": 10000, "output_tokens": 10000, "cache_read_tokens": 10000,

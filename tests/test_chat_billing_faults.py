@@ -393,7 +393,9 @@ def test_long_sse_reply_does_not_query_wallet_per_delta(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_rate_limited_official_fallback_reuses_and_settles_one_hold(tmp_path, monkeypatch, stream):
+@pytest.mark.parametrize("failure", ["rate_limit", "connect"])
+def test_official_fallback_reuses_and_settles_one_hold(tmp_path, monkeypatch, stream, failure):
+    from proposal.wopally_transport import RelayConnectionNotEstablished
     from types import SimpleNamespace
     from proposal.official_pricing import direct_flash_receipt
 
@@ -404,6 +406,8 @@ def test_rate_limited_official_fallback_reuses_and_settles_one_hold(tmp_path, mo
     def gateway(req, timeout):
         sent.append("gateway")
         assert req.get_header("Authorization") == "Bearer test-only-key"
+        if failure == "connect":
+            raise RelayConnectionNotEstablished(TimeoutError())
         raise urllib.error.HTTPError(req.full_url, 429, "", {}, io.BytesIO())
 
     receipt = {
@@ -474,3 +478,28 @@ def test_official_failure_after_rate_limit(tmp_path, monkeypatch, caplog, outcom
             saved = db.execute("select request_id,provider_id,review_only from workbench_direct_receipts").fetchone()
         assert tuple(saved) == (row["request_id"], "deepseek_fixture-blank", 1)
         assert row["request_id"] in caplog.text and "deepseek_fixture-blank" not in caplog.text
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_slow_primary_keeps_remaining_turn_budget(tmp_path, monkeypatch, stream):
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setenv("DEEPSEEK_REVIEW_FALLBACK_KEY", "test-official")
+    store, meter, agent = setup_agent(tmp_path, monkeypatch)
+    response = frame("完成", "stop") if stream else json.dumps({
+        "choices": [{"message": {"content": "完成"}}],
+    }).encode()
+    calls = []
+
+    def primary(request, timeout):
+        calls.append(timeout)
+        if timeout < 28:
+            raise TimeoutError("first response takes 28 seconds")
+        return io.BytesIO(response)
+
+    monkeypatch.setattr("proposal.agent.wopally_urlopen", primary)
+    if stream:
+        answer = list(agent._stream_post({"messages": []}))[-1]
+    else:
+        answer = agent._post("/api/chat", {"messages": []})
+    assert answer["message"]["content"] == "完成"
+    assert len(calls) == 1 and 28 <= calls[0] <= 45
