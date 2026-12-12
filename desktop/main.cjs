@@ -6,6 +6,7 @@ const path = require("node:path");
 const readline = require("node:readline");
 const { setTimeout: delay } = require("node:timers/promises");
 const { pathToFileURL } = require("node:url");
+const { createDesktopUpdater, resumeAfterInstall } = require("./updater.cjs");
 
 const statusPage = path.join(__dirname, "status.html");
 const statusURL = pathToFileURL(statusPage).href;
@@ -28,6 +29,8 @@ let startup;
 let origin = "";
 let token = "";
 let quitting = false;
+let desktopUpdater;
+let servicePID;
 
 function preferredPort() {
   try {
@@ -222,11 +225,16 @@ if (!app.requestSingleInstanceLock()) {
     workbenchWindow.focus();
   });
   app.on("before-quit", () => {
+    if (quitting) return;
     quitting = true;
+    servicePID = service?.pid;
     stopService();
   });
+  app.once("quit", () => desktopUpdater?.apply(servicePID));
   app.on("window-all-closed", () => app.quit());
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
+    if (await resumeAfterInstall()) return;
+    desktopUpdater = createDesktopUpdater(path.join(app.getPath("userData"), "desktop-update.log"));
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       ...(process.platform === "darwin" ? [{ role: "appMenu" }] : []),
       { label: "工作台", submenu: [
@@ -238,9 +246,11 @@ if (!app.requestSingleInstanceLock()) {
       { role: "editMenu", label: "编辑" },
       { role: "viewMenu", label: "视图" },
       { label: "帮助", submenu: [
+        ...(desktopUpdater?.menu || []),
         { label: "安装本机 Ollama", click: () => openExternal("https://ollama.com/download") },
       ] },
     ]));
     makeWindow();
+    desktopUpdater?.start();
   });
 }

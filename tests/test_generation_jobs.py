@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import time
 from contextlib import contextmanager
+from threading import Event
 
 import pytest
 from server.proposal.storage import Store
@@ -164,15 +165,16 @@ def test_edit_between_job_read_and_write_survives(tmp_path, monkeypatch, edited_
     store = Store(tmp_path / "race.db")
     project_id = store.create_project(title="写入竞态")["id"]
     runner = GenerationJobRunner(store)
-    update = store.update_project
+    get_project = store.get_project
     generated = "生成结果"
 
-    def update_with_student_edit(pid, **fields):
-        if fields.get("sections", {}).get("background") == generated:
-            update(pid, sections={edited_section: "学生刚保存的正文"})
-        return update(pid, **fields)
+    def read_with_student_edit(pid):
+        project = get_project(pid)
+        if not project["sections"]:
+            store.update_project(pid, sections={edited_section: "学生刚保存的正文"})
+        return project
 
-    monkeypatch.setattr(store, "update_project", update_with_student_edit)
+    monkeypatch.setattr(store, "get_project", read_with_student_edit)
     job = runner.submit_job(project_id, "background", lambda: {"content": generated})
     runner.executor.shutdown(wait=True)
     completed = runner.get_job_status(job["id"])
@@ -198,7 +200,7 @@ def test_history_failure_preserves_finished_job_text(tmp_path, monkeypatch, chan
     def unavailable(*args, **kwargs):
         raise OSError("offline")
 
-    monkeypatch.setattr(store, "save_section_version", unavailable)
+    monkeypatch.setattr(store, "_insert_section_version", unavailable)
     job = runner.submit_job(project_id, "s", invoke, current_section_content="原文")
     runner.executor.shutdown(wait=True)
     completed = runner.get_job_status(job["id"])
@@ -206,12 +208,12 @@ def test_history_failure_preserves_finished_job_text(tmp_path, monkeypatch, chan
     result = completed["result"]
     assert result["content"] == "生成文本"
     actual = store.get_project(project_id)
-    if changed:
-        assert actual["sections"]["s"] == "原文\n"
-        assert result["conflict_status"] == "user_edit_preserved" and result["result_save_uncertain"]
-    else:
-        assert actual["sections"]["s"] == "生成文本"
-        assert result["material_applied"] and result["material_revision"] == actual["material_revision"]
+    assert actual["sections"]["s"] == ("原文\n" if changed else "原文")
+    assert result["conflict_status"] == "user_edit_preserved" and result["result_save_uncertain"]
+    versions = store.list_section_versions(project_id, "s")
+    assert [(version["source"], version["content"]) for version in versions] == (
+        [("before_replacement", "原文")] if changed else []
+    )
 
 
 def test_save_acknowledges_its_own_revision_if_another_writer_commits_immediately(tmp_path, monkeypatch):
@@ -234,3 +236,40 @@ def test_save_acknowledges_its_own_revision_if_another_writer_commits_immediatel
     assert saved["sections"]["s"] == "第一份正文"
     assert latest["sections"]["s"] == "第二份正文"
     assert saved["material_revision"] + 1 == latest["material_revision"]
+
+
+def test_cancel_after_generation_check_leaves_body_and_history_untouched(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    project_id = store.create_project()["id"]
+    original = "学生原文"
+    project = store.update_project(project_id, sections={"background": original})
+    store.save_section_version(project_id, "background", original)
+    original_versions = store.list_section_versions(project_id, "background")
+    runner = GenerationJobRunner(store, max_workers=1)
+
+    snapshot_read = Event()
+    resume = Event()
+    get_project = store.get_project
+
+    def pause_after_read(pid):
+        snapshot = get_project(pid)
+        if not snapshot_read.is_set():
+            snapshot_read.set()
+            assert resume.wait(5)
+        return snapshot
+
+    monkeypatch.setattr(store, "get_project", pause_after_read)
+    try:
+        job = runner.submit_job(project_id, "background", lambda: {"content": "after-cancel"},
+                                current_section_content=original)
+        assert snapshot_read.wait(5)
+        assert runner.cancel_job(job["id"]) is True
+    finally:
+        resume.set()
+        runner.executor.shutdown(wait=True)
+
+    assert runner.get_job_status(job["id"])["status"] == "cancelled"
+    saved = get_project(project_id)
+    assert saved["sections"]["background"] == original
+    assert saved["material_revision"] == project["material_revision"]
+    assert store.list_section_versions(project_id, "background") == original_versions

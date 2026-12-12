@@ -29,8 +29,8 @@ def local(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(("entry", "stage", "incomplete"), [
     ("jobs", "create_generation_job", False),
-    ("jobs", "save_section_version", False),
-    ("jobs", "save_section_version", True),
+    ("jobs", "complete_generation_job", False),
+    ("jobs", "complete_generation_job", True),
     ("jobs", "model", False),
     ("generate", "save_section_version", False),
     ("generate", "save_section_version", True),
@@ -83,34 +83,47 @@ def test_delete_between_project_read_and_chapter_write(local, monkeypatch, entry
         assert response.status_code == 404
 
 
-def test_cloud_runner_keeps_jobs_and_legacy_history_without_local_project(tmp_path, monkeypatch):
+def test_cloud_runner_commits_via_rpc_and_reads_old_local_history(tmp_path, monkeypatch):
     from server.proposal.jobs import GenerationJobRunner
-    from server.proposal.supabase_store import SupabaseStore
+    from server.proposal.supabase_store import SupabaseStore, request_identity
 
-    cloud = SupabaseStore("https://example.invalid", "test", tmp_path)
+    cloud = SupabaseStore("https://example.invalid", "test", tmp_path, service_role_key="")
     pid = "cloud-only"
     legacy = cloud._job_store.save_section_version(pid, "intro", "之前的备选", source="ai_generated_alternative")
     monkeypatch.setattr(cloud, "get_project", lambda _: {"id": pid, "sections": {}})
+    job_row = {}
     posted = []
 
-    def save_revision(table, method, *, payload):
-        assert (table, method) == ("material_revisions", "POST")
-        posted.append(payload)
-        return [{"id": 42, **payload}]
+    def job_rpc(table, method, *, payload):
+        assert (table, method) == ("rpc/legacy_section_job", "POST")
+        action, args = payload["p_action"], payload["p_args"]
+        if action == "find_active":
+            return None
+        if action == "create":
+            job_row.update(args, status="pending")
+        if action == "update":
+            job_row.update(status=args["status"])
+        if action == "finish":
+            posted.append(args)
+            job_row.update(status="completed", result={**args["result"], "alternative_version_id": "42"})
+            return "completed"
+        return dict(job_row)
 
-    monkeypatch.setattr(cloud, "_rest", save_revision)
+    monkeypatch.setattr(cloud, "_rest", job_rpc)
     runner = GenerationJobRunner(cloud)
+    identity = request_identity.set({"user_id": "owner", "access_token": "test-token"})
     try:
         job = runner.submit_job(pid, "intro", lambda: {"content": "新备选", "review_incomplete": True})
+        runner.executor.shutdown(wait=True)
+        saved = cloud.get_generation_job(job["id"])
     finally:
         runner.executor.shutdown(wait=True)
-    reopened = SupabaseStore("https://example.invalid", "test", tmp_path)
-    monkeypatch.setattr(reopened, "get_project", cloud.get_project)
-    assert reopened._job_store.get_project(pid) is None
-    assert reopened.get_section_version(legacy["id"]) == legacy
-    saved = reopened.get_generation_job(job["id"])
+        request_identity.reset(identity)
+    assert cloud._job_store.get_project(pid) is None
+    assert cloud._job_store.get_generation_job(job["id"]) is None
+    assert cloud.get_section_version(legacy["id"]) == legacy
     assert saved["status"] == "completed" and saved["result"]["alternative_version_id"] == "42"
-    assert [v["content"] for v in posted] == ["新备选"]
+    assert [request["result"]["content"] for request in posted] == ["新备选"]
 
 
 def test_delete_before_archiving_chat_replacement(local, monkeypatch):

@@ -58,11 +58,12 @@
 | 发布渠道 | 版本和标签 |
 | --- | --- |
 | 源码 | `version.json` 的 `project_version` 对应源码标签，例如 `v2.2` |
-| 桌面客户端 | `desktop/package.json` 和 `desktop/package-lock.json` 使用相同版本，对应 `desktop-v<版本>` |
+| 桌面客户端 | `desktop/package.json` 与锁文件记录发版版本下限，发行标签为 `desktop-v<版本>` |
 | Python 项目元数据 | `pyproject.toml` 的版本用于 Python 工具记录本项目，随 Python 包发布需求调整 |
 
 - 源码发版从已合并的提交打标签，创建 GitHub Release 时传入 `--verify-tag --latest=false`。仓库的 Latest Release 指向最近的桌面版，供 README 使用固定下载入口。
-- 桌面发版时更新桌面版本和 `desktop/RELEASE_NOTES.md`，从 `main` 手动运行 `Desktop packages`，开启 `publish`。六种架构通过验收后，流程上传安装包、核验 SHA-256 并公开发行。可用发行页和 `SHA256SUMS.txt` 核对最终资产。
+- 桌面运行时或打包配置的改动合入 `main` 后，`Desktop packages` 自动构建并发布。流程基于已公开的最新桌面版递增补丁版本，也可通过提高 `desktop/package.json` 和锁文件的版本下限发行新的主版本或次版本。需要补发时，可在 `main` 重试失败运行或手动运行该工作流并开启 `publish`。
+- 六种架构通过安装包冒烟测试后，工作流签发 `desktop-update.json` 的 GitHub Actions 发布证明。客户端验证签发工作流及安装包 SHA-256，发行流程还会校验所有已上传资产的校验和。
 - 生产 Web 版本可在公开 `/api/ping` 查看 `commit_sha` 与 `commit_url`，两者指向同一提交。`commit` 保留七位旧格式。无有效来源元数据的部署只报告存活和排版版本。
 
 ## 四、线上健康检查与验证清单 (Post-Deployment Verification)

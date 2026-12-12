@@ -224,7 +224,7 @@ def test_async_review_draft_is_kept_in_job_if_version_write_fails(tmp_path, monk
     store = Store(tmp_path)
     project_id = store.create_project()["id"]
     store.update_project(project_id, sections={"family": "学生原文"})
-    monkeypatch.setattr(store, "save_section_version", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("storage")))
+    monkeypatch.setattr(store, "_insert_section_version", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("storage")))
     runner = GenerationJobRunner(store, max_workers=1)
     calls = []
     def generate():

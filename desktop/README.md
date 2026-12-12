@@ -16,9 +16,17 @@
 
 AI 对话需要先启动本机 [Ollama](https://ollama.com/download) 并下载模型，例如 `ollama pull qwen2.5:7b`。也可在「模型配置」选用兼容接口。工作台会在用户主动搜索论文、查询通知或选择远程模型时使用网络。
 
+## 桌面版自动更新
+
+从 v2.2.0 升级时，请从发行页下载安装对应平台的新版。覆盖安装会沿用应用数据目录。客户端启动后以及运行期间会检查 GitHub 发行版，验证发布证明和文件校验和，在后台下载更新。下载完成后退出客户端即开始安装，也可在「帮助」中选择「重启并安装更新」。
+
+- macOS 请先将应用从 DMG 拖到「应用程序」，并确认有权限替换应用。
+- Linux DEB 安装更新时由系统请求管理员授权，需要桌面环境提供 polkit。使用 TAR.GZ 时，请保留解压产生的独立目录及其名称，并在可写位置运行。
+- 安装失败时，可在应用数据目录查看 `desktop-update.log`，也可从发行页重新下载安装包。
+
 ## 从源码打包
 
-在目标操作系统和 CPU 架构上准备 Node.js 22.12 或更新版本、[uv](https://docs.astral.sh/uv/getting-started/installation/)，再运行以下命令。Windows ARM64 构建还需要 Visual Studio C++ ARM64 工具。
+在目标操作系统和 CPU 架构上准备 Node.js 22.22.2（或 24.15 及之后的 LTS 版本）、[uv](https://docs.astral.sh/uv/getting-started/installation/)，再运行以下命令。Windows ARM64 构建还需要 Visual Studio C++ ARM64 工具。
 
 ```sh
 cd desktop

@@ -472,6 +472,32 @@ def test_legacy_automatic_confirmations_require_fresh_user_action(client, tmp_pa
     assert server_app.tools.search_project_materials(project["id"], "自动提取")["results"]
 
 
+def test_leader_photo_preserves_original_when_cloud_registration_is_unknown(client, monkeypatch, tmp_path):
+    import app as server_app
+
+    project = client.post("/api/projects", json={"title": "照片登记状态待确认"}).json()
+    cloud_store = server_app.SupabaseStore("https://storage.invalid", "test", tmp_path / "cloud")
+    monkeypatch.setattr(cloud_store, "get_project", server_app.store.get_project)
+    monkeypatch.setattr(server_app, "store", cloud_store)
+    discarded = []
+    monkeypatch.setattr(server_app, "_discard_photo", lambda *args: discarded.append(args))
+
+    def registration_timed_out(*args, **kwargs):
+        raise RuntimeError("确认登记结果超时")
+
+    monkeypatch.setattr(cloud_store, "add_document", registration_timed_out)
+    original = b"photo bytes"
+    with pytest.raises(RuntimeError, match="确认登记结果超时"):
+        client.post(
+            f"/api/projects/{project['id']}/leader-photo",
+            files={"file": ("leader.png", original, "image/png")},
+        )
+
+    assert discarded == []
+    saved_file, = (cloud_store.files_dir / project["id"]).glob("*.png")
+    assert saved_file.read_bytes() == original
+
+
 def test_leader_photo_upload_delete_and_export(client):
     import io
     from docx import Document
