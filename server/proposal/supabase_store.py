@@ -1173,6 +1173,16 @@ class SupabaseStore:
         result = self._rpc_result(self._service_rpc(
             "workbench_lookup_paired_voucher", {"p_code_hash": "\\x" + code_hash.hex()}
         ))
+        if result.get("status") == "redeemed":
+            owner = self._identity()["user_id"]
+            mine = result.get("redeemed_by_me")
+            if "redeemed_by_me" not in result:  # During rollout, before the new migration.
+                mine = str(result.get("redeemed_by")) == owner
+            elif mine is None and self.service_role_key:
+                # A service-role request has no auth.uid(). Null ciphertext is lookup-only.
+                intent = self.find_workbench_card_redemption(owner, code_hash)
+                mine = intent.get("status") == "credited"
+            return {"status": "redeemed", "redeemed_by_me": mine is True}
         result["provider_code_ciphertext"] = bytes.fromhex(result["provider_code_ciphertext"])
         return result
 
@@ -1294,11 +1304,12 @@ class SupabaseStore:
                              provider_id, review_only, token=identity["access_token"])
 
     def switch_workbench_to_direct(self, user_id, request_id, key_id):
-        if str(user_id) != self._identity()["user_id"]:
+        identity = self._identity()
+        if str(user_id) != identity["user_id"]:
             raise PermissionError("用户身份不匹配。")
         if cloud_business.enabled():
             return self._user_meter("switch", request_id=request_id, api_key_id=key_id) is True
-        return switch_cloud_hold(user_id, request_id, key_id)
+        return switch_cloud_hold(user_id, request_id, key_id, token=identity["access_token"])
 
     def reserve_workbench_usage(
         self, user_id: str, request_id: str, model: str, reserve_micro_cny: int,

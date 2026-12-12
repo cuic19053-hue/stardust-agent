@@ -58,7 +58,17 @@ class DirectBillingRedemption {
                 throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "工作台卡密尚未启用");
             JsonNode voucher = ledger.userRpc(jwt, "lookup_paired_voucher", instance.objectNode().put("p_code_hash", "\\x" + digest));
             if ("redeemed".equals(voucher.path("status").asText())) {
-                if (!owner.equals(voucher.path("redeemed_by").asText()))
+                // Accept the old payload only until the database rollout finishes.
+                boolean mine = voucher.has("redeemed_by_me")
+                        ? voucher.path("redeemed_by_me").isBoolean() && voucher.get("redeemed_by_me").booleanValue()
+                        : owner.equals(voucher.path("redeemed_by").asText());
+                if (voucher.path("redeemed_by_me").isNull()) {
+                    // Service-role requests have no auth.uid(). A null ciphertext only reads the owner's intent.
+                    JsonNode prior = ledger.userRpc(jwt, "begin_card_redemption", instance.objectNode()
+                            .put("p_user_id", owner).put("p_code_hash", "\\x" + digest).putNull("p_code_ciphertext"));
+                    mine = "credited".equals(prior.path("status").asText());
+                }
+                if (!mine)
                     throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "卡密已被其他用户兑换。");
                 return credited(authorization);
             }

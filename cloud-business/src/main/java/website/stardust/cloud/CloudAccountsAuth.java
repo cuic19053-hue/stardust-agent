@@ -76,6 +76,11 @@ class CloudAccountsAuth {
                 if (bytes.length > MAX_REQUEST) {
                     throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "请求过大。");
                 }
+                if (("signup".equals(path) || ("user".equals(path) && "PUT".equals(method))) && body.has("password")) {
+                    JsonNode password = body.path("password");
+                    if (!password.isTextual() || password.textValue().codePointCount(0, password.textValue().length()) < 8)
+                        throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "密码长度至少需要 8 个字符。");
+                }
                 publisher = HttpRequest.BodyPublishers.ofByteArray(bytes);
             }
             var response = http.send(request.method(method, publisher).build(), HttpResponse.BodyHandlers.ofInputStream());
