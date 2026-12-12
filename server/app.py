@@ -199,7 +199,7 @@ class AuthLoginInput(BaseModel):
 
 class AuthSignupInput(BaseModel):
     email: str = Field(min_length=3, max_length=120)
-    password: str = Field(min_length=6, max_length=200)
+    password: str = Field(min_length=8, max_length=200)
     captcha_token: str | None = None
 
 
@@ -750,7 +750,7 @@ def _friendly_auth_error(msg: str) -> str:
     if "user already registered" in m:
         return "该邮箱已被注册，请直接登录。"
     if "password should be at least" in m:
-        return "密码长度至少需要 6 个字符。"
+        return "密码长度至少需要 8 个字符。"
     if "email not confirmed" in m:
         return "该账号邮箱尚未激活，请查收验证邮件。"
     if "rate limit" in m:
@@ -855,6 +855,15 @@ async def auth_proxy(path: str, request: Request):
     body = await request.body()
     if len(body) > 16384:
         raise HTTPException(413, "请求过大。")
+    if path == "signup" or (path == "user" and request.method == "PUT"):
+        try:
+            fields = json.loads(body) if body else {}
+        except (ValueError, RecursionError):
+            raise HTTPException(400, "认证请求无效。") from None
+        if isinstance(fields, dict) and "password" in fields:
+            password = fields["password"]
+            if not isinstance(password, str) or len(password) < 8:
+                raise HTTPException(422, "密码长度至少需要 8 个字符。")
     headers = {"apikey": SUPABASE_PUBLISHABLE_KEY, "Content-Type": "application/json"}
     authorization = request.headers.get("authorization", "")
     if authorization:
@@ -1445,7 +1454,7 @@ def redeem_recharge_code(payload: RedeemCodeInput, request: Request) -> dict[str
             digest = workbench_voucher_digest(voucher_code)
             voucher = store.lookup_paired_voucher(digest)
             if voucher["status"] == "redeemed":
-                if str(voucher["redeemed_by"]) != user_id:
+                if voucher.get("redeemed_by_me", str(voucher.get("redeemed_by")) == user_id) is not True:
                     raise ValueError("卡密已被其他用户兑换。")
                 return _already_credited_card(user_id)
             ciphertext = voucher["provider_code_ciphertext"]

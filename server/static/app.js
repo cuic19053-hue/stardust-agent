@@ -1349,6 +1349,11 @@
     const password = $("#authPassword").value;
 
     if (state.authMode === "signup") {
+      if (Array.from(password).length < 8) {
+        feedback.className = "auth-feedback error";
+        feedback.textContent = "密码长度至少需要 8 个字符。";
+        return;
+      }
       const domain = (email.split("@")[1] || "").toLowerCase();
       const allowedDomains = ["qq.com", "foxmail.com", "163.com", "126.com", "sina.com", "gmail.com", "outlook.com", "hotmail.com"];
       const isEdu = domain === "edu.cn" || domain.endsWith(".edu.cn");
@@ -7046,7 +7051,11 @@
       $("#authModeToggle").textContent = state.authMode === "signup"
         ? "已有账号？返回登录"
         : "还没有账号？创建账号";
-      $("#authPassword").autocomplete = state.authMode === "signup" ? "new-password" : "current-password";
+      const password = $("#authPassword");
+      const signup = state.authMode === "signup";
+      password.autocomplete = signup ? "new-password" : "current-password";
+      password.minLength = signup ? 8 : 1;
+      password.placeholder = signup ? "至少 8 位" : "请输入密码";
       $("#authFeedback").textContent = "";
       updateTurnstileState();
     });

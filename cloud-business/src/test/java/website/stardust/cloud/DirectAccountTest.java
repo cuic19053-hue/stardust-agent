@@ -48,13 +48,21 @@ class DirectAccountTest {
         when(goTrue.exchange(isNull(),any())).thenReturn((ObjectNode)json.readTree(
                 "{\"status\":429,\"retry_after\":\"30\",\"payload\":{\"msg\":\"rate limit exceeded\"}}"));
         mvc.perform(post("/api/auth/signup").contentType("application/json")
-                .content("{\"email\":\" A@B.test \",\"password\":\"secret\",\"captcha_token\":\"test-token\"}"))
+                .content("{\"email\":\" A@B.test \",\"password\":\"secret88\",\"captcha_token\":\"test-token\"}"))
                 .andExpect(status().isTooManyRequests()).andExpect(header().string("Retry-After","30"))
                 .andExpect(jsonPath("$.detail").value("操作过于频繁，请稍后再试。"));
         var command = ArgumentCaptor.forClass(ObjectNode.class);
         verify(goTrue).exchange(isNull(),command.capture());
         assertThat(command.getValue().path("body").path("email").asText()).isEqualTo("a@b.test");
         assertThat(command.getValue().path("body").path("gotrue_meta_security").path("captcha_token").asText()).isEqualTo("test-token");
+    }
+
+    @Test void shortExistingPasswordsStillLoginButCannotRegister() throws Exception {
+        String body = "{\"email\":\"a@b.test\",\"password\":\"123456\"}";
+        mvc.perform(post("/api/auth/signup").content(body)).andExpect(status().isUnprocessableEntity());
+        verifyNoInteractions(goTrue);
+        when(goTrue.exchange(isNull(),any())).thenReturn((ObjectNode)json.readTree("{\"status\":200,\"payload\":{}}"));
+        mvc.perform(post("/api/auth/login").content(body)).andExpect(status().isOk());
     }
 
     @Test void malformedSdkRequestsNeverReachProvider() throws Exception {

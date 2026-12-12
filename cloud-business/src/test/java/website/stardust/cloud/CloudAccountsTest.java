@@ -82,6 +82,14 @@ class CloudAccountsTest {
         replies.add(new Reply(200, body, Map.of()));
     }
 
+    @ParameterizedTest
+    @CsvSource({"POST,signup", "PUT,user"})
+    void rejectsShortNewPasswordsBeforeForwarding(String method, String path) throws Exception {
+        auth(method, path, Map.of(), Map.of("password", "1234567"), null)
+                .andExpect(status().isUnprocessableEntity());
+        assertThat(received).isEmpty();
+    }
+
     @Test
     void signupRetainsCaptchaEmailCallbackAndRegistrationWithOneProviderCall() throws Exception {
         success("{\"id\":\"fixture\",\"created_at\":\"2026-10-19T00:00:00Z\"}");

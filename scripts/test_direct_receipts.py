@@ -102,7 +102,9 @@ class Charge:
                 result = db(f"select workbench_reserve_usage('{self.owner}','{self.request}','{MODEL}',200000,17)")
             assert json.loads(result)["status"] == "reserved"
             kind = self.kind if self.job else ""
-            assert db(f"""select workbench_switch_to_direct('{BACKEND}','{self.owner}','{self.request}',
+            caller = "set role anon;" if self.job else (
+                f"""set role authenticated; set request.jwt.claims='{{"sub":"{self.owner}"}}';""")
+            assert db(f"""{caller} select workbench_switch_to_direct('{BACKEND}','{self.owner}','{self.request}',
                           17,'{kind}','{self.job}','{self.lease}')""") == "t"
         if self.kind == "review":
             # The active chapter advances before the delayed receipt for its predecessor arrives.

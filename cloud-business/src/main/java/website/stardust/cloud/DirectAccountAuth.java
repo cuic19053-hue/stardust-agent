@@ -49,7 +49,7 @@ class DirectAccountAuth {
         JsonNode input = body(req);
         String email = field(input, "email", 3, 120).strip().toLowerCase(Locale.ROOT);
         ObjectNode credentials = json.createObjectNode().put("email", email)
-                .put("password", field(input, "password", signup ? 6 : 1, 200));
+                .put("password", field(input, "password", signup ? 8 : 1, 200));
         if (signup && input.hasNonNull("captcha_token")) {
             String challenge = field(input, "captcha_token", 0, 16384);
             if (!challenge.isEmpty()) credentials.putObject("gotrue_meta_security").put("captcha_token", challenge);
@@ -122,7 +122,7 @@ class DirectAccountAuth {
     private static final Map<String,String> FRIENDLY = Map.of(
             "invalid login credentials", "邮箱或密码错误，请重新核对。",
             "user already registered", "该邮箱已被注册，请直接登录。",
-            "password should be at least", "密码长度至少需要 6 个字符。",
+            "password should be at least", "密码长度至少需要 8 个字符。",
             "email not confirmed", "该账号邮箱尚未激活，请查收验证邮件。",
             "rate limit", "操作过于频繁，请稍后再试。");
 

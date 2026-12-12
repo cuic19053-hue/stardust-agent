@@ -30,14 +30,19 @@ class DirectRouteUnavailable(RuntimeError):
     pass
 
 
-def switch_cloud_hold(owner, request_id, key_id, *, job_kind="", job_id="", lease=""):
+def switch_cloud_hold(owner, request_id, key_id, *, token=None, job_kind="", job_id="", lease=""):
+    if job_kind:
+        if token or job_kind not in {"material", "review"} or not job_id or not lease:
+            raise PermissionError("任务切换需要有效的任务和租约。")
+    elif not token or job_id or lease:
+        raise PermissionError("交互切换需要用户会话。")
     key = os.environ["SUPABASE_PUBLISHABLE_KEY"]
     request = urllib.request.Request(
         os.environ["SUPABASE_URL"].rstrip("/") + "/rest/v1/rpc/workbench_switch_to_direct",
         data=json.dumps({"p_server_secret": os.environ["WORKBENCH_BACKEND_SECRET"],
                          "p_owner": owner, "p_request": request_id, "p_key": key_id,
                          "p_kind": job_kind, "p_job": job_id, "p_lease": lease}).encode(),
-        headers={"Content-Type": "application/json", "apikey": key, "Authorization": "Bearer " + key},
+        headers={"Content-Type": "application/json", "apikey": key, "Authorization": "Bearer " + (token or key)},
         method="POST",
     )
     with supabase_urlopen(request, timeout=4) as response:

@@ -113,6 +113,23 @@ class DirectBillingTest {
         verify(ledger,never()).userRpc(any(),contains("complete"),any());
     }
 
+    @Test void redeemedVoucherRequiresOwnerWithoutProviderSecretsOrAnotherCredit() throws Exception {
+        enableVoucher();
+        when(accounts.balance(any())).thenReturn(object("{\"credits\":12}"));
+        when(ledger.userRpc(eq("jwt"),eq("lookup_paired_voucher"),any())).thenReturn(
+                object("{\"status\":\"redeemed\",\"redeemed_by_me\":true}"),
+                object("{\"status\":\"redeemed\",\"redeemed_by_me\":false}"),
+                object("{\"status\":\"redeemed\",\"redeemed_by\":\""+OWNER+"\"}"),
+                object("{\"status\":\"redeemed\",\"redeemed_by_me\":null}"));
+        when(ledger.userRpc(eq("jwt"),eq("begin_card_redemption"),any())).thenReturn(object("{\"status\":\"credited\"}"));
+        mvc.perform(redeem(CODE)).andExpect(status().isOk()).andExpect(jsonPath("$.credits_added").value(0));
+        mvc.perform(redeem(CODE)).andExpect(status().isBadRequest());
+        mvc.perform(redeem(CODE)).andExpect(status().isOk()).andExpect(jsonPath("$.duplicate").value(true));
+        mvc.perform(redeem(CODE)).andExpect(status().isOk()).andExpect(jsonPath("$.duplicate").value(true));
+        verify(provider,never()).login();
+        verify(ledger,never()).userRpc(any(),eq("complete_paired_voucher"),any());
+    }
+
     @Test void confirmedVoucherRequiresMatchingAccountAndFaceBeforeAtomicCompletion() throws Exception {
         enableVoucher();
         when(ledger.userRpc(eq("jwt"),eq("lookup_paired_voucher"),any())).thenReturn(object(

@@ -254,3 +254,57 @@ def test_user_meter_with_real_spring_and_ledger(tmp_path, monkeypatch):
             assert revoked.value.status == 403
         finally:
             request_identity.reset(token)
+
+
+def test_legacy_interactive_switch_uses_owner_session(monkeypatch, tmp_path):
+    import io
+    from proposal import deepseek_fallback
+
+    monkeypatch.setenv("SUPABASE_URL", "https://fixture.invalid")
+    monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY", "public")
+    monkeypatch.setenv("WORKBENCH_BACKEND_SECRET", "fixture-backend")
+    monkeypatch.setattr(cloud_business, "enabled", lambda: False)
+    store = SupabaseStore("https://fixture.invalid", "public", tmp_path, service_role_key="")
+    with patch.object(deepseek_fallback, "supabase_urlopen", return_value=io.BytesIO(b"true")) as send:
+        token = request_identity.set({"user_id": "owner", "access_token": "fixture-user"})
+        try:
+            assert store.switch_workbench_to_direct("owner", REQUEST, 7)
+            assert send.call_args.args[0].get_header("Authorization") == "Bearer fixture-user"
+            with pytest.raises(PermissionError):
+                deepseek_fallback.switch_cloud_hold("owner", REQUEST, 7)
+            with pytest.raises(PermissionError):
+                store.switch_workbench_to_direct("other", REQUEST, 7)
+            assert send.call_count == 1
+        finally:
+            request_identity.reset(token)
+
+
+@pytest.mark.skipif(os.environ.get("RUN_CLOUD_USER_METER_TESTS") != "1", reason="Disposable local ledger")
+def test_switch_grants_and_redeemed_voucher_shape():
+    import json
+    from scripts.cloud_tracks_fixture import BACKEND, OTHER, UID, local
+
+    with local() as stack:
+        sql = stack.sql
+        mine = f"""set role authenticated; set request.jwt.claims='{{"sub":"{UID}"}}'; """
+        other = f"""set role authenticated; set request.jwt.claims='{{"sub":"{OTHER}"}}'; """
+        sql(f"select public.workbench_grant_payment_credits('{UID}','fixture-switch-credit',1000000)")
+        sql(f"select public.workbench_reserve_usage('{UID}','{REQUEST}','{TEXT}',200000,17)")
+        switch = f"select public.workbench_switch_to_direct('{BACKEND}','{UID}','{REQUEST}',17,"
+        for prefix, tail in [("set role anon; ", "'','',''"), (other, "'','',''"),
+                             (mine, "'review','job','lease'"), (mine, "'','job',''")]:
+            with pytest.raises(RuntimeError):
+                sql(prefix + switch + tail + ")")
+        assert sql(mine + switch + "'','','')") == "t"
+        assert sql(mine + switch + "'','','')") == "f"
+        assert sql("select count(*) from workbench_usage_events where direct_fallback") == "1"
+        digest = "decode(repeat('ab',32),'hex')"
+        sql(f"""insert into workbench_vouchers(id,batch_id,code_hash,face_value_micro_cny,status,provider_code_ciphertext)
+                values(gen_random_uuid(),gen_random_uuid(),{digest},1000000,'active',decode('aa','hex'))""")
+        lookup = f"select public.workbench_backend_lookup_paired_voucher({digest},'{BACKEND}')"
+        assert json.loads(sql(mine + lookup))["provider_code_ciphertext"] == "aa"
+        sql(f"update workbench_vouchers set status='redeemed',redeemed_by='{UID}' where code_hash={digest}")
+        for prefix, expected in [(mine, True), (other, False)]:
+            assert json.loads(sql(prefix + lookup)) == {"status": "redeemed", "redeemed_by_me": expected}
+        assert json.loads(sql(f"set role service_role; select workbench_lookup_paired_voucher({digest})")) == {
+            "status": "redeemed", "redeemed_by_me": None}

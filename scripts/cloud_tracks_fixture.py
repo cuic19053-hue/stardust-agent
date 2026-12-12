@@ -35,6 +35,8 @@ BACKEND = secrets.token_hex(32)
 MIGRATIONS = [
     "stardust_agent_core", "encrypted_user_model_config", "workbench_credit_ledger", "workbench_credit_ledger_hardening",
     "workbench_backend_capability", "workbench_free_chats_policy", "workbench_registration_trial_cutoff",
+    "workbench_vouchers", "workbench_paired_redemption", "workbench_existing_balance_codes",
+    "lookup_card_before_provider_login", "harden_direct_switch_and_voucher_lookup",
     "material_pipeline", "enable_worker_capability_rls", "material_worker_context",
     "authorize_worker_byok_calls", "workbench_nonblocking_reconciliation", "billing_reconciliation_worker",
     "billing_reconciliation_scheduler", "billing_scheduler_signed_tick", "material_pipeline_all_skills",

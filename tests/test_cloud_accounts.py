@@ -155,3 +155,17 @@ def test_balance_fails_closed_without_legacy_read(gateway):
     result = client.get("/api/user/balance", headers={"Authorization": "Bearer expired-at-read"})
     assert result.status_code == 401
     assert [c[0] for c in calls] == ["/v1/session", "/v1/accounts/balance"]
+
+
+def test_new_password_floor_does_not_lock_out_existing_accounts(gateway):
+    client, replies, calls = gateway
+    short = {"email": "student@example.test", "password": "1234567"}
+    assert client.post("/api/auth/signup", json=short).status_code == 422
+    assert client.post("/api/auth/proxy/signup", json=short).status_code == 422
+    assert client.put("/api/auth/proxy/user", json=short).status_code == 422
+    assert not calls
+    for path, password in [("signup", "12345678"), ("login", "123456")]:
+        replies.append((200, {"status": 200, "payload": {"id": "owner"}}))
+        response = client.post("/api/auth/" + path, json={**short, "password": password})
+        assert response.status_code == 200
+        assert calls.pop()[1]["body"]["password"] == password
