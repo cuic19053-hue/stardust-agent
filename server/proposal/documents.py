@@ -136,10 +136,18 @@ def extract_file(filename: str, data: bytes) -> Extraction:
         if len(text) > 1_000_000:
             text = text[:1_000_000]
             warning = " ".join(filter(None, [warning, "文件文字超过 100 万字符，仅提取前 100 万字符；原文件完整保留。"]))
-        lines = [line for line in text.splitlines() if line.strip()]
+        numbered_lines = []
+        source_pages = []
+        line_no = 0
+        for line in text.splitlines():
+            # Blank lines still occupy a location in the original file.
+            line_no = line_no + 1
+            if line.strip():
+                numbered_lines.append(f"[行 {line_no}] {line}")
+                source_pages.append((f"行 {line_no}", line))
         return Extraction(
-            text=_clean_text("\n".join(f"[行 {i + 1}] {line}" for i, line in enumerate(lines))),
-            source_pages=[(f"行 {i + 1}", line) for i, line in enumerate(lines)],
+            text=_clean_text("\n".join(numbered_lines)),
+            source_pages=source_pages,
             warning=warning,
         )
 
