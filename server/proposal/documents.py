@@ -13,6 +13,7 @@ from threading import Lock
 from typing import Any
 
 from docx import Document
+from docx.text.paragraph import Paragraph
 from pypdf import PdfReader
 
 from utils.pdfium_render import open_pdf, save_page_png
@@ -98,6 +99,26 @@ def _ocr_image(image: Any) -> tuple[str, int]:
     return "\n".join(lines), low
 
 
+def _docx_cell_text(cell) -> str:
+    """Read a cell's paragraphs and nested tables in their original order."""
+    texts = []
+    for block in cell.iter_inner_content():
+        if isinstance(block, Paragraph):
+            text = block.text.strip()
+            if text:
+                texts.append(text)
+        else:
+            for row in block.rows:
+                cell_texts = []
+                for inner_cell in row.cells:
+                    text = _docx_cell_text(inner_cell)
+                    if text:
+                        cell_texts.append(text)
+                if cell_texts:
+                    texts.append(" | ".join(cell_texts))
+    return "\n".join(texts)
+
+
 def extract_file(filename: str, data: bytes) -> Extraction:
     ext = Path(filename).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
@@ -123,7 +144,12 @@ def extract_file(filename: str, data: bytes) -> Extraction:
                 parts.append((f"段落 {index}", text))
         for table_index, table in enumerate(document.tables, 1):
             for row_index, row in enumerate(table.rows, 1):
-                row_text = " | ".join(cell.text.strip() for cell in row.cells if cell.text.strip())
+                cell_texts = []
+                for cell in row.cells:
+                    text = _docx_cell_text(cell)
+                    if text:
+                        cell_texts.append(text)
+                row_text = " | ".join(cell_texts)
                 if row_text:
                     parts.append((f"表格 {table_index} 第 {row_index} 行", row_text))
         return Extraction(
