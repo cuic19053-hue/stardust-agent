@@ -11,7 +11,6 @@ Type=simple
 WorkingDirectory=/opt/stardust-offline/current
 RuntimeDirectory=stardust-offline
 RuntimeDirectoryMode=0750
-ExecStartPre=/usr/bin/chown stardust-offline:stardust-offline /run/stardust-offline
 ExecStartPre=/usr/bin/sha256sum --quiet -c SHA256SUMS
 ExecStart=/bin/sh start.sh
 ExecStop=/usr/bin/docker stop --time 10 stardust-offline

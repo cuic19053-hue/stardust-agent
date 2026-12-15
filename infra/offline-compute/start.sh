@@ -4,6 +4,8 @@ root=$(pwd -P)
 uid=$(id -u stardust-offline)
 gid=$(id -g stardust-offline)
 test "$uid" -ne 0 && test "$gid" -ne 0
+# systemd re-applies RuntimeDirectory ownership between ExecStartPre and ExecStart.
+chown stardust-offline:stardust-offline /run/stardust-offline
 image=$(cat image.id)
 test "$(docker image inspect "$image" --format '{{.Id}}')" = "$image"
 exec docker run --rm --pull=never --name stardust-offline --network none \
