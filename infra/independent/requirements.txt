@@ -1,0 +1,13 @@
+# Installed next to the pinned worker image which provides FastAPI, cryptography and httpx.
+psycopg[binary,pool]==3.3.10
+psycopg-pool==3.3.4
+PyJWT==2.15.1
+uvicorn==0.54.0
+h11==0.16.0
+click==8.5.1
+typing-extensions==4.16.0
+bcrypt==5.1.0
+argon2-cffi==25.1.0
+argon2-cffi-bindings==26.2.0
+cffi==2.1.1
+pycparser==3.12
