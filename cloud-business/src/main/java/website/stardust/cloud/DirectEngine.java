@@ -14,6 +14,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
@@ -42,6 +43,27 @@ class DirectEngine implements DirectBillingBroker.Transport {
     private final boolean localQaEnabled;
     @Value("${STARDUST_CREDENTIAL_BROKER:false}")
     private boolean credentialBroker;
+
+    private OfflineCompute offline;
+
+    @Value("${STARDUST_OFFLINE_COMPUTE:false}")
+    void enableOffline(boolean enabled) {
+        if (!enabled) return;
+        offline = new OfflineCompute(Path.of("/run/stardust-offline/compute.sock"), json);
+        // Exercise the real filesystem permissions as the dynamic Spring service user.
+        var log = System.getLogger(DirectEngine.class.getName());
+        try {
+            var response = offline.invoke("figure-specs",
+                    json.createObjectNode().set("items", json.createArrayNode()), Duration.ofSeconds(3));
+            if (response.status() == 200 && response.body().isArray() && response.body().isEmpty()) {
+                log.log(System.Logger.Level.INFO, "Offline computation probe passed");
+                return;
+            }
+        } catch (IOException unavailable) {
+            // Keep the pre-existing remote route usable during a local restart.
+        }
+        log.log(System.Logger.Level.WARNING, "Offline computation probe failed");
+    }
 
     boolean brokerEnabled() { return credentialBroker; }
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4))
@@ -100,6 +122,18 @@ class DirectEngine implements DirectBillingBroker.Transport {
     JsonNode compute(String authorization, String operation, JsonNode body) {
         if (!operation.matches("[a-z][a-z0-9-]*")) throw new IllegalArgumentException("Invalid operation");
         if (operation.equals("engine-capabilities")) return capabilities();
+        if (offline != null && OfflineCompute.supports(operation, body)) {
+            // This frame contains no bearer, business credential or HTTP headers.
+            // A local validation rejection must never be retried via another engine.
+            try {
+                var result = offline.invoke(operation, body, Duration.ofSeconds(45));
+                if (result.status() == 200) return result.body();
+                if (result.status() < 500) throw engineFailure(result.status());
+            } catch (IOException unavailable) {
+                if (Thread.currentThread().isInterrupted()) throw engineFailure(503);
+                // Only these side-effect-free operations can use the existing fallback.
+            }
+        }
         try {
             var req = request(authorization, "/internal/direct/" + operation).header("Content-Type","application/json")
                     .POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(body))).build();
