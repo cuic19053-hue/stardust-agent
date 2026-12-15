@@ -8,12 +8,11 @@ import re
 from collections import Counter, defaultdict
 
 from . import fact_wording
-from .documents import split_into_chunks
+from .documents import LOCATOR, split_into_chunks
 from .knowledge import PublicKnowledgeRetriever, matching_sources
 from .review_evidence import claim_type
 
 CITATION = re.compile(r"\[来源[：:]\s*([^\]\n]+)\]")
-LOCATOR = re.compile(r"^\[(第\s*\d+\s*页|段落\s*\d+|表格\s*\d+\s*第\s*\d+\s*行|行\s*\d+|图片 OCR)\]\s*")
 MONEY = re.compile(r"(?:\d[\d,.]{0,24}|[一二三四五六七八九十百千万两]{1,24})\s*(?:万|千|百)?元")
 EXPENSE = re.compile(r"预算|经费|耗材|材料费|设备费|差旅费|支出|报销|资助")
 ELIGIBILITY = re.compile(r"申报资格|申请资格|符合.{0,6}(?:申报|申请)条件|(?:可以|可|不得|不能|有资格)(?:申报|申请)|"

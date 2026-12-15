@@ -1,4 +1,5 @@
 """Publish reviewed text together with the index built from that text."""
+from .documents import MAX_REVIEW_CHARS
 from .materials import MaterialConflict
 
 
@@ -11,8 +12,8 @@ def review_document(store, retriever, document, text, confirmed, expected_revisi
         raise ValueError("Word/PDF 模板不作为项目事实材料索引。")
     if confirmed and not text.strip():
         raise ValueError("识别文字为空，请先补充再确认。")
-    if len(text) > 200_000:
-        raise ValueError("材料校对文字最多支持 200,000 个字符。")
+    if len(text) > MAX_REVIEW_CHARS:
+        raise ValueError(f"材料校对文字最多支持 {MAX_REVIEW_CHARS:,} 个字符。")
     revision = document.get("review_revision")
     if revision is None:
         raise DocumentReviewUnavailable("材料校对暂时不可用，请稍后重试。")
