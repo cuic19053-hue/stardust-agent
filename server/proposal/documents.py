@@ -13,6 +13,7 @@ from threading import Lock
 from typing import Any
 
 from docx import Document
+from docx.table import _Cell
 from pypdf import PdfReader
 
 from utils.pdfium_render import open_pdf, save_page_png
@@ -123,7 +124,14 @@ def extract_file(filename: str, data: bytes) -> Extraction:
                 parts.append((f"段落 {index}", text))
         for table_index, table in enumerate(document.tables, 1):
             for row_index, row in enumerate(table.rows, 1):
-                row_text = " | ".join(cell.text.strip() for cell in row.cells if cell.text.strip())
+                # Physical cells avoid repeating horizontally merged cells, and
+                # skipping vMerge continuations avoids repeating vertically merged text.
+                cells = [
+                    _Cell(tc, table).text.strip()
+                    for tc in row._tr.tc_lst
+                    if tc.vMerge != "continue"
+                ]
+                row_text = " | ".join(text for text in cells if text)
                 if row_text:
                     parts.append((f"表格 {table_index} 第 {row_index} 行", row_text))
         return Extraction(
