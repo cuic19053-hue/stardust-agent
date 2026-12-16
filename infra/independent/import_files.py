@@ -1,4 +1,4 @@
-"""CH host only. Takes per-object export keys on stdin, never the backup key."""
+"""Shared stage importer. The CH CLI takes only per-object export keys on stdin."""
 
 import base64
 import hashlib
@@ -40,16 +40,7 @@ def check(ok):
 def run():
     check(os.geteuid() == 0 and not sys.stdin.isatty())
     keys = json.load(sys.stdin)
-    query = """
-    SELECT json_build_object('name',o.name,'mime',o.mime,'size',o.size,'blob',f.blob,'hash',f.sha256)
-    FROM storage.objects o JOIN recovery.file_map f USING(bucket_id,name)
-    WHERE o.bucket_id='stardust-project-files' AND current_database()='stardust_stage'
-      AND current_setting('listen_addresses')='' AND NOT EXISTS(SELECT FROM file_store.uploads);
-    """
-    inventory = [
-        json.loads(x)
-        for x in subprocess.check_output(PSQL, input=query.encode()).splitlines()
-    ]
+    inventory = load_inventory(PSQL)
     check(inventory and set(keys) == {r["blob"] for r in inventory})
     keyfile = ROOT / "secrets/files"
     if not keyfile.exists():
@@ -58,9 +49,42 @@ def run():
         keyfile.chmod(0o400)
         os.chown(keyfile, 65534, 65534)
     cipher = AESGCM(keyfile.read_bytes())
+
+    def read_object(name):
+        path = ROOT / "objects" / name
+        if not path.exists():
+            path = ARCHIVE / name
+        check(not path.is_symlink() and path.is_file())
+        blob = path.read_bytes()
+        check(blob[:4] == b"SDB2")
+        return AESGCM(base64.b64decode(keys[name], validate=True)).decrypt(
+            blob[4:16], blob[16:], name.encode()
+        )
+
+    import_objects(PSQL, inventory, cipher, read_object)
+
+
+def load_inventory(psql):
+    query = """
+    SELECT json_build_object('name',o.name,'mime',o.mime,'size',o.size,'blob',f.blob,'hash',f.sha256)
+    FROM storage.objects o JOIN recovery.file_map f USING(bucket_id,name)
+    WHERE o.bucket_id='stardust-project-files' AND current_database()='stardust_stage'
+      AND current_setting('listen_addresses')='' AND NOT EXISTS(SELECT FROM file_store.uploads);
+    """
+    return [
+        json.loads(x)
+        for x in subprocess.check_output(psql, input=query.encode()).splitlines()
+    ]
+
+
+def import_objects(psql, inventory, cipher, read_object):
+    check(inventory)
     total = blocks = 0
     with subprocess.Popen(
-        PSQL, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL
+        psql,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
     ) as proc:
 
         def write(line):
@@ -75,15 +99,7 @@ def run():
             for rec in inventory:
                 name = rec["blob"]
                 check(re.fullmatch("[a-f0-9]{64}\\.gcm", name))
-                path = ROOT / "objects" / name
-                if not path.exists():
-                    path = ARCHIVE / name
-                check(not path.is_symlink() and path.is_file())
-                blob = path.read_bytes()
-                check(blob[:4] == b"SDB2")
-                plain = AESGCM(base64.b64decode(keys[name], validate=True)).decrypt(
-                    blob[4:16], blob[16:], name.encode()
-                )
+                plain = read_object(name)
                 check(
                     len(plain) == rec["size"]
                     and hashlib.sha256(plain).hexdigest() == rec["hash"]

@@ -42,7 +42,7 @@ BEGIN
   RESET ROLE;
   count_users:=count_users+1;
  END LOOP;
- IF failures<>0 OR count_users<>330 THEN RAISE EXCEPTION 'Tenant check failed'; END IF;
+ IF failures<>0 OR count_users=0 OR count_users<>(SELECT count(*) FROM src_auth.users) THEN RAISE EXCEPTION 'Tenant check failed'; END IF;
  IF has_table_privilege('authenticated','public.workbench_credit_wallets','UPDATE')
     OR has_table_privilege('authenticated','public.workbench_card_redemptions','SELECT')
     OR has_table_privilege('anon','public.projects','SELECT')

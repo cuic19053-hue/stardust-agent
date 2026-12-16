@@ -2,6 +2,7 @@
 
 import re
 import subprocess
+from functools import partial
 from pathlib import Path
 
 root = Path(__file__).resolve().parent
@@ -13,7 +14,7 @@ def require(ok, message):
         raise RuntimeError(message)
 
 
-def sql(body, step="preflight"):
+def execute(body, step="preflight", *, container):
     reply = subprocess.run(
         [
             "docker",
@@ -21,7 +22,7 @@ def sql(body, step="preflight"):
             "-i",
             "-u",
             "postgres",
-            "stardust-pg-stage",
+            container,
             "psql",
             "-XqAt",
             "-v",
@@ -77,7 +78,8 @@ CREATE FUNCTION storage.foldername(text) RETURNS text[] LANGUAGE sql IMMUTABLE A
 """
 
 
-def align():
+def align(container="stardust-pg-stage"):
+    sql = partial(execute, container=container)
     inventory = sql(
         "SELECT source_table,expected,expected_sha FROM recovery.checks ORDER BY source_table;"
     )
@@ -226,8 +228,9 @@ def align():
     require(not bad, "check failed")
     print(sql((root / "tenant-check.sql").read_text(), "rls"), flush=True)
 
+    sql((root / "storage.sql").read_text(), "storage")
+    sql((root / "tickets.sql").read_text(), "tickets")
+
 
 if __name__ == "__main__":
     align()
-    sql((root / "storage.sql").read_text(), "storage")
-    sql((root / "tickets.sql").read_text(), "tickets")

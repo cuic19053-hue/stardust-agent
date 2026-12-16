@@ -25,3 +25,31 @@ docker exec -i -u postgres stardust-pg-stage psql -XqAt -v ON_ERROR_STOP=1 -d st
 在安装好依赖的本地环境运行 `python3 offline_checks.py` 可以测试密码校验兼容性、账号限制、加密块防篡改、下载范围和令牌限制。仅使用随机合成样本。真实密码校验记录、会话、密钥和个人数据不得写入源码、测试输出或发布日志。
 
 如需暂停验证，先确认临时验收已完成，再依次停止 stardust-file-stage、stardust-pg-reader、stardust-pg-stage。保留私有数据目录和密钥。停用这些验证实例不会切换线上数据库。
+
+## 在另一台机器重建业务快照
+
+在可信的备份保管机上，使用本地 Docker Unix 套接字、Python 3.11 以上和 cryptography。事先核对恢复包与提交版本，并缓存 cold_recovery.py 固定摘要的 pgvector 镜像。备份主密钥文件只允许当前用户访问。下列命令中的 KIT 是已核验的迁移包目录，MASTER_KEY_FILE 是独立保管的密钥文件路径，WRAPPED_FILE_KEY 指向已加密的文件密钥副本。只通过本机路径指定文件。
+
+~~~bash
+python3 -B recovery_checks.py
+python3 -B cold_recovery.py "$KIT" "$MASTER_KEY_FILE" "$WRAPPED_FILE_KEY"
+~~~
+
+工具只在新建的禁网容器运行。PostgreSQL 数据目录使用 4 GiB 的内存文件系统，整个容器上限为 5 GiB，按当前快照大小设置。先用恢复包中的文件元数据模拟旧库查询，再重放数据库迁移、核对账号权限和账本，并将每份文件重新加密导入，逐块解密读回。最后停止并移除本次容器。仅打印汇总值。演练覆盖业务快照重建，CH 上独立库的后续写入和原平台的登录校验数据均需单独备份。此过程未验证线上身份服务。
+
+## 切换前的差异检查
+
+旧库获得本项目所需的读取权限后，在受控环境使用已配置的 PostgreSQL 连接服务。需先核实连接确实指向本项目旧库，且连接有权完整读取迁移范围。禁止将数据库连接串或凭据写入命令、代码或报告。结果仅含表名、行数与表级摘要，应留在私有目录。
+
+~~~bash
+set -eu
+umask 077
+python3 -B source_check.py --sql > "$PRIVATE_DIR/source-check.sql"
+PGSERVICE="$SOURCE_SERVICE" psql -Xq --csv -v ON_ERROR_STOP=1 \
+  -f "$PRIVATE_DIR/source-check.sql" > "$PRIVATE_DIR/current.csv"
+python3 -B source_check.py --compare "$KIT/final-checks.csv" "$PRIVATE_DIR/current.csv"
+~~~
+
+单个可重复读事务覆盖 34 张表的指定列，文件范围限定到项目桶。账密、会话和文件正文不在比较范围内。受行级策略限制的关系会从结果剔除，缺表、重复行、损坏输入会使比较失败。退出码 0 表示这组字段一致，2 表示发现变化，1 表示输入无效。行数差为 0 也可能有内容修改。比较只用于定位需要重新同步的表，绝不直接回写源库。新增表、字段、其他存储桶和授权变更另行盘点。旧库仍有写入时只能作为预估，正式停写后需重新采集一致快照，在新隔离库重建并对比最终基线，逐一验证文件与账号，再考虑切换。
+
+主机启动后的 stage-readiness.sql 可通过本机容器的 psql 只读运行，用于核对隔离配置、账号、文件分块结构、写入名单及钱包。它是启动检查，不能代替全量摘要复核或文件解密读回。
