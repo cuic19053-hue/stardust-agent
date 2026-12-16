@@ -302,8 +302,8 @@ class ProjectRetriever:
         limit = max(1, min(top_k, 10))
         selected = scored[:limit]
         # Expand only the best hit, never a generated summary or a second hop.
-        # The companion keeps its own chunk ID, page label and verbatim content.
-        if selected and limit > 1 and not re.search(r"第\s*\d+\s*页|\bpage\s*\d+", query, re.I):
+        # Context may fill an empty slot, never displace a ranked result.
+        if 0 < len(selected) < limit and not re.search(r"第\s*\d+\s*页|\bpage\s*\d+", query, re.I):
             anchor = selected[0][1]
             number = table_page(anchor)
             if number and possible_boundary(anchor["content"].partition("\n")[2]):
@@ -315,9 +315,9 @@ class ProjectRetriever:
                         window = fetch(project_id, anchor["document_id"], number) if callable(fetch) else []
                     except (RuntimeError, OSError):
                         window = []
-                other = adjacent_chunk(anchor, number, window)
+                other = adjacent_chunk(anchor, number, window, query)
                 if other and not any(c.get("id") == other["id"] for _, c in selected):
-                    selected = selected[:limit - 1] + [(0.0, other)]
+                    selected.append((0.0, other))
         results = [
             {
                 "source_name": item["source_name"],

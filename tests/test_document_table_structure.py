@@ -142,6 +142,76 @@ def test_split_pdf_returns_two_distinct_page_sources_in_both_directions(tmp_path
         assert len(retriever.search(pid, query, top_k=1)["results"]) == 1
 
 
+def _pdf_rows(*rows):
+    return [(x, 550 - 45 * i, value) for i, row in enumerate(rows)
+            for x, value in zip((30, 230), row) if value]
+
+
+def test_middle_page_prefers_a_split_row_over_a_repeated_header(tmp_path):
+    result = _native_pdf(
+        _pdf_rows(("Item", "Cost"), ("Paper", "1350")),
+        _pdf_rows(("Item", "Cost"), ("Goggles", "372"), ("Microscope",)),
+        _pdf_rows(("", "5467"), ("Fees", "870")),
+    )
+    retriever, pid = indexed(tmp_path, result, "预算.pdf")
+    hits = retriever.search(pid, "Microscope", top_k=2)["results"]
+    assert [h["source_ref"] for h in hits] == ["第 2 页", "第 3 页"]
+    assert hits[1]["context_only"] and hits[1]["score"] == 0
+    assert "5467" in hits[1]["text"] and "5467" not in hits[0]["text"]
+    assert hits[0]["chunk_id"] != hits[1]["chunk_id"]
+
+
+def test_two_split_boundaries_follow_the_matched_value_or_label(tmp_path):
+    result = _native_pdf(
+        _pdf_rows(("Item", "Cost"), ("Paper",)),
+        _pdf_rows(("", "1350"), ("Goggles", "372"), ("Item", "Cost"), ("Microscope",)),
+        _pdf_rows(("", "5467"), ("Fees", "870")),
+    )
+    retriever, pid = indexed(tmp_path, result, "预算.pdf")
+    for query, neighbor in (("1350", "第 1 页"), ("Microscope", "第 3 页")):
+        hits = retriever.search(pid, query, top_k=2)["results"]
+        assert [h["source_ref"] for h in hits] == ["第 2 页", neighbor]
+
+
+def test_completed_budget_does_not_link_to_a_new_table_with_the_same_header(tmp_path):
+    result = _native_pdf(
+        _pdf_rows(("Department Alpha",), ("Item", "Cost"), ("Microscope", "1250"), ("Total", "1250")),
+        _pdf_rows(("Item", "Cost"), ("Coral", "9999"), ("Total", "9999"), ("Department Bravo",)),
+        _pdf_rows(("Microscope",), ("Study Notes",)),
+    )
+    retriever, pid = indexed(tmp_path, result, "预算.pdf")
+    for limit in (2, 3):
+        hits = retriever.search(pid, "Microscope Alpha", top_k=limit)["results"]
+        assert [h["source_ref"] for h in hits] == ["第 1 页", "第 3 页"]
+        assert all(h["score"] > 0 for h in hits)
+    assert "跨页" not in result.warning
+
+
+def test_table_context_can_fill_a_free_slot_but_never_replace_a_hit(tmp_path):
+    result = _native_pdf(
+        _pdf_rows(("Department Alpha",), ("Item", "Cost"), ("Microscope", "1250")),
+        _pdf_rows(("Item", "Cost"), ("Coral", "9999")),
+        _pdf_rows(("Microscope",), ("Study Notes",)),
+    )
+    retriever, pid = indexed(tmp_path, result, "预算.pdf")
+    hits = retriever.search(pid, "Microscope Alpha", top_k=2)["results"]
+    assert [h["source_ref"] for h in hits] == ["第 1 页", "第 3 页"]
+    expanded = retriever.search(pid, "Microscope Alpha", top_k=3)["results"]
+    assert expanded[:2] == hits
+    assert expanded[2]["source_ref"] == "第 2 页" and expanded[2]["context_only"]
+
+
+def test_budget_totals_close_the_table_without_hiding_ordinary_items():
+    from server.proposal.pdf_tables import continuation
+
+    right = "项目 | 金额\n耗材费 | 1200"
+    for label in ("合 计", "总计：", "TOTAL", "Grand Total"):
+        left = f"项目 | 金额\n设备费 | 3000\n{label} | 3000"
+        assert not continuation(left, right)
+        assert not continuation(left + "\n新项目", "1800\n图书 | 800")
+    assert continuation("项目 | 金额\nTotal station | 3000", right)
+
+
 def test_adjacent_pdf_tables_need_evidence_and_the_same_document():
     from server.proposal.pdf_tables import continuation
 

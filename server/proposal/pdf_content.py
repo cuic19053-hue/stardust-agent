@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import io
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import closing
 
 from utils.pdfium_render import open_pdf, save_page_png
@@ -68,18 +68,43 @@ def _scan(data, page_index, native):
 
 
 def _supplement(native, scanned):
-    """Keep native lines verbatim. Each can suppress at most one OCR copy."""
+    """Match complete native rows once, even when OCR emits one line per cell."""
     def key(line):
         return "".join(line.split()).casefold()
 
-    seen = Counter(key(line) for line in native.splitlines())
+    def words(line):
+        return " ".join(line.casefold().split())
+
+    seen = Counter()
+    widths = defaultdict(set)
+    inline = {}
+    for line in native.splitlines():
+        row = tuple(key(cell) for cell in line.split("|"))
+        seen[row] += 1
+        if len(row) > 1 and all(row):
+            widths[row[0]].add(len(row))
+            inline[words(line.replace("|", " "))] = row
+
+    lines = [line for line in scanned.splitlines() if line.strip()]
+    keys = [key(line) for line in lines]
     extra = []
-    for line in scanned.splitlines():
-        normalized = key(line)
-        if seen[normalized]:
-            seen[normalized] -= 1
-        elif normalized:
-            extra.append(line)
+    i = 0
+    while i < len(lines):
+        # Never subtract individual cells: a different expense can cost the same.
+        for width in sorted(widths.get(keys[i], ()), reverse=True):
+            row = tuple(keys[i:i + width])
+            if len(row) == width and seen[row]:
+                break
+        else:
+            width = 1
+            row = tuple(keys[i].split("|"))
+            if not seen[row]:
+                row = inline.get(words(lines[i]))
+        if seen[row]:
+            seen[row] -= 1
+        else:
+            extra.append(lines[i])
+        i += width
     return "\n".join(extra)
 
 
@@ -106,7 +131,7 @@ def read_page(page, number, data, native, ocr):
             if image is not None:
                 scanned, low = ocr(image)
                 extra = _supplement(native, scanned)
-                if not extra and not fields:
+                if not scanned.strip() and not fields:
                     incomplete = True
     except Exception:
         # The existing text is still useful if OCR or the renderer is unavailable.

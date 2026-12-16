@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from typing import Literal
 
 _SEPARATOR = re.compile(r"[ \t]{2,}|\t")
 _BUDGET = re.compile(r"(?:开支|支出|费用|经费|预算)?(?:科目|项目|类别|名称)|category|item|description", re.I)
@@ -11,6 +12,7 @@ _NAME = re.compile(r"(?:学生)?姓名|name", re.I)
 _TIME = re.compile(r"(?:签到|签退|打卡|到场)(?:时间)?|(?:check-?in|sign-?in)(?:time)?|time", re.I)
 _MONEY = re.compile(r"[¥￥$]?\s*\d+(?:[,，]\d{3})*(?:\.\d{1,2})?\s*(?:万元|元|CNY|RMB)?", re.I)
 _CLOCK = re.compile(r"(?:[01]?\d|2[0-3])[:：][0-5]\d(?:[:：][0-5]\d)?")
+_TOTAL = re.compile(r"(?:合计|总计|小计|(?:grand|sub)?total)[:：]?")
 
 
 def _cells(line):
@@ -83,8 +85,13 @@ def native_table_text(page, plain: str, previous: str = "") -> str:
 
 def _last_table(rows):
     for i in range(len(rows) - 2, -1, -1):
-        if _value_type(rows[i]):
-            return rows[i], rows[i + 1:]
+        value = _value_type(rows[i])
+        if value:
+            body = rows[i + 1:]
+            # Keep totals in the extracted text, but stop looking for more rows.
+            if value is _MONEY and any(_TOTAL.fullmatch(_key(row)[0]) for row in body):
+                break
+            return rows[i], body
     return (), []
 
 
@@ -112,16 +119,21 @@ def possible_boundary(text: str) -> bool:
     return bool(rows and (_split_value(rows) or _value_type(rows[0]) or _last_table(rows)[0]))
 
 
-def continuation(left: str, right: str) -> bool:
-    """Only suggest neighboring evidence. Never synthesize a row or an amount."""
+def _continuation_kind(left: str, right: str) -> Literal["header", "split"] | None:
     header, body = _last_table(_rows(left))
     after = _rows(right)
-    if not header or len(after) < 2:
-        return False
+    if not header or len(after) < 2 or not _data(after[1], header):
+        return None
     if _key(header) == _key(after[0]):
-        return all(_data(row, header) for row in body) and _data(after[1], header)
-    return bool(_open_row(header, body) and _split_value(after)
-                and _value_type(header).fullmatch(after[0][0]) and _data(after[1], header))
+        return "header" if all(_data(row, header) for row in body) else None
+    if _open_row(header, body) and _split_value(after) and _value_type(header).fullmatch(after[0][0]):
+        return "split"
+    return None
+
+
+def continuation(left: str, right: str) -> bool:
+    """Only suggest neighboring evidence. Never synthesize a row or an amount."""
+    return _continuation_kind(left, right) is not None
 
 
 def boundary_warning(left: str, right: str, page_number: int) -> str:
@@ -144,7 +156,7 @@ def table_page(chunk):
     return int(match[1])
 
 
-def adjacent_chunk(anchor, number, candidates):
+def adjacent_chunk(anchor, number, candidates, query=""):
     """Only pair complete, uniquely located pages within this confirmed document."""
     by_ref = {}
     for item in candidates:
@@ -156,11 +168,24 @@ def adjacent_chunk(anchor, number, candidates):
     active = by_ref.get(anchor["source_ref"])
     if not active or active.get("id") != anchor["id"] or active["content"] != anchor["content"]:
         return None
+    text = anchor["content"].partition("\n")[2].strip()
+    query = query.strip().casefold()
+    best, best_rank = None, 0
     for n in (number - 1, number + 1):
         other = by_ref.get(f"第 {n} 页")
         if not other or table_page(other) != n or other["id"] == anchor["id"]:
             continue
-        left, right = (other, anchor) if n < number else (anchor, other)
-        if continuation(left["content"].partition("\n")[2], right["content"].partition("\n")[2]):
-            return other
-    return None
+        neighbor = other["content"].partition("\n")[2]
+        left, right = (neighbor, text) if n < number else (text, neighbor)
+        kind = _continuation_kind(left, right)
+        if not kind:
+            continue
+        # A split row beats a repeated header. If both ends are split, favor
+        # the amount at the top or the label at the bottom named by the query.
+        rank = 1
+        if kind == "split":
+            edge = text.splitlines()[0 if n < number else -1].strip().casefold()
+            rank = 3 if query and (query in edge or edge in query) else 2
+        if rank > best_rank:
+            best, best_rank = other, rank
+    return best
