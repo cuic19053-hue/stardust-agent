@@ -29,6 +29,12 @@ class CloudProjects {
     private static final Map<String, String> JSON_COLUMNS = Map.of("state", "state_json",
             "outline", "outline_json", "sections", "sections_json", "diagrams", "diagrams_json");
     private final SupabaseClient client;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private WorkspaceReads reads;
+
+    JsonNode snapshot(String token, String view, String id, int count) {
+        return reads == null ? null : reads.fetch(token, CloudIdentity.userId(), view, id, count);
+    }
     @Value("${stardust.direct-workbench:false}")
     private boolean directWorkbench;
 
@@ -66,7 +72,9 @@ class CloudProjects {
         var projects = new ArrayList<JsonNode>();
         // The server may cap pages below our requested limit. An immutable cursor
         // keeps edits to updated_at from moving a project across that cursor.
-        while (true) {
+        JsonNode snapshot = snapshot(token, "list", "", 0);
+        if (snapshot != null) snapshot.forEach(projects::add);
+        else while (true) {
             JsonNode page = client.get(token, "projects", Map.copyOf(query));
             if (page == null || !page.isArray()) throw SupabaseClient.unavailable();
             if (page.isEmpty()) break;
@@ -127,6 +135,8 @@ class CloudProjects {
     }
 
     private JsonNode find(String token, String id) {
+        JsonNode snapshot = snapshot(token, "one", id, 0);
+        if (snapshot != null) return first(snapshot);
         Map<String, String> query = new HashMap<>(ownedQuery(id, "*"));
         query.put("limit", "1");
         return first(client.get(token, "projects", query));

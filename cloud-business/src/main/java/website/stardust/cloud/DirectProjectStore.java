@@ -142,7 +142,8 @@ class DirectProjectStore {
     }
 
     ArrayNode messages(String auth, String id, int limit) {
-        JsonNode rows = db.get(token(auth), "messages", Map.of("project_id","eq." + id,
+        JsonNode rows = cloud.snapshot(token(auth), "messages", id, limit);
+        if (rows == null) rows = db.get(token(auth), "messages", Map.of("project_id","eq." + id,
             "select","role,content", "order","created_at.desc,id.desc","limit",String.valueOf(limit)));
         if (!rows.isArray()) throw SupabaseClient.unavailable();
         ArrayNode messages = arr();
@@ -164,7 +165,8 @@ class DirectProjectStore {
     }
 
     ArrayNode documents(String auth, String id) {
-        ArrayNode docs = rows(auth, "documents", Map.of("project_id","eq." + id,
+        JsonNode snapshot = cloud.snapshot(token(auth), "documents", id, 0);
+        ArrayNode docs = snapshot instanceof ArrayNode local ? local : rows(auth, "documents", Map.of("project_id","eq." + id,
                 "select", DOC_COLUMNS, "order","created_at.asc,id.asc"));
         for (JsonNode doc : docs) {
             if (!"template".equals(doc.path("kind").asText()) && !"user".equals(doc.path("confirmation_origin").asText()))
