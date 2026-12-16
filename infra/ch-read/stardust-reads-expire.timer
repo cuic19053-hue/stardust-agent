@@ -1,0 +1,10 @@
+[Unit]
+Description=Hourly expiry of CH workspace read results
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=1h
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

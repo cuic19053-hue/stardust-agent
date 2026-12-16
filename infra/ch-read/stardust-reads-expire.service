@@ -1,0 +1,15 @@
+[Unit]
+Description=Expire rebuildable CH workspace read results
+After=docker.service
+ConditionPathExists=/opt/stardust-reads/private/expire.sql
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/stardust-reads/private/expire.sh
+TimeoutStartSec=20s
+UMask=0077
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
