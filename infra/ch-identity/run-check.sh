@@ -33,6 +33,7 @@ echo 'Isolated database with local peer identities ready'
 common+=(--read-only -v "$base:/code:ro" -v /opt/stardust-pg-stage/modules:/modules:ro -v "$tmp/db:/db:ro" -e PYTHONPATH=/code:/modules -w /code --entrypoint python3)
 apiid=$(docker run -d "${common[@]}" --user 65534:65534 -v "$tmp/sock:/sock" "$app" -B -m uvicorn service:app --uds /sock/auth.sock --no-access-log --no-server-header --no-proxy-headers --limit-concurrency 8)
 docker run --rm "${common[@]}" --user 999:999 -v "$tmp/sock:/sock:ro" "$app" -B /code/rehearsal.py
+bash ./access-check.sh "$dbid"
 if [ -n "${CHECK_ARCHIVE:-}" ]; then
   "$CHECK_ARCHIVE" "$dbid"
 fi
