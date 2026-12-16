@@ -99,3 +99,37 @@ def test_direct_provider_switch_requires_java_and_the_current_material_lease(mon
         assert response.status_code == 200 and response.json() is True
     switch.assert_called_once_with(target["owner_id"], target["request_id"], 7,
                                    job_kind="material", job_id=target["id"], lease=target["lease"])
+
+
+@pytest.mark.parametrize("action", ["claim", "heartbeat", "checkpoint", "finish"])
+def test_ch_worker_queue_scoped_to_local_origin(business, monkeypatch, action):
+    monkeypatch.setattr(cloud_business, "_worker_local", True)
+    path = "/v1/worker/" + action
+    with pytest.raises(cloud_business.CloudBusinessError):
+        cloud_business.call(path, {}, token="worker-example")
+    monkeypatch.setenv("STARDUST_BUSINESS_URL", "http://127.0.0.1:18092")
+    with pytest.raises(cloud_business.CloudBusinessError):
+        cloud_business.call("/v1/session", {}, token="worker-example")
+    with pytest.raises(cloud_business.CloudBusinessError):
+        cloud_business.call(path, {})
+    assert not business
+    cloud_business.call(path, {"test": 1}, token="worker-example")
+    first, = business
+    assert str(first.url) == "http://127.0.0.1:18092" + path
+    assert first.headers["authorization"] == "Bearer worker-example"
+
+
+def test_queue_transport_lost_reply_is_not_replayed(business, monkeypatch):
+    monkeypatch.setattr(cloud_business, "_worker_local", True)
+    monkeypatch.setenv("STARDUST_BUSINESS_URL", "http://127.0.0.1:18092")
+
+    def timeout(req):
+        business.append(req)
+        raise httpx.ReadTimeout("synthetic timeout")
+
+    with httpx.Client(transport=httpx.MockTransport(timeout)) as client:
+        monkeypatch.setattr(cloud_business, "_client", client)
+        with pytest.raises(cloud_business.CloudBusinessError) as caught:
+            cloud_business.call("/v1/worker/finish", {}, token="worker-example")
+        assert caught.value.status == 503
+        assert len(business) == 1

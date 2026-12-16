@@ -20,7 +20,14 @@ def enabled() -> bool:
     return bool(os.environ.get("STARDUST_BUSINESS_URL"))
 
 
+_worker_socket = "/run/ch-worker/business.sock"
+_worker_local = os.environ.get("STARDUST_CH_QUEUE") == "1"
+_worker_commands = frozenset(
+    "/v1/worker/" + op for op in ("claim", "heartbeat", "checkpoint", "finish")
+)
 _client = httpx.Client(
+    transport=httpx.HTTPTransport(uds=_worker_socket, retries=0) if _worker_local else None,
+    trust_env=not _worker_local,
     timeout=httpx.Timeout(25, connect=5), follow_redirects=False,
     limits=httpx.Limits(max_connections=40, max_keepalive_connections=12, keepalive_expiry=30),
 )
@@ -28,6 +35,11 @@ atexit.register(_client.close)
 
 
 def call(path: str, payload: dict, *, token: str | None = None, timeout: float | None = None):
+    if _worker_local and (
+        path not in _worker_commands or not token
+        or os.environ.get("STARDUST_BUSINESS_URL") != "http://127.0.0.1:18092"
+    ):
+        raise CloudBusinessError(503)
     if path.startswith(("/v1/worker/review-engine/", "/v1/worker/receipt/")):
         from .direct_operations_broker import NOT_HANDLED, local_worker_call
         result = local_worker_call(path, payload, token)

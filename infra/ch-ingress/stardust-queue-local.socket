@@ -1,0 +1,14 @@
+[Unit]
+Description=Local worker connection to Stardust Spring
+Before=docker.service
+
+[Socket]
+ListenStream=/opt/stardust-ingress/queue/business.sock
+SocketMode=0600
+SocketUser=10001
+SocketGroup=10001
+DirectoryMode=0711
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
