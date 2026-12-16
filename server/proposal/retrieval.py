@@ -12,6 +12,7 @@ from collections.abc import Iterator
 from typing import Any
 
 from .documents import located_chunks
+from .pdf_tables import adjacent_chunk, possible_boundary, table_page
 from .storage import Store
 
 
@@ -298,6 +299,25 @@ class ProjectRetriever:
                     failure = "重排结果无效，已使用融合排序。"
             except Exception:
                 failure = "重排服务不可用，已使用融合排序。"
+        limit = max(1, min(top_k, 10))
+        selected = scored[:limit]
+        # Expand only the best hit, never a generated summary or a second hop.
+        # Context may fill an empty slot, never displace a ranked result.
+        if 0 < len(selected) < limit and not re.search(r"第\s*\d+\s*页|\bpage\s*\d+", query, re.I):
+            anchor = selected[0][1]
+            number = table_page(anchor)
+            if number and possible_boundary(anchor["content"].partition("\n")[2]):
+                window = chunks
+                if db_search:
+                    # The search RPC returns a shortlist, not all chunks on those pages.
+                    fetch = getattr(self.store, "confirmed_pdf_window", None)
+                    try:
+                        window = fetch(project_id, anchor["document_id"], number) if callable(fetch) else []
+                    except (RuntimeError, OSError):
+                        window = []
+                other = adjacent_chunk(anchor, number, window, query)
+                if other and not any(c.get("id") == other["id"] for _, c in selected):
+                    selected.append((0.0, other))
         results = [
             {
                 "source_name": item["source_name"],
@@ -306,9 +326,9 @@ class ProjectRetriever:
                 "source_ref": item["source_ref"],
                 "text": item["content"],
                 "score": round(score, 6),
+                **({"context_only": True} if score == 0 else {}),
             }
-            for score, item in scored[: max(1, min(top_k, 10))]
-            if score > 0
+            for score, item in selected
         ]
         return {
             "results": results,

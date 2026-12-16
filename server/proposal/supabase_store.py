@@ -605,12 +605,25 @@ class SupabaseStore:
         return [{**row, "confirmed": bool(row["confirmed"] and (
             row["kind"] == "template" or row["confirmation_origin"] == "user"))} for row in rows]
 
-    def _confirmed_chunks(self, project_id, columns):
-        return self._project_rows("chunks", {
+    def _confirmed_chunk_filters(self, project_id, columns):
+        return {
             "select": columns + ",documents!inner(confirmed,kind)", "project_id": f"eq.{project_id}",
             "documents.project_id": f"eq.{project_id}", "documents.confirmed": "eq.true",
             "documents.confirmation_origin": "eq.user", "documents.kind": "neq.template", "order": "id.asc",
+        }
+
+    def _confirmed_chunks(self, project_id, columns):
+        return self._project_rows("chunks", self._confirmed_chunk_filters(project_id, columns))
+
+    def confirmed_pdf_window(self, project_id: str, document_id: str, number: int):
+        """Fetch at most three complete pages under the same user and document filters."""
+        self._identity()
+        refs = ",".join(f'"第 {n} 页"' for n in (number - 1, number, number + 1) if n > 0)
+        rows = self._rest("chunks", params={
+            **self._confirmed_chunk_filters(project_id, "id,document_id,source_name,source_ref,content"),
+            "document_id": f"eq.{document_id}", "source_ref": f"in.({refs})", "limit": "4",
         })
+        return rows if len(rows) <= 3 else []
 
     def confirmed_chunk_ids(self, project_id: str) -> list[str]:
         return [r["id"] for r in self._confirmed_chunks(project_id, "id")]

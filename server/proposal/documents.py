@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import io
 import codecs
+import io
 import re
 import zipfile
 from collections.abc import Iterator
-from contextlib import closing
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -13,16 +12,21 @@ from threading import Lock
 from typing import Any
 
 from docx import Document
+from docx.text.paragraph import Paragraph
 from pypdf import PdfReader
 
-from utils.pdfium_render import open_pdf, save_page_png
+from .pdf_content import read_page
+from .pdf_tables import boundary_warning, native_table_text
+from .word_content import margin_text, prepare_body, table_rows
 
 ALLOWED_EXTENSIONS = {".docx", ".pdf", ".txt", ".md", ".png", ".jpg", ".jpeg", ".webp"}
 MAX_UPLOAD_BYTES = 50_000_000  # Decimal MB, within the Supabase Free file-size ceiling.
 MAX_PDF_PAGES = 100
+MAX_REVIEW_CHARS = 200_000
 CHUNK_CHARS = 900
 CHUNK_OVERLAP = 120
 _OCR_LOCK = Lock()
+LOCATOR = re.compile(r"^\[(第\s*\d+\s*页|(?:段落|页眉|页脚)\s*\d+|表格\s*\d+\s*第\s*\d+\s*行|行\s*\d+|图片 OCR)\][ \t]*", re.MULTILINE)
 
 
 @dataclass
@@ -32,6 +36,15 @@ class Extraction:
     low_confidence_count: int = 0
     status: str = "ready"
     source_pages: list[tuple[str, str]] | None = None
+
+    def __post_init__(self):
+        # The confirmation limit applies to the final text including location labels.
+        if self.status != "error" and len(self.text) > MAX_REVIEW_CHARS:
+            self.status = "needs_review"
+            self.warning = (
+                f"{self.warning} 含来源标记的文字超过 {MAX_REVIEW_CHARS:,} 字符，"
+                "请拆分上传或缩短校对文字后再确认。"
+            ).strip()
 
 
 def _clean_text(text: str) -> str:
@@ -80,7 +93,8 @@ def _ocr_image(image: Any) -> tuple[str, int]:
         from PIL import Image
         import numpy as np
 
-        image = np.asarray(Image.open(io.BytesIO(image)).convert("RGB"))
+        with Image.open(io.BytesIO(image)) as source:
+            image = np.asarray(source.convert("RGB"))
     with _OCR_LOCK:
         result = _ocr_engine()(image)
     texts = list(getattr(result, "txts", ()) or ())
@@ -116,19 +130,30 @@ def extract_file(filename: str, data: bytes) -> Extraction:
                     or any(item.filename.endswith(".xml") and item.file_size > 10_000_000 for item in entries)):
                 raise ValueError("Word 解压后内容过大或包含加密条目，请拆分材料后重新识别。")
         document = Document(io.BytesIO(data))
-        parts: list[tuple[str, str]] = []
-        for index, paragraph in enumerate(document.paragraphs, 1):
-            text = paragraph.text.strip()
-            if text:
-                parts.append((f"段落 {index}", text))
-        for table_index, table in enumerate(document.tables, 1):
-            for row_index, row in enumerate(table.rows, 1):
-                row_text = " | ".join(cell.text.strip() for cell in row.cells if cell.text.strip())
-                if row_text:
-                    parts.append((f"表格 {table_index} 第 {row_index} 行", row_text))
+        low, warnings = prepare_body(document, _ocr_image)
+        parts = list(margin_text(document, "header"))
+        paragraph_index = table_index = 0
+        for block in document.iter_inner_content():
+            if isinstance(block, Paragraph):
+                paragraph_index += 1
+                text = block.text.strip()
+                if text:
+                    parts.append((f"段落 {paragraph_index}", text))
+                continue
+            table_index += 1
+            for row_index, row_text in table_rows(block):
+                parts.append((f"表格 {table_index} 第 {row_index} 行", row_text))
+        parts.extend(margin_text(document, "footer"))
+        if not parts:
+            warnings.append("Word 未能识别出文字，请核对原件或手动补充。")
+        if low:
+            warnings.append(f"发现 {low} 行低置信度 OCR 文字，请核对。")
         return Extraction(
             text=_clean_text("\n".join(f"[{ref}] {text}" for ref, text in parts)),
             source_pages=parts,
+            status="needs_review" if warnings else "ready",
+            warning=" ".join(dict.fromkeys(warnings)),
+            low_confidence_count=low,
         )
 
     if ext in {".txt", ".md"}:
@@ -157,27 +182,21 @@ def extract_file(filename: str, data: bytes) -> Extraction:
             raise ValueError(f"PDF 最多支持 {MAX_PDF_PAGES} 页。")
         pages: list[tuple[str, str]] = []
         low_confidence = 0
-        ocr_warning = ""
+        warnings = []
         for page_no, page in enumerate(reader.pages, 1):
-            text = _clean_text(page.extract_text() or "")
-            if not text:
-                try:
-                    with io.BytesIO() as buffer:
-                        with open_pdf(data) as document, closing(document[page_no - 1]) as scan:
-                            save_page_png(scan, buffer, scale=2.5)
-                        text, page_low = _ocr_image(buffer.getvalue())
-                    low_confidence += page_low
-                except ImportError:
-                    ocr_warning = f"第 {page_no} 页是扫描图，但 PDF 图像读取组件不可用。"
-                except Exception as exc:
-                    ocr_warning = f"第 {page_no} 页未能识别扫描文字：{exc}"
-            if not text and not ocr_warning:
-                ocr_warning = f"第 {page_no} 页未能识别文字，可能为空白页或扫描内容。"
+            previous = pages[-1][1] if pages and pages[-1][0] == f"第 {page_no - 1} 页" else ""
+            native = native_table_text(page, page.extract_text() or "", previous)
+            text, page_low, issues = read_page(
+                page, page_no, data, _clean_text(native), _ocr_image,
+            )
+            low_confidence += page_low
+            warnings.extend(issues)
+            if previous and (warning := boundary_warning(previous, text, page_no - 1)):
+                warnings.append(warning)
             if text:
                 pages.append((f"第 {page_no} 页", text))
         full_text = _clean_text("\n\n".join(f"[{ref}]\n{text}" for ref, text in pages))
-        status = "ready" if full_text else "needs_review"
-        warnings = [w for w in [ocr_warning] if w]
+        status = "needs_review" if not full_text or warnings else "ready"
         if low_confidence:
             warnings.append(f"发现 {low_confidence} 行低置信度 OCR 文字，请核对。")
         return Extraction(
@@ -189,13 +208,15 @@ def extract_file(filename: str, data: bytes) -> Extraction:
         )
 
     text, low = _ocr_image(data)
+    if not _clean_text(text):
+        return Extraction(text="", status="needs_review", source_pages=[],
+                          warning="图片未能识别出文字，请核对原图或手动补充。")
     warning = f"发现 {low} 行低置信度 OCR 文字，请核对。" if low else ""
     return Extraction(
         text=_clean_text(f"[图片 OCR]\n{text}"),
         warning=warning,
         low_confidence_count=low,
-        status="ready" if text.strip() else "needs_review",
-        source_pages=[("图片 OCR", text)] if text.strip() else [],
+        source_pages=[("图片 OCR", text)],
     )
 
 
@@ -230,7 +251,7 @@ def split_into_chunks(text: str, max_chars: int = CHUNK_CHARS, overlap: int = CH
     return chunks
 
 
-def _pdf_page_chunks(page: str) -> Iterator[str]:
+def _verbatim_chunks(page: str) -> Iterator[str]:
     """Keep verbatim spans for citation checks and the original searchable page label."""
     start = 0
     while start < len(page):
@@ -248,17 +269,38 @@ def _pdf_page_chunks(page: str) -> Iterator[str]:
 
 
 def located_chunks(text: str) -> list[tuple[str, str]]:
-    """Keep a PDF passage and its page together, even when one page needs several chunks."""
+    """Retain PDF page locations and separate Word tables, margins and prose."""
+    if text.strip() == "[图片 OCR]":
+        return []
     pages = re.split(r"(?m)^(\[第[ \t]*\d+[ \t]*页\][ \t]*\r?)$", text.strip())
     chunks = []
     if len(pages) > 1 and not pages[0]:
         for heading, body in zip(pages[1::2], pages[2::2]):
             if body.strip():
                 ref = heading.strip()[1:-1]
-                chunks.extend((ref, passage) for passage in _pdf_page_chunks((heading + body).rstrip()))
+                chunks.extend((ref, passage) for passage in _verbatim_chunks((heading + body).rstrip()))
         return chunks
 
-    for index, passage in enumerate(split_into_chunks(text), 1):
-        match = re.search(r"\[(第\s*\d+\s*页|段落\s*\d+|表格\s*\d+\s*第\s*\d+\s*行|行\s*\d+|图片 OCR)\]", passage)
-        chunks.append((match[1] if match else f"片段 {index}", passage))
+    # Pack complete labelled blocks, preserving the label on every continuation
+    # of a long row/line. Keep headers and footers out of body citations.
+    labels = list(LOCATOR.finditer(text))
+    prefix = text[:labels[0].start()] if labels else text
+    chunks.extend((f"片段 {i}", part) for i, part in enumerate(split_into_chunks(prefix), 1))
+    start = 0
+    ref = ""
+    current_table = ""
+    for index, label in enumerate(labels):
+        end = labels[index + 1].start() if index + 1 < len(labels) else len(text)
+        margin = label[1].startswith(("页眉", "页脚"))
+        table = label[1].partition("第")[0] if label[1].startswith("表格") else ""
+        if ref and (margin or table != current_table or end - start > CHUNK_CHARS):
+            chunks.append((ref, text[start:label.start()].strip()))
+            ref = ""
+        if not ref:
+            start, ref, current_table = label.start(), label[1], table
+        if margin or end - start > CHUNK_CHARS:
+            chunks.extend((ref, part) for part in _verbatim_chunks(text[start:end].rstrip()))
+            ref = ""
+    if ref:
+        chunks.append((ref, text[start:].strip()))
     return chunks
