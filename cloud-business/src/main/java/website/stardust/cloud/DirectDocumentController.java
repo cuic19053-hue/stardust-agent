@@ -101,7 +101,7 @@ class DirectDocumentController {
                 MultipartFile file = files.get(i);
                 byte[] content = file.getSize() <= INLINE_BYTES ? file.getBytes() : null;
                 saved = content == null ? saveUpload(token, meta, file) : saveUpload(token, meta, content);
-                items.add(processing.process(auth, saved, content));
+                items.add(processing.process(auth, saved, content, file));
             } catch (IOException | ResponseStatusException ex) {
                 if (saved != null) {
                     items.add(item(saved).put("processing_status", "unknown").put("error", "原文件已登记，请刷新材料列表核对识别进度。"));

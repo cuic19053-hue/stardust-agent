@@ -39,7 +39,7 @@ class DirectDocumentControllerTest {
         when(db.user(TOKEN)).thenReturn(JSON.objectNode().put("id", OWNER));
         var projects = new DirectProjectStore(new CloudProjects(db), db, new MockEnvironment());
         var store = new DirectDocumentStore(db, projects);
-        var processing = new DirectDocumentProcessing(store, engine, false);
+        var processing = new DirectDocumentProcessing(store, engine, storage, false);
         mvc = MockMvcBuilders.standaloneSetup(new DirectDocumentController(store, processing, storage),
                 new DirectStorageController(storage, store)).addFilters(identity).setControllerAdvice(new CloudErrors()).build();
         project = JSON.objectNode().put("id", PID).put("owner_id", OWNER).put("material_revision", 3);
@@ -263,5 +263,63 @@ class DirectDocumentControllerTest {
         byte[] file = {5,6};
         when(storage.download(TOKEN,KEY)).thenReturn(new org.springframework.core.io.InputStreamResource(new java.io.ByteArrayInputStream(file)));
         mvc.perform(get(url + KEY).header("Authorization",AUTH)).andExpect(status().isOk()).andExpect(content().bytes(file));
+    }
+
+    private void localParser() {
+        doc.put("extraction_status","pending");
+        when(engine.localDocuments()).thenReturn(true);
+        when(engine.extractLocal(anyString(),anyString(),any())).thenReturn(JSON.objectNode().put("status","ready")
+                .put("text","本机处理").put("warning","").put("low_confidence_count",0));
+        when(db.write(eq(TOKEN),eq("PATCH"),eq("documents"),anyMap(),any())).thenAnswer(inv ->
+                JSON.arrayNode().add(doc.deepCopy().setAll((ObjectNode)inv.getArgument(4)).deepCopy()));
+    }
+
+    @Test void storedFilesAreStreamedOnlyAsCurrentOwner() throws Exception {
+        localParser();
+        var input = spy(new java.io.ByteArrayInputStream(new byte[]{1,2,3}));
+        when(storage.download(TOKEN,KEY)).thenReturn(new org.springframework.core.io.InputStreamResource(input));
+        mvc.perform(post("/api/documents/" + DID + "/process").header("Authorization",AUTH))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.documents[0].document.extracted_text").value("本机处理"));
+        verify(engine).extractLocal(eq("资料.txt"),eq("source"),same(input));
+        verify(input).close();
+        verify(engine,never()).compute(any(),any(),any());
+    }
+
+    @Test void ownerMismatchRejectedBeforeDownloadOrExtraction() throws Exception {
+        localParser();
+        doc.put("storage_path", "another-owner/"+PID+"/"+DID+".txt");
+        mvc.perform(post("/api/documents/" + DID + "/process").header("Authorization",AUTH))
+                .andExpect(status().isForbidden());
+        verifyNoInteractions(storage);
+        verify(engine,never()).extractLocal(any(),any(),any());
+        verify(db,never()).write(any(),any(),any(),any(),any());
+    }
+
+    @Test void photoDoesNotDownloadOriginal() throws Exception {
+        localParser();
+        doc.put("kind","photo").put("storage_path",KEY.replace(".txt",".png")).put("original_name","照片.png");
+        mvc.perform(post("/api/documents/" + DID + "/process").header("Authorization",AUTH))
+                .andExpect(status().isOk());
+        verify(engine).extractLocal(eq("照片.png"),eq("photo"),any());
+        verifyNoInteractions(storage);
+    }
+
+    @Test void freshLargeUploadNeverFetchesASecondCopy() throws Exception {
+        localParser();
+        when(db.get(eq(TOKEN),eq("documents"),anyMap())).thenReturn(JSON.arrayNode());
+        when(storage.upload(eq(TOKEN),eq("POST"),anyString(),eq("text/plain"),any(),eq(false)))
+                .thenReturn(new DirectStorageClient.Reply(200,"application/json",new byte[0],0));
+        when(db.write(eq(TOKEN),eq("POST"),eq("documents"),anyMap(),any())).thenAnswer(inv ->
+                JSON.arrayNode().add(((ObjectNode)inv.getArgument(4)).deepCopy().put("review_revision",0).put("extraction_status","pending")));
+        byte[] bytes = new byte[DirectStorageClient.INLINE_BYTES+23];
+        when(engine.extractLocal(eq("原件.txt"),eq("source"),any())).thenAnswer(inv -> {
+            assertArrayEquals(bytes, ((java.io.InputStream)inv.getArgument(2)).readAllBytes());
+            return JSON.objectNode().put("status","ready").put("text","复用上传流").put("warning","").put("low_confidence_count",0);
+        });
+        mvc.perform(multipart("/api/projects/" + PID + "/documents").file(new MockMultipartFile("files",
+                "原件.txt","text/plain",bytes)).header("Authorization",AUTH))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.documents[0].document.extracted_text").value("复用上传流"));
+        verify(storage,never()).download(any(),any());
+        verify(engine,never()).compute(any(),any(),any());
     }
 }

@@ -1,6 +1,7 @@
 """Local pure functions for the workbench. The Unix socket is the only ingress."""
 from __future__ import annotations
 
+import io
 import json
 import os
 from pathlib import Path
@@ -50,6 +51,33 @@ def dispatch(request):
         return 422, None
 
 
+def extract_stream(request, stream):
+    # Separate binary operation. The header may contain only parser inputs.
+    body = request.get("body")
+    if (request.keys() != {"op", "body"} or not isinstance(body, dict)
+            or body.keys() != {"original_name", "kind"}):
+        return 400, None
+    try:
+        meta = documents.ExtractInput(**body, content_base64="")
+    except ValidationError:
+        return 422, None
+    with io.BytesIO() as contents:
+        while True:
+            prefix = stream.read(4)
+            if len(prefix) != 4:
+                return 400, None
+            size, = struct.unpack("!I", prefix)
+            if not size:
+                break
+            if size > 65536 or contents.tell() + size > documents.MAX_UPLOAD_BYTES:
+                return 413, None
+            block = stream.read(size)
+            if len(block) != size:
+                return 400, None
+            contents.write(block)
+        return 200, documents._extract(meta.original_name, meta.kind, contents.getvalue())
+
+
 class Request(socketserver.StreamRequestHandler):
     timeout = 10
 
@@ -61,7 +89,12 @@ class Request(socketserver.StreamRequestHandler):
             data = self.rfile.read(length)
             if len(data) != length:
                 return
-            status, result = dispatch(json.loads(data))
+            frame = json.loads(data)
+            if isinstance(frame, dict) and frame.get("op") == "document-stream":
+                self.request.settimeout(50)
+                status, result = extract_stream(frame, self.rfile)
+            else:
+                status, result = dispatch(frame)
             payload = json.dumps(result, allow_nan=False, ensure_ascii=False, separators=(",", ":")).encode()
             if len(payload) > LIMIT:
                 status, payload = 502, b"null"

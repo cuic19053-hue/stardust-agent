@@ -49,7 +49,9 @@ class Extraction:
 
 def _clean_text(text: str) -> str:
     text = text.replace("\x00", " ")
-    text = re.sub(r"[ \t]+\n", "\n", text)
+    # Start only once per run. A long space-padded line without a newline otherwise
+    # makes the regex try every suffix of the same run.
+    text = re.sub(r"(?<![ \t])[ \t]+\n", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
 

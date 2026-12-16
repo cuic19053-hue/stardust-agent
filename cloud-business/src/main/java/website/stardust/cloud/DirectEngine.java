@@ -54,15 +54,32 @@ class DirectEngine implements DirectBillingBroker.Transport {
         var log = System.getLogger(DirectEngine.class.getName());
         try {
             var response = offline.invoke("figure-specs",
-                    json.createObjectNode().set("items", json.createArrayNode()), Duration.ofSeconds(3));
-            if (response.status() == 200 && response.body().isArray() && response.body().isEmpty()) {
+                    json.createObjectNode().set("items", json.createArrayNode()), Duration.ofSeconds(5));
+            var sample = new java.io.ByteArrayInputStream("CH stream check".getBytes(StandardCharsets.UTF_8));
+            var doc = offline.extract("sample.txt", "source", sample, Duration.ofSeconds(5));
+            if (response.status() == 200 && response.body().isArray() && response.body().isEmpty()
+                    && doc.status() == 200 && doc.body().path("text").asText().contains("CH stream check")) {
                 log.log(System.Logger.Level.INFO, "Offline computation probe passed");
+                log.log(System.Logger.Level.INFO, "CH document stream probe passed");
                 return;
             }
         } catch (IOException unavailable) {
-            // Keep the pre-existing remote route usable during a local restart.
+            // The worker may still be starting. Keep unrelated services available.
         }
         log.log(System.Logger.Level.WARNING, "Offline computation probe failed");
+    }
+
+    boolean localDocuments() { return offline != null; }
+
+    JsonNode extractLocal(String name, String kind, InputStream source) {
+        if (offline == null) throw engineFailure(503);
+        try {
+            var result = offline.extract(name, kind, source, Duration.ofSeconds(100));
+            if (result.status() != 200) throw engineFailure(result.status());
+            return result.body();
+        } catch (IOException ex) {
+            throw engineFailure(503);
+        }
     }
 
     boolean brokerEnabled() { return credentialBroker; }
@@ -123,15 +140,13 @@ class DirectEngine implements DirectBillingBroker.Transport {
         if (!operation.matches("[a-z][a-z0-9-]*")) throw new IllegalArgumentException("Invalid operation");
         if (operation.equals("engine-capabilities")) return capabilities();
         if (offline != null && OfflineCompute.supports(operation, body)) {
-            // This frame contains no bearer, business credential or HTTP headers.
-            // A local validation rejection must never be retried via another engine.
+            // Local work must never send the document or bearer to another host on failure.
             try {
                 var result = offline.invoke(operation, body, Duration.ofSeconds(45));
                 if (result.status() == 200) return result.body();
-                if (result.status() < 500) throw engineFailure(result.status());
+                throw engineFailure(result.status());
             } catch (IOException unavailable) {
-                if (Thread.currentThread().isInterrupted()) throw engineFailure(503);
-                // Only these side-effect-free operations can use the existing fallback.
+                throw engineFailure(503);
             }
         }
         try {

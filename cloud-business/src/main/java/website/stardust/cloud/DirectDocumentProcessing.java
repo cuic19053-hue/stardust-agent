@@ -3,6 +3,9 @@ package website.stardust.cloud;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.io.IOException;
+import java.io.InputStream;
+import org.springframework.web.multipart.MultipartFile;
 import java.util.Map;
 import java.util.Set;
 import org.springframework.beans.factory.annotation.Value;
@@ -17,12 +20,14 @@ import static website.stardust.cloud.DirectDocumentStore.*;
 class DirectDocumentProcessing {
     private final DirectDocumentStore store;
     private final DirectEngine engine;
+    private final DirectStorageClient storage;
     private final boolean materialPipeline;
 
-    DirectDocumentProcessing(DirectDocumentStore store, DirectEngine engine,
+    DirectDocumentProcessing(DirectDocumentStore store, DirectEngine engine, DirectStorageClient storage,
                              @Value("${MATERIAL_PIPELINE_ENABLED:false}") boolean materialPipeline) {
         this.store = store;
         this.engine = engine;
+        this.storage = storage;
         this.materialPipeline = materialPipeline;
     }
 
@@ -50,6 +55,10 @@ class DirectDocumentProcessing {
     }
 
     ObjectNode process(String auth, ObjectNode doc, byte[] content) {
+        return process(auth, doc, content, null);
+    }
+
+    ObjectNode process(String auth, ObjectNode doc, byte[] content, MultipartFile upload) {
         String token = CloudIdentity.token(auth);
         String did = doc.path("id").asText();
         String pid = doc.path("project_id").asText();
@@ -60,6 +69,17 @@ class DirectDocumentProcessing {
         JsonNode result;
         if (content != null && content.length <= DirectStorageClient.INLINE_BYTES) {
             result = engine.compute(auth, "document-extract", input.put("content_base64", content));
+        } else if (engine.localDocuments()) {
+            String path = DirectDocumentController.path(doc);
+            String kind = input.path("kind").asText();
+            // The original upload is still available on this request. Re-open it after storage
+            // registration instead of downloading a second copy. Delayed jobs use caller auth.
+            try (InputStream data = "photo".equals(kind) ? InputStream.nullInputStream()
+                    : upload != null ? upload.getInputStream() : storage.download(token, path).getInputStream()) {
+                result = engine.extractLocal(input.path("original_name").asText(), kind, data);
+            } catch (IOException ex) {
+                throw error(503, "材料读取未完成，请稍后重试。");
+            }
         } else {
             input.put("project_id", pid).put("document_id", did).put("storage_path", DirectDocumentController.path(doc));
             result = engine.compute(auth, "document-extract-stored", input);

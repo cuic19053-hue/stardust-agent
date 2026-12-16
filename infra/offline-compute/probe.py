@@ -4,12 +4,17 @@ import json
 import socket
 import struct
 
-def invoke(operation, body, expected=200):
+def invoke(operation, body, expected=200, *, data=None):
     packet = json.dumps({"op":operation, "body":body}, ensure_ascii=False).encode()
     with socket.socket(socket.AF_UNIX) as conn:
         conn.settimeout(20)
         conn.connect("/run/stardust-offline/compute.sock")
         conn.sendall(struct.pack("!I", len(packet)) + packet)
+        if data is not None:
+            for offset in range(0, len(data), 65536):
+                chunk = data[offset:offset+65536]
+                conn.sendall(struct.pack("!I", len(chunk)) + chunk)
+            conn.sendall(struct.pack("!I", 0))
         with conn.makefile("rb") as stream:
             status, length = struct.unpack("!II", stream.read(8))
             if status != expected or length > 16*1024*1024:
@@ -39,7 +44,11 @@ def main():
     invoke("project-check-intake", {},404)
     invoke("billing-redeem", {},404)
     invoke("document-index", {"project_id":"a"*32,"text":"example","allow_private_embeddings":True},422)
-    print("Eight local operations and three boundary checks passed")
+    stream = invoke("document-stream", {"original_name":"large.md", "kind":"source"},
+                    data="标题\n\n保留位置".encode() + b" " * (1024*1024+1))
+    assert "[行 3] 保留位置" in stream["text"]
+    invoke("document-stream", {"original_name":"test.txt", "kind":"source", "storage_path":"unexpected"}, 400)
+    print("Eight local operations, streamed extraction over 1 MiB and four boundary checks passed")
 
 
 if __name__ == "__main__":

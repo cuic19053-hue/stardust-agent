@@ -4,6 +4,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.EOFException;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.DataOutputStream;
+import java.nio.channels.Channels;
 import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
 import java.nio.ByteBuffer;
@@ -45,11 +48,44 @@ final class OfflineCompute {
 
     Result invoke(String op, JsonNode body, Duration deadline) throws IOException {
         if (!supports(op, body)) throw new IllegalArgumentException("Unsupported offline operation");
+        return exchange(op, body, null, deadline);
+    }
+
+    Result extract(String name, String kind, InputStream source, Duration deadline) throws IOException {
+        if (source == null) throw new IllegalArgumentException("Missing source");
+        // No path, owner, credential, or storage URL enters the worker.
+        var body = json.createObjectNode().put("original_name", name).put("kind", kind);
+        return exchange("document-stream", body, source, deadline);
+    }
+
+    private static void sendFile(SocketChannel channel, InputStream source) throws IOException {
+        var out = new DataOutputStream(Channels.newOutputStream(channel));
+        byte[] chunk = new byte[65536];
+        int total = 0;
+        for (int n; (n = source.read(chunk)) != -1;) {
+            if (n == 0) continue;
+            if (n > DirectStorageClient.MAX_BYTES - total) throw new IOException("Over document limit");
+            total += n;
+            out.writeInt(n);
+            out.write(chunk, 0, n);
+        }
+        // Only an explicit end marker is accepted. A broken connection cannot commit partial text.
+        out.writeInt(0);
+    }
+
+    private Result exchange(String op, JsonNode body, InputStream source, Duration deadline) throws IOException {
         byte[] encoded = json.writeValueAsBytes(json.createObjectNode().put("op", op).set("body", body));
         if (encoded.length > LIMIT) throw new IOException("Over local limit");
         try (var connection = SocketChannel.open(StandardProtocolFamily.UNIX)) {
             var timeout = TIMER.schedule(() -> {
                 try { connection.close(); } catch (IOException ignored) {}
+                if (source != null) {
+                    var abort = new Thread(() -> {
+                        try { source.close(); } catch (IOException ignored) {}
+                    }, "offline-document-abort");
+                    abort.setDaemon(true);
+                    abort.start();
+                }
             }, deadline.toMillis(), TimeUnit.MILLISECONDS);
             try {
                 connection.connect(endpoint);
@@ -57,6 +93,7 @@ final class OfflineCompute {
                 while (prefix.hasRemaining()) connection.write(prefix);
                 var data = ByteBuffer.wrap(encoded);
                 while (data.hasRemaining()) connection.write(data);
+                if (source != null) sendFile(connection, source);
                 var header = read(connection, 8);
                 int status = header.getInt();
                 int length = header.getInt();
