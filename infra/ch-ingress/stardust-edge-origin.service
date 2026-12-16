@@ -1,0 +1,33 @@
+[Unit]
+Description=Stardust CH loopback gateway
+After=stardust-cloud-business-direct.service stardust-cloud-business.service
+
+[Service]
+DynamicUser=yes
+LoadCredential=nginx.conf:/opt/stardust-ingress/private/nginx.conf
+RuntimeDirectory=stardust-edge-origin
+WorkingDirectory=/run/stardust-edge-origin
+ExecStartPre=/opt/stardust-ingress/nginx -t -e stderr -p /run/stardust-edge-origin/ -c ${CREDENTIALS_DIRECTORY}/nginx.conf
+ExecStart=/opt/stardust-ingress/nginx -e stderr -p /run/stardust-edge-origin/ -c ${CREDENTIALS_DIRECTORY}/nginx.conf
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGQUIT
+TimeoutStopSec=265
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+UMask=0077
+MemoryMax=192M
+TasksMax=24
+
+[Install]
+WantedBy=multi-user.target

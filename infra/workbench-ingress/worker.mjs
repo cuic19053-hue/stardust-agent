@@ -1,8 +1,9 @@
+import {chOrigin, chTransport} from "../ch-ingress/edge.mjs";
 import {directRelay} from "../cloud-business-edge/worker.mjs";
 // Route only the public Spring workbench. Uploads and the service-to-service
 // relay have their own Cloudflare routes. Legacy lease callbacks finish on Vercel.
 const workbench = "https://agent.stardust.website";
-const upstream = "https://moblm.com/stardust-workbench";
+const upstream = chOrigin + "/stardust-workbench";
 const requestHeaders = [
   "accept", "authorization", "content-type", "range", "if-none-match", "if-modified-since",
   "x-upsert", "x-expected-leader-photo", "x-private-rag-project", "x-private-rag-consent",
@@ -66,9 +67,9 @@ export async function serve(request, send = fetch) {
   } catch { return failure(502); }
   if (response.status >= 300 && response.status < 400 && response.status !== 304) return failure(502);
   const outgoing = new Headers(response.headers);
-  for (const name of ["set-cookie", "location", "refresh", "access-control-allow-origin",
+  for (const name of ["x-stardust-edge", "set-cookie", "location", "refresh", "access-control-allow-origin",
        "access-control-allow-credentials"]) outgoing.delete(name);
   outgoing.set("Cache-Control", path.startsWith("/static/") ? "no-cache" : "private, no-store");
   return new Response(response.body, { status: response.status, headers: outgoing });
 }
-export default { fetch(request) { return serve(request); } };
+export default { fetch(request, env) { return serve(request, chTransport(env)); } };

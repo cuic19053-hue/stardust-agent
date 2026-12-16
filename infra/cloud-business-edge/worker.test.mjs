@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import worker, { relay } from "./worker.mjs";
 
 const entry = "https://agent.stardust.website/stardust-business/v1/";
-const origin = "https://moblm.com/stardust-business/v1/";
+const origin = "https://ch-origin.stardust.website/stardust-business/v1/";
 const service = "synthetic-service-credential-for-tests";
 const token = "Bearer synthetic-token";
 const base = { "content-type": "application/json", "x-stardust-business": service, authorization: token };
@@ -33,7 +33,7 @@ test("Worker entry point preserves the Spring 402 from a single origin request",
     assert.equal(init.headers.get("authorization"), token);
     return reply(402, '{"detail":"积分不足"}');
   });
-  const response = await worker.fetch(request("tasks/submit"), {}, {});
+  const response = await worker.fetch(request("tasks/submit"), {CH_GATEWAY_KEY:"e".repeat(64)}, {});
   assert.equal(response.status, 402);
   assert.deepEqual(await response.json(), { detail: "积分不足" });
   assert.equal(upstream.mock.callCount(), 1);
@@ -66,7 +66,7 @@ test("receives only canonical HTTPS routes and exact POST", async () => {
   for (const route of ["session?","session?target=example.test","session#target","%73ession",
       "tasks//submit","worker/claim/","health","tasks/new","actuator/env","projects/get;v=1",
       "http://agent.stardust.website/stardust-business/v1/session",entry.replace("agent.", "other.")+"session",
-      entry.replace("website/", "website:444/")+"session","https://moblm.com/stardust-business/v1/session",
+      entry.replace("website/", "website:444/")+"session","https://ch-origin.stardust.website/stardust-business/v1/session",
       "https://agent.stardust.website/uploads/session","https://agent.stardust.website/api/material/internal/business-switch"]) {
     await reject(request(route),404);
   }

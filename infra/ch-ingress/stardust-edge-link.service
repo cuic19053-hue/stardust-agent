@@ -1,0 +1,31 @@
+[Unit]
+Description=Stardust CH dedicated Cloudflare connector
+Wants=network-online.target
+After=network-online.target stardust-edge-origin.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+DynamicUser=yes
+LoadCredential=tunnel.json:/opt/stardust-ingress/private/tunnel.json
+RuntimeDirectory=stardust-edge-link
+WorkingDirectory=/run/stardust-edge-link
+Environment=HOME=/run/stardust-edge-link
+ExecStart=/opt/stardust-ingress/cloudflared tunnel --no-autoupdate --config /opt/stardust-ingress/tunnel.yml --credentials-file ${CREDENTIALS_DIRECTORY}/tunnel.json --metrics 127.0.0.1:18096 run
+Restart=always
+RestartSec=10s
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+UMask=0077
+MemoryMax=240M
+TasksMax=96
+
+[Install]
+WantedBy=multi-user.target

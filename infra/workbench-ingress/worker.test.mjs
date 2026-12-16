@@ -12,7 +12,7 @@ test("Spring receives the authenticated request once and streams the response", 
   let calls = 0;
   const response = await serve(input, async (dest, init) => {
     calls++;
-    assert.equal(dest, "https://moblm.com/stardust-workbench/api/projects/example/chat?stream=true");
+    assert.equal(dest, "https://ch-origin.stardust.website/stardust-workbench/api/projects/example/chat?stream=true");
     assert.equal(init.method, "POST");
     assert.equal(init.headers.get("authorization"), "Bearer test-session");
     assert.equal(init.headers.get("x-private-rag-consent"), "true");
@@ -90,7 +90,7 @@ test("compute forwards only fixed Java commands with service identity", async ()
   const unused = () => { throw new Error("unexpected upstream"); };
   assert.equal((await serve(new Request(prefix + "projects/unknown", options), unused)).status, 404);
   const res = await serve(new Request(prefix + "engine/journal/detail", options), async (url, init) => {
-    assert.equal(url, "https://moblm.com/stardust-direct-service/v1/engine/journal/detail");
+    assert.equal(url, "https://ch-origin.stardust.website/stardust-direct-service/v1/engine/journal/detail");
     assert.equal(init.headers.get("X-Stardust-Business"), "s".repeat(40));
     return Response.json({});
   });

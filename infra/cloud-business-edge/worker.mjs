@@ -1,5 +1,6 @@
+import {chOrigin, chTransport} from "../ch-ingress/edge.mjs";
 const INGRESS = "https://agent.stardust.website";
-const UPSTREAM = "https://moblm.com";
+const UPSTREAM = chOrigin;
 const PREFIX = "/stardust-business/v1/";
 const MAX_BYTES = 16 * 1024 * 1024;
 const ROUTES = new Set([
@@ -127,4 +128,4 @@ async function businessCommand(request, send, ingress, prefix, routes) {
   return new Response(empty ? null : upstream.body, { status, headers: SAFE_HEADERS });
 }
 
-export default { fetch(request) { return relay(request); } };
+export default { fetch(request, env) { return relay(request, chTransport(env)); } };

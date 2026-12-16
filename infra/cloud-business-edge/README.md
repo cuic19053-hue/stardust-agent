@@ -1,5 +1,7 @@
 # Spring 业务 HTTPS 转发
 
+当前生产入口见 [CH 隧道](../ch-ingress/README.md)。以下内容记录云服务器备用路径及旧部署方式。直接执行旧发布命令前请核对线上入口和所需的密钥绑定。
+
 `stardust-business-relay` 绑定 `https://agent.stardust.website/stardust-business/v1/*`，按代码中的 Spring POST 路由清单转发至固定上游 `https://moblm.com/stardust-business/v1/`。请求体限 16 MiB UTF-8 JSON 对象。Worker 只传入调用方的 `X-Stardust-Business` 和 Bearer 凭证，并设置 JSON 类型。登录前的 `/v1/auth/exchange` 允许省略 Bearer。Spring 负责鉴权和计费。TLS 在 Cloudflare 边缘终止，Worker 无需配置业务密钥。
 
 ## 验证和部署

@@ -1,0 +1,9 @@
+tunnel: TUNNEL_ID
+protocol: auto
+ingress:
+  - hostname: ch-origin.stardust.website
+    service: http://127.0.0.1:18095
+    originRequest:
+      connectTimeout: 3s
+      httpHostHeader: ch-origin.stardust.website
+  - service: http_status:404
