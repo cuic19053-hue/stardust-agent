@@ -254,10 +254,13 @@ def _table_mention(line, cells, layout, labels, section, offset):
             number = money["number"] if money else token
             if unit and (not heading_unit or unit == heading_unit) and re.fullmatch(_NUMBER, number):
                 value = _amount(number, unit)
-                start = line.index("|") + 1 if line.lstrip().startswith("|") else 0
-                for _ in range(column):
-                    start = line.index("|", start) + 1
-                pos = offset + line.index(token, start)
+                # Count the same unescaped separators as pipe_cells; an escaped
+                # pipe in a description must not move a patch into that text.
+                starts = [m.end() for m in re.finditer(r"(\\*)\|", line)
+                          if len(m[1]) % 2 == 0]
+                if not line.lstrip().startswith("|"):
+                    starts.insert(0, 0)
+                pos = offset + line.index(token, starts[column])
                 return _Mention(section, pos, pos + len(token), token, row, value, unit)
     # Keep an unresolved budget row visible to the interview and final verification.
     return _Mention(section, offset, offset + len(line.rstrip()), row, row, None, "")
