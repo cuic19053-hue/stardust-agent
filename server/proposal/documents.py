@@ -123,7 +123,7 @@ def extract_file(filename: str, data: bytes) -> Extraction:
                 parts.append((f"段落 {index}", text))
         for table_index, table in enumerate(document.tables, 1):
             for row_index, row in enumerate(table.rows, 1):
-                                row_text = " | ".join(cell.text.strip() for cell in row.cells if cell.text.strip())
+                row_text = " | ".join(cell.text.strip() for cell in row.cells if cell.text.strip())
                 if row_text:
                     parts.append((f"表格 {table_index} 第 {row_index} 行", row_text))
         return Extraction(
