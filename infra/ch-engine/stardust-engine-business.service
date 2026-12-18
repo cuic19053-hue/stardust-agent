@@ -1,0 +1,43 @@
+[Unit]
+Description=Stardust dedicated engine callback pool
+After=network-online.target stardust-engine-loopback.socket
+Wants=network-online.target
+Requires=stardust-engine-loopback.socket
+
+[Service]
+Type=exec
+DynamicUser=yes
+User=stardust-engine-business
+WorkingDirectory=/opt/stardust-engine-business/current
+EnvironmentFile=/opt/stardust-engine-business/current/release.env
+Environment=STARDUST_BUSINESS_PORT=18192
+Environment=STARDUST_CREDENTIAL_BROKER=true
+Environment=STARDUST_AI_ENGINE_URL=http://127.0.0.1:18100
+Environment=STARDUST_SCHEDULER_PUBLIC_ORIGIN=https://agent.stardust.website
+Environment=BILLING_BACKGROUND_RECONCILIATION=false
+LoadCredential=SUPABASE_URL:/etc/stardust-cloud-business/runtime/SUPABASE_URL
+LoadCredential=SUPABASE_PUBLISHABLE_KEY:/etc/stardust-cloud-business/runtime/SUPABASE_PUBLISHABLE_KEY
+LoadCredential=STARDUST_BUSINESS_SECRET:/etc/stardust-cloud-business/runtime/STARDUST_BUSINESS_SECRET
+LoadCredential=STARDUST_BUSINESS_WORKER_SECRET:/etc/stardust-cloud-business/runtime/STARDUST_BUSINESS_WORKER_SECRET
+LoadCredential=STARDUST_JAVA_SUBMISSION_SECRET:/etc/stardust-cloud-business/runtime/STARDUST_JAVA_SUBMISSION_SECRET
+ExecStart=/usr/bin/python3 -I start.py direct
+Restart=on-failure
+RestartSec=3
+MemoryMax=512M
+CPUQuota=100%
+TasksMax=192
+LimitCORE=0
+UMask=0077
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

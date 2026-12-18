@@ -35,19 +35,23 @@ async function privateEngine(request, url, send) {
     return new Response(result.body, {status: result.status, headers: outgoing});
   } catch { return failure(502); }
 }
-export async function serve(request, send = fetch) {
+export async function serve(request, send = fetch, chOnly = false) {
   const url = new URL(request.url);
   if (url.origin === "https://compute.stardust.website") {
+    if (chOnly) return failure(404);
     if (url.pathname.startsWith("/stardust-direct-service/v1/")) return directRelay(request, send);
     return privateEngine(request, url, send);
   }
   if (url.origin !== workbench) return failure(404);
   const path = url.pathname;
-  if (path === "/api/ops/logs" || path.startsWith("/api/ops/logs/")) {
-    // The existing operations console verifies its operator capability on Vercel.
-    return send(request);
+  const ops = path === "/api/ops/logs" || path.startsWith("/api/ops/logs/");
+  if (ops) {
+    if (!chOnly) return send(request);
+    if (!["GET", "POST"].includes(request.method)) return failure(405);
+    if (!/^Bearer [^\s]{32,256}$/i.test(request.headers.get("authorization") || "")) return failure(403);
   }
   if (path.startsWith("/api/material/internal/")) {
+    if (chOnly) return failure(404);
     if (request.method !== "POST" || !/^\/api\/material\/internal\/(model|image|settle|business-switch)$/.test(path)) return failure(404);
     return send(request);
   }
@@ -56,7 +60,7 @@ export async function serve(request, send = fetch) {
   const origin = request.headers.get("Origin");
   if (origin && origin !== workbench) return failure(403);
   const headers = new Headers();
-  for (const name of requestHeaders) {
+  for (const name of ops ? ["accept", "authorization", "content-type"] : requestHeaders) {
     if (request.headers.has(name)) headers.set(name, request.headers.get(name));
   }
   let response;
@@ -72,4 +76,8 @@ export async function serve(request, send = fetch) {
   outgoing.set("Cache-Control", path.startsWith("/static/") ? "no-cache" : "private, no-store");
   return new Response(response.body, { status: response.status, headers: outgoing });
 }
-export default { fetch(request, env) { return serve(request, chTransport(env)); } };
+export default {
+  fetch(request, env) {
+    return serve(request, chTransport(env), env?.STARDUST_CH_ONLY === "1");
+  },
+};

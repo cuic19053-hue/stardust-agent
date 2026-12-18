@@ -1,15 +1,15 @@
 """Render private CH ingress configuration in an owner-only dispatch directory."""
+import argparse
 import json
 import os
 import re
-import sys
 from pathlib import Path
 from uuid import UUID
 
 root = Path(__file__).resolve().parent
 
 
-def render(directory):
+def render(directory, *, ch_ops=False):
     os.umask(0o077)
     if directory.stat().st_uid != os.getuid() or directory.stat().st_mode & 0o077:
         raise ValueError("expected private local directory")
@@ -26,6 +26,11 @@ def render(directory):
         ("origin.conf.in", "nginx.conf", "EDGE_SECRET", secret),
     ):
         data = (root / tpl).read_text()
+        if ch_ops and name == "nginx.conf":
+            anchor = "        location ^~ /stardust-workbench/ {"
+            if data.count(anchor) != 1:
+                raise ValueError("missing workbench location")
+            data = data.replace(anchor, (root / "ops-location.conf.in").read_text() + "\n" + anchor)
         if data.count(placeholder) != 1:
             raise ValueError("invalid template")
         with (directory / name).open("x") as stream:
@@ -33,4 +38,8 @@ def render(directory):
 
 
 if __name__ == "__main__":
-    render(Path(sys.argv[1]).resolve())
+    parser = argparse.ArgumentParser()
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--ch-ops", action="store_true")
+    args = parser.parse_args()
+    render(args.directory.resolve(), ch_ops=args.ch_ops)

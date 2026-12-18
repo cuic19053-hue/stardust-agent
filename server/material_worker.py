@@ -1,4 +1,4 @@
-"""Single-process durable material worker. Run separately from the Vercel API.
+"""Single-process durable material worker. Run separately from the private API.
 
 Cloud: SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, MATERIAL_WORKER_SECRET and the
 configured inference relay. Provider credentials and the user-config encryption
@@ -108,12 +108,20 @@ class MaterialBalanceRejected(RuntimeError):
 
 
 _LEGACY_RELAY_HOSTS = {"agent.stardust.website", "stardust-agent.vercel.app"}
+_CH_ENGINE_ORIGIN = "http://127.0.0.1:18100"
+_CH_ENGINE_SOCKET = "/run/ch-engine/engine.sock"
 
 
 def _worker_api_origin(job):
     from urllib.parse import urlparse
 
     engine = os.environ.get("STARDUST_AI_ENGINE_URL", "")
+    if os.environ.get("STARDUST_CH_ENGINE") == "1":
+        # The CH worker can only reach its own queue and the mounted engine socket.
+        # A missing socket must never cause a second model or settlement request.
+        if (engine != _CH_ENGINE_ORIGIN or os.environ.get("STARDUST_CH_QUEUE") != "1"
+                or os.environ.get("STARDUST_BUSINESS_URL") != "http://127.0.0.1:18092"):
+            raise ValueError("invalid CH engine configuration")
     direct_job = job.get("payload", {}).get("direct_workbench") is True
     if direct_job and not (engine and cloud_business.enabled()):
         raise ValueError("直连材料任务缺少私有引擎或 Java 业务服务配置。")
@@ -137,11 +145,19 @@ class CloudQueue:
     def __init__(self):
         if os.environ.get("STARDUST_AI_ENGINE_URL") and not cloud_business.enabled():
             raise ValueError("Direct worker needs the Java business service")
+        if os.environ.get("STARDUST_CH_ENGINE") == "1":
+            # Reject a mixed configuration before the worker can claim a lease.
+            _worker_api_origin({"payload": {"direct_workbench": True}})
         self.url = os.environ["SUPABASE_URL"].rstrip("/")
         self.key = os.environ["SUPABASE_PUBLISHABLE_KEY"]
         self.secret = os.environ["MATERIAL_WORKER_SECRET"]
 
     def call(self, action, job=None, **args):
+        if action == "claim" and os.environ.get("STARDUST_CH_ENGINE") == "1":
+            # Leave jobs in the queue during a restart. Existing leases still
+            # need their heartbeat and terminal updates independently.
+            if not Path(_CH_ENGINE_SOCKET).is_socket():
+                raise ConnectionError("CH engine socket unavailable")
         if cloud_business.enabled() and (action == "claim" or job and java_job_snapshot(job["payload"])):
             if action not in {"claim", "heartbeat", "checkpoint", "finish"}:
                 raise ValueError("unsupported worker operation")
@@ -177,7 +193,10 @@ class CloudQueue:
         base = _worker_api_origin(job)
         if path not in {"/api/material/internal/model", "/api/material/internal/image", "/api/material/internal/settle"}:
             raise ValueError("worker API destination is not allow-listed")
-        with httpx.Client(timeout=timeout, follow_redirects=False, headers={"Cookie": ""}) as client:
+        local = os.environ.get("STARDUST_CH_ENGINE") == "1"
+        with httpx.Client(timeout=timeout, follow_redirects=False, headers={"Cookie": ""},
+                          transport=httpx.HTTPTransport(uds=_CH_ENGINE_SOCKET, retries=0) if local else None,
+                          trust_env=not local) as client:
             response = client.post(
                 base + path,
                 json={"job_id": job["id"], "lease": job["lease"], **body},

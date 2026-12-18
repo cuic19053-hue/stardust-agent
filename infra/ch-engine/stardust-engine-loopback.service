@@ -1,0 +1,19 @@
+[Unit]
+Description=Stardust Spring to private CH socket
+After=stardust-ch-engine.service
+
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd /run/stardust-ch-engine/engine.sock
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+PrivateDevices=yes
+PrivateTmp=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictAddressFamilies=AF_UNIX AF_INET
+LimitCORE=0
+MemoryMax=64M
+TasksMax=10

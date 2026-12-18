@@ -104,6 +104,8 @@ class DirectEngine implements DirectBillingBroker.Transport {
         boolean info = path.equals("/internal/direct/engine-capabilities") || path.equals("/internal/direct/ai/models/preset");
         var request = HttpRequest.newBuilder(origin.resolve(path)).timeout(info ? Duration.ofSeconds(credentialBroker ? 8 : 3) : Duration.ofMinutes(4))
                 .header("X-Stardust-Engine", secret);
+        // The private loopback ASGI service speaks HTTP/1.1, without h2c upgrades.
+        if ("http".equals(origin.getScheme())) request.version(HttpClient.Version.HTTP_1_1);
         if (authorization != null) request.header("Authorization", authorization);
         return request;
     }

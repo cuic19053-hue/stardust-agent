@@ -22,19 +22,36 @@ def enabled() -> bool:
 
 _worker_socket = "/run/ch-worker/business.sock"
 _worker_local = os.environ.get("STARDUST_CH_QUEUE") == "1"
+_engine_local = os.environ.get("STARDUST_CH_CALLBACK") == "1"
+_callback_socket = "/run/ch-callback/business.sock"
+if _worker_local and _engine_local:
+    raise RuntimeError("Worker and private engine transports cannot share a process")
 _worker_commands = frozenset(
     "/v1/worker/" + op for op in ("claim", "heartbeat", "checkpoint", "finish")
 )
-_client = httpx.Client(
-    transport=httpx.HTTPTransport(uds=_worker_socket, retries=0) if _worker_local else None,
-    trust_env=not _worker_local,
-    timeout=httpx.Timeout(25, connect=5), follow_redirects=False,
-    limits=httpx.Limits(max_connections=40, max_keepalive_connections=12, keepalive_expiry=30),
-)
+
+
+def _business_client():
+    limits = httpx.Limits(max_connections=40, max_keepalive_connections=12, keepalive_expiry=30)
+    socket = _worker_socket if _worker_local else _callback_socket if _engine_local else None
+    return httpx.Client(
+        transport=httpx.HTTPTransport(uds=socket, retries=0, limits=limits) if socket else None,
+        trust_env=socket is None, timeout=httpx.Timeout(25, connect=5),
+        follow_redirects=False, limits=limits,
+    )
+
+
+_client = _business_client()
 atexit.register(_client.close)
 
 
 def call(path: str, payload: dict, *, token: str | None = None, timeout: float | None = None):
+    if _engine_local and (
+        _worker_local or os.environ.get("STARDUST_ENGINE_ONLY", "").lower() != "true"
+        or os.environ.get("STARDUST_BUSINESS_URL") != "http://127.0.0.1:18192"
+        or path in _worker_commands
+    ):
+        raise CloudBusinessError(503)
     if _worker_local and (
         path not in _worker_commands or not token
         or os.environ.get("STARDUST_BUSINESS_URL") != "http://127.0.0.1:18092"

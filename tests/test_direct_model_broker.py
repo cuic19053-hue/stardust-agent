@@ -154,7 +154,10 @@ def test_inference_rejects_arbitrary_sdk_parameters_before_provider(private, mon
 
 @pytest.mark.skipif(not os.environ.get("STARDUST_TEST_CLOUD_JAR"), reason="requires offline JVM jar and cached PostgreSQL/PostgREST")
 def test_jvm_sdk_private_engine_and_real_account_rows(monkeypatch):
-    sys.path.insert(0, str(ROOT / "scripts"))
+    # chat_engine selects its cloud store at import time. Other tests may already
+    # have imported the app in local mode, before the isolated credentials exist.
+    monkeypatch.delitem(sys.modules, "app", raising=False)
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     from scripts import cloud_tracks_fixture as db
     from test_direct_chat import ChatStack, chat_engine
     from proposal import cloud_business, supabase_http

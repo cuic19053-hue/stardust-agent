@@ -1,0 +1,28 @@
+[Unit]
+Description=Stardust isolated operations API
+Requires=docker.service
+After=docker.service
+PartOf=docker.service
+StartLimitIntervalSec=90
+StartLimitBurst=3
+
+[Service]
+Type=exec
+WorkingDirectory=/opt/stardust-ch-engine/current
+RuntimeDirectory=stardust-ch-ops
+RuntimeDirectoryMode=0711
+LoadCredential=SUPABASE_URL:/etc/stardust-cloud-business/runtime/SUPABASE_URL
+LoadCredential=SUPABASE_PUBLISHABLE_KEY:/etc/stardust-cloud-business/runtime/SUPABASE_PUBLISHABLE_KEY
+ExecStart=/usr/bin/python3 -IB start.py --ops
+ExecStop=/usr/bin/docker stop --time 20 stardust-ch-ops
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=35
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

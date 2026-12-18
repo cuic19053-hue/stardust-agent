@@ -8,15 +8,17 @@ export function chTransport(env, network = fetch) {
   return async (destination, init) => {
     // Vercel callbacks (Request objects) and the private inference endpoint
     // must never acquire an origin credential.
-    if (typeof destination !== "string" || !destination.startsWith(chOrigin + "/"))
+    if (typeof destination !== "string" || !destination.startsWith(chOrigin + "/")) {
+      if (env?.STARDUST_CH_ONLY === "1") throw new Error("CH-only destination required");
       return network(destination, init);
+    }
     const url = new URL(destination);
     if (url.origin !== chOrigin || !/^\/(stardust-workbench\/|stardust-(?:direct-service|business)\/v1\/)/.test(url.pathname))
       throw new Error("unrecognized destination");
     const key = env?.CH_GATEWAY_KEY;
     if (typeof key !== "string" || !/^[0-9a-f]{64}$/.test(key))
       throw new Error("missing gateway binding");
-    const safe = destination.startsWith(workbench) &&
+    const safe = env.STARDUST_CH_ONLY !== "1" && destination.startsWith(workbench) &&
       ["GET", "HEAD"].includes(init.method) && !init.body;
     const headers = new Headers(init.headers);
     headers.set("X-Stardust-Edge", key);

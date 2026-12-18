@@ -1,0 +1,33 @@
+[Unit]
+Description=Stardust private CH computation service
+Requires=docker.service stardust-engine-callback.socket
+After=docker.service stardust-engine-callback.socket
+PartOf=docker.service
+StartLimitIntervalSec=90
+StartLimitBurst=3
+
+[Service]
+Type=exec
+WorkingDirectory=/opt/stardust-ch-engine/current
+RuntimeDirectory=stardust-ch-engine
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
+LoadCredential=SUPABASE_URL:/etc/stardust-cloud-business/runtime/SUPABASE_URL
+LoadCredential=SUPABASE_PUBLISHABLE_KEY:/etc/stardust-cloud-business/runtime/SUPABASE_PUBLISHABLE_KEY
+LoadCredential=STARDUST_BUSINESS_SECRET:/etc/stardust-cloud-business/runtime/STARDUST_BUSINESS_SECRET
+LoadCredentialEncrypted=USER_CONFIG_ENCRYPTION_KEY:/etc/stardust-ch-private/USER_CONFIG_ENCRYPTION_KEY.cred
+LoadCredentialEncrypted=WORKBENCH_REDEEM_ENCRYPTION_KEY:/etc/stardust-ch-private/WORKBENCH_REDEEM_ENCRYPTION_KEY.cred
+LoadCredentialEncrypted=engine.json:/etc/stardust-ch-private/engine.json.cred
+ExecStart=/usr/bin/python3 -IB start.py
+ExecStop=/usr/bin/docker stop --time 245 stardust-ch-engine
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=260
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target
