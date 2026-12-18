@@ -1,0 +1,18 @@
+{
+  "name": "stardust-workbench-home-query",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-10-19",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "https://agent.stardust.website/*", "zone_name": "stardust.website" }
+  ],
+  "services": [
+    { "binding": "WORKBENCH", "service": "stardust-workbench" }
+  ],
+  "observability": {
+    "enabled": false,
+    "logs": { "enabled": false, "invocation_logs": false },
+    "traces": { "enabled": false }
+  }
+}
