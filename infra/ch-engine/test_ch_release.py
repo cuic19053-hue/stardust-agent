@@ -3,7 +3,10 @@ import base64
 import json
 import os
 from pathlib import Path
+from http.server import BaseHTTPRequestHandler
+import socketserver
 import sys
+import threading
 import unittest
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -11,7 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "server"))
 from engine import HOST, SETTINGS, FLAGS, command
-from start import container_args, read_credentials
+from start import clear_inactive_socket, container_args, read_credentials, wait_ready
 from ops import PUBLIC_SETTINGS, public_settings
 
 
@@ -105,6 +108,39 @@ class TestEngineRelease(unittest.TestCase):
                          {**details, "SUPABASE_PUBLISHABLE_KEY":"[REDACTED]"}]:
             with self.assertRaises(ValueError):
                 public_settings(settings)
+
+    def test_readiness_uses_the_right_identity_and_route(self):
+        calls = []
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                calls.append((self.path, self.headers.get("X-Stardust-Engine")))
+                ops = self.path == "/api/ops/logs"
+                self.send_response(403 if ops else 200)
+                self.end_headers()
+                self.wfile.write(b'{"detail":"no access"}' if ops else b'{"status":"ok","skills_loaded":35}')
+
+            def log_message(self, *args):
+                pass
+
+        with TemporaryDirectory(dir="/tmp") as tmp:
+            sock = Path(tmp) / "trial.sock"
+            with self.assertRaises(SystemExit):
+                wait_ready("engine", sock, fixture(), timeout=.01)
+            with socketserver.UnixStreamServer(str(sock), Handler) as server:
+                thread = threading.Thread(target=server.serve_forever, args=(.01,), daemon=True)
+                thread.start()
+                try:
+                    wait_ready("engine", sock, fixture(), timeout=1)
+                    wait_ready("ops", sock, {}, timeout=1)
+                finally:
+                    server.shutdown()
+                    thread.join(1)
+            self.assertEqual(calls, [("/internal/direct/ai/health", "1"*64), ("/api/ops/logs", None)])
+            sock.unlink()
+            sock.write_text("not a socket")
+            with self.assertRaises(SystemExit):
+                clear_inactive_socket("invalid", sock)
+            self.assertTrue(sock.is_file())
 
     def test_operations_api_is_separate_and_checks_capability(self):
         try:

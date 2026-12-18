@@ -71,7 +71,17 @@ class SupabaseStore:
         self.files_dir = self.data_dir / "projects"
         self.files_dir.mkdir(parents=True, exist_ok=True)
         from .storage import Store
-        self._job_store = Store(self.data_dir / "jobs_store.db", require_local_project=False)
+        job_dir = self.data_dir / "jobs_store.db"
+        if os.environ.get("STARDUST_CH_CALLBACK") == "1":
+            # Uvicorn starts both CH processes on a fresh tmpfs. SQLite can
+            # return SQLITE_BUSY immediately if both enable WAL concurrently.
+            # Lock only the cold schema setup, never requests or remote calls.
+            import fcntl
+            with (self.data_dir / "jobs-init.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                self._job_store = Store(job_dir, require_local_project=False)
+        else:
+            self._job_store = Store(job_dir, require_local_project=False)
 
     @staticmethod
     def _json(value: Any, fallback: Any) -> Any:

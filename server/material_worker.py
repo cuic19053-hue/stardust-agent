@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import shutil
+import socket
 import sys
 import tempfile
 import threading
@@ -156,8 +157,13 @@ class CloudQueue:
         if action == "claim" and os.environ.get("STARDUST_CH_ENGINE") == "1":
             # Leave jobs in the queue during a restart. Existing leases still
             # need their heartbeat and terminal updates independently.
-            if not Path(_CH_ENGINE_SOCKET).is_socket():
-                raise ConnectionError("CH engine socket unavailable")
+            # A bound Uvicorn socket can exist before either worker listens.
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                probe.settimeout(1)
+                try:
+                    probe.connect(_CH_ENGINE_SOCKET)
+                except OSError as exc:
+                    raise ConnectionError("CH engine socket unavailable") from exc
         if cloud_business.enabled() and (action == "claim" or job and java_job_snapshot(job["payload"])):
             if action not in {"claim", "heartbeat", "checkpoint", "finish"}:
                 raise ValueError("unsupported worker operation")

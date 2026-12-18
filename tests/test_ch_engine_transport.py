@@ -1,5 +1,6 @@
 """Verify the actual CH sockets. Only disposable Unix listeners, no public network."""
 import json
+import socket
 import socketserver
 import sys
 import tempfile
@@ -89,6 +90,12 @@ def test_ch_socket_loss_prevents_new_claims_but_not_heartbeats(monkeypatch, work
     monkeypatch.setattr(business, "call", lambda path, *args, **kwargs: calls.append(path))
     with pytest.raises(ConnectionError):
         queue.call("claim")
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as cold:
+        pending = str(Path(tmp) / "starting.sock")
+        cold.bind(pending)
+        monkeypatch.setattr(material_worker, "_CH_ENGINE_SOCKET", pending)
+        with pytest.raises(ConnectionError):
+            queue.call("claim")
     queue.call("heartbeat", job)
     queue.call("finish", job, status="needs_review")
     assert calls == ["/v1/worker/heartbeat", "/v1/worker/finish"]
@@ -96,6 +103,24 @@ def test_ch_socket_loss_prevents_new_claims_but_not_heartbeats(monkeypatch, work
         monkeypatch.setattr(material_worker, "_CH_ENGINE_SOCKET", uds)
         queue.call("claim")
     assert calls[-1] == "/v1/worker/claim"
+
+
+def test_ch_serializes_only_temporary_job_database_initialization(monkeypatch, tmp_path):
+    fcntl = pytest.importorskip("fcntl")
+    from proposal import storage, supabase_store
+    init_lock = tmp_path / "jobs-init.lock"
+    original = storage.Store
+    def initialize(*args, **kwargs):
+        with init_lock.open("a") as competing, pytest.raises(BlockingIOError):
+            fcntl.flock(competing, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return original(*args, **kwargs)
+    monkeypatch.setenv("STARDUST_CH_CALLBACK", "1")
+    monkeypatch.setattr(storage, "Store", initialize)
+    store = supabase_store.SupabaseStore("https://test.invalid", "fixture", tmp_path)
+    with init_lock.open("a") as after:
+        fcntl.flock(after, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with store._job_store.connect() as db:
+        assert db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
 
 
 @pytest.mark.parametrize("name,value", [
