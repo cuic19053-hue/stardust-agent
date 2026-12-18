@@ -725,6 +725,7 @@ def app_config() -> dict[str, Any]:
     )
     return {
         "cloud_mode": CLOUD_MODE,
+        **({"ollama_model": agent.model} if not CLOUD_MODE else {}),
         **({"java_chapters": True, "java_chapter_model": agent.model}
            if not CLOUD_MODE and os.environ.get("STARDUST_LOCAL_GATEWAY_TOKEN") else {}),
         "supabase_url": SUPABASE_URL if CLOUD_MODE else "",

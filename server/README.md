@@ -54,6 +54,14 @@ ollama pull bge-m3
 uv run --no-sync uvicorn server.app:app --host 127.0.0.1 --port 8765
 ```
 
+如果安装了其他型号，先用 `ollama list` 查看完整名称，再设置 `OLLAMA_MODEL`。例如，使用已安装的 1.5B 版本时可以这样启动工作台。
+
+```bash
+OLLAMA_MODEL=qwen2.5:1.5b uv run --no-sync uvicorn server.app:app --host 127.0.0.1 --port 8765
+```
+
+工作台默认使用后端指定的模型。你在「模型配置」里手动保存的选择会在当前浏览器标签页内优先使用。
+
 浏览器打开 <http://127.0.0.1:8765>。`--host 127.0.0.1` 只监听本机；未经身份验证的版本不要改为公网监听。
 本地模式默认连接本机 `http://127.0.0.1:11434`。若显式设置 `OLLAMA_HOST` 指向远程服务，网页会显示远程警告；项目对话内容将发送到该模型主机。自定义 API 模式需填写 HTTPS API Base URL、模型名及自己的 API Key，并支持工具调用；本地模式的 API Key 暂存在当前标签页 `sessionStorage`。云端模式点击保存后，完整模型配置由 Vercel 使用独立 AES-256-GCM 密钥加密，保存至 Supabase `user_model_configs` 专用表（RLS 按账号隔离），不写入项目数据或 Auth metadata；同账号新设备登录后读取并仅保留于页面内存，每次推理经 Agent 转发至模型服务商。退出登录清除本机副本；清理浏览历史不删除云端配置，需在模型设置主动删除。请勿在公共/共用电脑配置；公网多人使用前，必须完成身份验证和项目数据隔离。
 

@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+from contextlib import aclosing, contextmanager, suppress
 
+from anyio import CancelScope
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
@@ -10,6 +12,23 @@ from starlette.concurrency import run_in_threadpool
 from . import cloud_business
 from .agent_journal import AgentJournal, JournalConflict, active_journal
 from .review_runs import digest
+
+
+@contextmanager
+def _bound_journal(journal):
+    token = active_journal.set(journal)
+    try:
+        yield
+    finally:
+        active_journal.reset(token)
+
+
+class _JournalStream(StreamingResponse):
+    async def stream_response(self, send):
+        # A disconnect during send() leaves the iterator paused at yield.
+        # Close it now so the turn doesn't wait for garbage collection.
+        async with aclosing(self.body_iterator):
+            await super().stream_response(send)
 
 
 def trial_operation(store, user_id):
@@ -60,19 +79,16 @@ def durable_chat(store, project_id, payload, request, invoke, *, save_setup=None
             yield f'event: delta\ndata: {json.dumps({"type": "delta", "text": result["message"]}, ensure_ascii=False)}\n\n'
             yield f'event: done\ndata: {json.dumps({"type": "done", **result}, ensure_ascii=False)}\n\n'
         return StreamingResponse(replay(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
-    token = active_journal.set(journal)
     try:
-        response = invoke()
+        with _bound_journal(journal):
+            response = invoke()
     except BaseException as exc:
-        try:
+        # Lease expiry preserves the same conservative outcome if suspension fails.
+        with suppress(ValueError, RuntimeError):
             journal.suspend()
-        except (ValueError, RuntimeError):
-            pass  # Lease expiry preserves the same conservative outcome.
         if isinstance(exc, JournalConflict):
             raise HTTPException(409, str(exc)) from None
         raise
-    finally:
-        active_journal.reset(token)
     if not isinstance(response, StreamingResponse):
         result = {**response, "turn_id": journal.task_id}
         try:
@@ -82,10 +98,16 @@ def durable_chat(store, project_id, payload, request, invoke, *, save_setup=None
         return result
 
     async def events():
-        token = active_journal.set(journal)
+        source = aiter(response.body_iterator)
         complete = False
         try:
-            async for chunk in response.body_iterator:
+            while True:
+                # The consumer may close the stream from another task. Never
+                # carry a ContextVar token across a yield to the consumer.
+                with _bound_journal(journal):
+                    chunk = await anext(source, None)
+                if chunk is None:
+                    break
                 decoded = chunk.decode() if isinstance(chunk, bytes) else chunk
                 if decoded.startswith("event: done\n"):
                     event = json.loads(decoded.split("data: ", 1)[1].strip())
@@ -100,13 +122,13 @@ def durable_chat(store, project_id, payload, request, invoke, *, save_setup=None
                      "error": "本轮状态尚未确认。请保留原输入，稍后恢复原任务；系统不会自动重发未知调用。"}
             yield f'event: error\ndata: {json.dumps(event, ensure_ascii=False)}\n\n'
         finally:
-            close = getattr(response.body_iterator, "aclose", None)
-            if close:
-                await close()
-            if not complete:
+            with CancelScope(shield=True), _bound_journal(journal):
                 try:
-                    await run_in_threadpool(journal.suspend)
-                except (ValueError, RuntimeError):
-                    pass
-            active_journal.reset(token)
-    return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+                    close = getattr(source, "aclose", None)
+                    if close:
+                        await close()
+                finally:
+                    if not complete:
+                        with suppress(ValueError, RuntimeError):
+                            await run_in_threadpool(journal.suspend)
+    return _JournalStream(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

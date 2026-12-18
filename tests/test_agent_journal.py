@@ -1,9 +1,14 @@
 """Exercise actual chat execution, disk recovery, deduplication and unknown calls."""
+import asyncio
 import json
 
 import pytest
+from fastapi import Request
+from fastapi.responses import StreamingResponse
+
 import server.app
 from proposal.agent import OllamaAgent
+from proposal.agent_chat_api import durable_chat
 from proposal.agent_journal import AgentJournal, JournalConflict, active_journal
 from proposal.retrieval import ProjectRetriever
 from proposal.storage import Store
@@ -34,6 +39,43 @@ def invoke(journal, agent, pid, stream=False):
         return agent.chat(pid, "请分析这个项目")
     finally:
         active_journal.reset(token)
+
+
+@pytest.mark.parametrize("disconnect_at", ["send", "finalizer"])
+def test_disconnected_stream_closes_upstream_and_suspends_turn(chat, disconnect_at):
+    store, pid, _ = chat
+    request = Request({"type": "http", "headers": [], "query_string": b""})
+    payload = server.app.ChatInput(message="请分析这个项目", idempotency_key="disconnect", stream=True)
+    journals = []
+
+    async def upstream():
+        try:
+            journals.append(active_journal.get())
+            yield 'event: delta\ndata: {"text":"未完成"}\n\n'
+        finally:
+            journals.append(active_journal.get())
+
+    async def send(event):
+        if event["type"] == "http.response.body":
+            assert "未完成" in event["body"].decode()
+            raise OSError("client disconnected")
+
+    async def disconnect():
+        response = durable_chat(store, pid, payload, request, lambda: StreamingResponse(upstream()))
+        if disconnect_at == "send":
+            with pytest.raises(OSError, match="client disconnected"):
+                await response.stream_response(send)
+        else:
+            assert "未完成" in await anext(response.body_iterator)
+            # A disconnected ASGI response can finalize its iterator in another task.
+            await asyncio.create_task(response.body_iterator.aclose())
+        assert active_journal.get() is None
+
+    asyncio.run(disconnect())
+    assert len(journals) == 2 and journals[0] is not None and journals[0] is journals[1]
+    with store.connect() as db:
+        assert db.execute("SELECT status FROM agent_turns").fetchone()[0] == "suspended"
+    assert [m["role"] for m in store.messages(pid)] == ["user"]
 
 
 def test_completed_turn_replays_without_model_call_or_duplicate_messages(chat, monkeypatch):

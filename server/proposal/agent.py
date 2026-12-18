@@ -263,10 +263,11 @@ class OllamaAgent:
         try:
             with urllib.request.urlopen(request, timeout=2) as response:
                 body = json.loads(response.read().decode("utf-8"))
-            models = [item.get("name", "") for item in body.get("models", [])]
+            # Ollama treats an omitted tag as :latest. Other tags select distinct weights.
+            requested = self.model.removesuffix(":latest")
             installed = any(
-                name == self.model or name.split(":")[0] == self.model.split(":")[0]
-                for name in models
+                item.get("name", "").removesuffix(":latest") == requested
+                for item in body.get("models", [])
             )
             return {
                 "running": True,

@@ -561,6 +561,25 @@ def test_pricing_copy_omits_official_discount_but_keeps_reservation_notice(clien
     assert "预留 20 积分" in page
 
 
+def test_local_model_default_and_connection_use_the_same_ollama_tag(client, monkeypatch):
+    import io
+    import app as server_app
+
+    monkeypatch.setattr(server_app.agent, "model", "qwen2.5:1.5b")
+    tags = {"models": [{"name": "qwen2.5:1.5b"}, {"name": "demo:latest"}]}
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **kw: io.BytesIO(json.dumps(tags).encode()))
+    config = client.get("/api/config").json()
+    assert config["ollama_model"] == client.get("/api/health").json()["ollama_model"] == "qwen2.5:1.5b"
+
+    def check(model):
+        return client.post("/api/model-config/test", json={"provider": "ollama", "model": model})
+
+    assert check("").json()["model"] == config["ollama_model"]
+    assert check("demo").status_code == 200
+    assert check("qwen2.5:7b").status_code == 502
+    assert check("qwen2.5").status_code == 502
+
+
 def test_model_config_connection_test_never_echoes_api_key(client, monkeypatch):
     import app as server_app
 
