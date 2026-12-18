@@ -3,15 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0f172a">
+  <meta name="theme-color" content="#fbfbfd">
   <title>Stardust Agent · 大学生申报材料 Agent 工作台</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%236366f1'/%3E%3Cstop offset='50%25' stop-color='%238b5cf6'/%3E%3Cstop offset='100%25' stop-color='%2306b6d4'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='48' height='48' rx='14' fill='url(%23g)'/%3E%3Cpath d='M24 7 L27.5 18.5 L39 22 L27.5 25.5 L24 37 L20.5 25.5 L9 22 L20.5 18.5 Z' fill='white'/%3E%3Ccircle cx='35' cy='11' r='2' fill='%23ffffff' opacity='0.85'/%3E%3Ccircle cx='12' cy='34' r='1.5' fill='%23ffffff' opacity='0.75'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='-4 -4 32 32' fill='white'%3E%3Crect x='-4' y='-4' width='32' height='32' fill='%234059d5' rx='8'/%3E%3Cpath d='M12.292 2.06v-.001l11.25 4.75a.749.749 0 0 1 0 1.382L19 10.108V15a.75.75 0 0 1-.11.391h-.001a2.84 2.84 0 0 1-.392.482c-.249.256-.625.58-1.163.896-1.08.638-2.776 1.23-5.334 1.23-.673 0-1.286-.041-1.846-.113a.75.75 0 0 1 .192-1.487c.492.063 1.042.1 1.654.1 2.317 0 3.746-.533 4.572-1.021.31-.178.596-.397.849-.65l.079-.085V10.74l-5.208 2.2a.75.75 0 0 1-.584 0L5.75 10.424v3.17c.502.129.96.391 1.327.758.579.578.923 1.41.923 2.428v4.5a.761.761 0 0 1-.345.634 2.157 2.157 0 0 1-.21.117 3.923 3.923 0 0 1-.52.213A6.121 6.121 0 0 1 5 22.532a6.092 6.092 0 0 1-1.925-.288 4.065 4.065 0 0 1-.52-.213 1.816 1.816 0 0 1-.22-.124.757.757 0 0 1-.335-.624v-4.5c0-1.02.344-1.85.923-2.43a2.904 2.904 0 0 1 1.327-.757V9.793L.458 8.19a.75.75 0 0 1 0-1.38l11.25-4.75a.75.75 0 0 1 .584 0ZM12 11.436 21.322 7.5 12 3.564 2.678 7.5ZM5 15c-.377 0-.745.141-1.017.413-.265.265-.483.7-.483 1.368v4.022c.299.105.797.228 1.5.228s1.201-.123 1.5-.228V16.78c0-.669-.218-1.103-.483-1.368A1.433 1.433 0 0 0 5 15Z'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
   <section id="authGate" class="auth-gate hidden" aria-labelledby="authTitle">
     <div class="auth-card">
-      <div class="auth-brand"><span class="brand-mark" aria-hidden="true">✦</span><span>Stardust Agent</span></div>
+      <div class="auth-brand"><span class="brand-mark" aria-hidden="true"></span><span>Stardust Agent</span></div>
       <h1 id="authTitle">登录你的项目空间</h1>
       <p>登录后即可访问并管理你的申报项目与材料。</p>
       <form id="authForm">
@@ -30,7 +30,7 @@
     <!-- Left Navigation Sidebar -->
     <aside class="sidebar" id="sidebar">
       <div class="brand">
-        <div class="brand-mark" aria-hidden="true">✦</div>
+        <div class="brand-mark" aria-hidden="true"></div>
         <div class="brand-text">
           <div class="brand-name">Stardust Agent</div>
           <div class="brand-sub">大学生申报工作台</div>
@@ -38,32 +38,54 @@
       </div>
 
       <button id="newProjectBtn" class="button button-primary new-project">
-        <span class="plus">✦</span> 新建工作空间
+        <svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#plus-16"/></svg> 新建工作空间
       </button>
       <button id="newChatBtn" type="button" class="button button-secondary new-project">
-        💬 开始新对话
+        <svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#chat-add-16"/></svg> 开始新对话
       </button>
 
       <div class="sidebar-search">
-        <input id="projectSearchInput" type="text" placeholder="🔍 搜索项目课题…" autocomplete="off">
+        <svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#search-16"/></svg>
+        <input id="projectSearchInput" type="text" aria-label="搜索项目课题" aria-controls="projectList" placeholder="搜索项目课题…" autocomplete="off" enterkeyhint="search">
+        <button id="clearProjectSearch" type="button" aria-label="清空项目搜索" title="清空搜索 (Esc)">
+          <svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#x-16"/></svg>
+        </button>
       </div>
 
       <div class="side-label">
-        <span>我的工作空间</span>
-        <span id="projectCountBadge" class="side-count">0</span>
+        <span>我的工作空间 <span id="projectCountBadge" class="side-count">0</span></span>
+        <span id="localStorageLabel" class="storage-location" title="项目保存在本机">
+          <svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#device-desktop-16"/></svg> 本机
+        </span>
+        <span id="cloudStorageLabel" class="storage-location hidden" title="项目保存在云端">
+          <svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#cloud-16"/></svg> 云端
+        </span>
       </div>
       <div id="projectList" class="project-list"></div>
 
       <div class="sidebar-footer">
-        <div class="local-badge"><span class="pulse"></span> 项目保存在本机</div>
-        <button type="button" id="sidebarContactDevBtn" class="sidebar-contact-btn" title="售后咨询与进群交流">
-          💬 售后咨询/进群交流
+        <button type="button" id="sidebarContactDevBtn" class="sidebar-link" title="售后咨询与进群交流"
+                aria-haspopup="dialog" aria-controls="contactDevDialog">
+          <svg class="ui-icon" width="18" height="18" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#comment-discussion-16"/></svg>
+          <span>咨询与交流</span>
+          <svg class="ui-icon contact-chevron" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#chevron-right-16"/></svg>
         </button>
+        <a class="sidebar-link github-star" href="https://github.com/cuic19053-hue/stardust-agent" target="_blank" rel="noopener noreferrer"
+           title="在 GitHub 上给 Stardust Agent 点个 Star（新标签页打开）" aria-label="Star on GitHub（新标签页打开 Stardust Agent 仓库）">
+          <svg class="ui-icon github-mark" width="18" height="18" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#mark-github-16"/></svg>
+          <span class="github-label">Star<span> on GitHub</span></span>
+          <svg class="ui-icon star-action" width="18" height="18" aria-hidden="true">
+            <use href="/static/vendor/octicons-19.43.0.svg#star-16"/>
+            <use class="star-fill" href="/static/vendor/octicons-19.43.0.svg#star-fill-16"/>
+          </svg>
+        </a>
       </div>
     </aside>
 
     <!-- Sidebar Resize Handle -->
-    <div id="navResizeHandle" class="resize-handle nav-resize-handle" title="拖动调整侧边栏宽度"></div>
+    <div id="navResizeHandle" class="resize-handle nav-resize-handle" role="separator" tabindex="0"
+         aria-orientation="vertical" aria-label="侧边栏宽度" aria-controls="sidebar"
+         title="拖动或按左右方向键调整侧边栏宽度"></div>
 
     <!-- Main Content Workspace -->
     <main class="main" id="mainContainer">
@@ -71,7 +93,7 @@
       <header class="topbar">
         <div class="topbar-left">
           <button type="button" id="mobileMenuBtn" class="icon-button mobile-only" aria-label="打开工作台菜单" aria-haspopup="dialog" aria-controls="mobileMenuDialog">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+            <svg class="ui-icon" width="24" height="24" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#three-bars-24"/></svg>
           </button>
           <div class="breadcrumb">
             <button type="button" id="homeBreadcrumbBtn" class="breadcrumb-home" title="返回欢迎主页">Agent 工作台</button>
@@ -86,24 +108,25 @@
           <button type="button" id="creditsBadgeBtn" class="credits-badge-btn" title="查看积分余额与充值">
             积分 <span id="userCreditsValue">—</span><span id="rechargeLabel" class="hidden">· 充值</span>
           </button>
-          <button type="button" id="contactDevBtn" class="model-settings-button" title="售后咨询与进群交流">
+          <button type="button" id="contactDevBtn" aria-haspopup="dialog" aria-controls="contactDevDialog" class="model-settings-button" title="售后咨询与进群交流">
             联系与反馈
           </button>
           <button type="button" id="helpGuideBtn" class="model-settings-button" title="新手使用教程与快速上手">
             使用教程
           </button>
           <button type="button" id="usageLogsBtn" class="usage-logs-btn hidden" title="查看模型调用与算力用量明细">
-            <span class="chart-icon">📊</span> 用量明细
+            <svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#graph-16"/></svg> 用量明细
           </button>
           <button type="button" id="modelSettingsBtn" class="model-settings-button">
-            <span class="gear-icon">⚙</span> 模型配置
+            <svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#sliders-16"/></svg> 模型配置
           </button>
           <button type="button" id="quickExportTopBtn" class="button button-small button-primary topbar-export-btn hidden" title="快速导出 Word 草稿">
-            <span>📥 导出草稿</span>
+            导出 Word 草稿
           </button>
           <button type="button" id="signOutBtn" class="model-settings-button hidden">退出</button>
-          <button type="button" id="toggleChatBtn" class="toggle-chat-btn hidden" title="展开/收起右侧智能体对话栏">
-            <span>💬 对话助理</span>
+          <button type="button" id="toggleChatBtn" class="toggle-chat-btn hidden" title="展开/收起右侧智能体对话栏" aria-controls="assistantColumn" aria-expanded="true">
+            <svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#columns-16"/></svg>
+            <span>对话助理</span>
           </button>
         </div>
       </header>
@@ -118,40 +141,45 @@
               <textarea id="heroProjectRequest" rows="2" aria-label="申请目标" placeholder="例如，我想写一份智慧农业方向的大创申报书…"></textarea>
               <button type="button" id="heroStartBtn" class="button button-primary hero-submit-btn">
                 <span>开始准备</span>
-                <span class="arrow">→</span>
+                <svg class="ui-icon arrow" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#arrow-right-16"/></svg>
               </button>
             </div>
             <div id="heroRouteCandidates" class="route-candidates hidden" aria-live="polite"></div>
             <div class="hero-quick-tags">
-              <span class="tags-title">常见申报场景：</span>
-              <button type="button" class="quick-tag-btn" data-query="我要申请国家励志奖学金">🎖️ 国家励志奖学金</button>
-              <button type="button" class="quick-tag-btn" data-query="大学生创新创业训练计划创新训练项目">🔬 大创·创新训练</button>
-              <button type="button" class="quick-tag-btn" data-query="第十九届挑战杯课外学术科技作品申报书">🏆 挑战杯课外科技</button>
-              <button type="button" class="quick-tag-btn" data-query="互联网+大学生创新创业大赛商业计划书">🚀 互联网+商业计划</button>
-              <button type="button" class="quick-tag-btn" data-query="大学生暑期三下乡社会调查立项报告">🌾 三下乡社会调查</button>
-              <button type="button" class="quick-tag-btn" data-query="大学本科生保研推免个人陈述与申请">🎓 保研推免申请</button>
-              <button type="button" class="quick-tag-btn" data-query="本科生校内转专业申请书">📋 转专业申请</button>
+              <span class="tags-title">常见申报场景</span>
+              <button type="button" class="quick-tag-btn" data-query="我要申请国家励志奖学金">国家励志奖学金</button>
+              <button type="button" class="quick-tag-btn" data-query="大学生创新创业训练计划创新训练项目">大创·创新训练</button>
+              <button type="button" class="quick-tag-btn" data-query="第十九届挑战杯课外学术科技作品申报书">挑战杯课外科技</button>
+              <button type="button" class="quick-tag-btn" data-query="互联网+大学生创新创业大赛商业计划书">互联网+商业计划</button>
+              <button type="button" class="quick-tag-btn" data-query="大学生暑期三下乡社会调查立项报告">三下乡社会调查</button>
+              <button type="button" class="quick-tag-btn" data-query="大学本科生保研推免个人陈述与申请">保研推免申请</button>
+              <button type="button" class="quick-tag-btn" data-query="本科生校内转专业申请书">转专业申请</button>
             </div>
           </div>
 
-          <button class="button button-secondary" id="welcomeSetupBtn">手动选择材料类型</button>
+          <button class="button button-quiet" id="welcomeSetupBtn">
+            <svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#apps-16"/></svg>
+            手动选择材料类型
+          </button>
         </div>
 
         <div class="welcome-visual">
-          <div class="visual-glow"></div>
-          <div class="paper-card">
-            <div class="paper-top">
-              <span class="paper-dot"></span><span class="paper-dot"></span><span class="paper-dot"></span>
-              <span class="paper-title">申报书</span>
+          <div class="book">
+            <div class="book-cover">
+              <div class="book-imprint">Stardust Agent</div>
+              <div class="book-title">申报书</div>
+              <div class="book-subtitle">申报材料准备流程</div>
+              <svg class="book-flight" viewBox="0 0 260 105" fill="none" aria-hidden="true">
+                <path d="M3 77C37 102 114 104 116 66C118 38 77 43 83 67C91 99 150 77 191 40" stroke="#fffcf5" stroke-width="1.6" stroke-dasharray="4 6" stroke-linecap="round"/>
+                <path d="M175 26 247 5 216 65 203 40Z" fill="#fffdf7"/>
+                <path d="m196 36 2 22 9-11-4-7 44-35Z" fill="#c8d4ff"/>
+                <path d="m198 58 5-18 4 7Z" fill="#8e9fea"/>
+              </svg>
+              <ol class="book-steps">
+                <li>明确目标</li><li>整理资料</li><li>形成草稿</li>
+              </ol>
+              <div class="book-note">支持学校模板和 Word 导出</div>
             </div>
-            <div class="paper-heading">申报材料准备流程</div>
-            <div class="mini-flow">
-              <div class="mini-node">明确目标</div><i></i><div class="mini-node blue">整理资料</div><i></i><div class="mini-node green">形成草稿</div>
-            </div>
-            <div class="paper-lines">
-              <span></span><span></span><span class="short"></span>
-            </div>
-            <div class="paper-tag">支持学校模板和 Word 导出</div>
           </div>
         </div>
       </section>
@@ -161,57 +189,60 @@
         <div class="section-head">
           <div>
             <h2>新建工作空间</h2>
-            <p>填写申请目标或选择材料类型，其他信息可以稍后补充。</p>
+            <p>描述目标或选择材料类型，填一项就能开始。</p>
           </div>
-          <button id="closeCreateBtn" class="icon-button" aria-label="关闭">×</button>
+          <button id="closeCreateBtn" class="icon-button" aria-label="关闭"><svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#x-16"/></svg></button>
         </div>
         <form id="createForm" class="create-form">
           <label class="field">
             <span>这次想完成什么目标？</span>
-            <textarea id="projectRequest" rows="3" placeholder="例如：我想申请国家励志奖学金；或者：帮我准备一份三下乡社会调查立项书"></textarea>
+            <textarea id="projectRequest" rows="3" placeholder="例如，帮我准备一份三下乡立项书"></textarea>
           </label>
           <label class="field">
-            <span>材料类型 <em>Agent 自动识别，也可手动指定</em></span>
+            <span>材料类型</span>
             <select id="projectSkill">
-              <option value="">自动识别（根据上方描述匹配）</option>
+              <option value="">根据描述自动识别</option>
             </select>
           </label>
           <div id="routeCandidates" class="route-candidates hidden" aria-live="polite"></div>
-          <label class="field">
-            <span>项目 / 申请材料名称 <em>可暂定</em></span>
-            <input id="projectTitle" placeholder="可留空，之后再由 AI 协助拟定">
-          </label>
-          <div class="form-row">
+          <details id="projectExtras" class="project-extras">
+            <summary class="disclosure-heading"><svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#sliders-16"/></svg>补充项目信息<small>名称、级别、专业、学校</small></summary>
             <label class="field">
-              <span>申报级别</span>
-              <select id="projectLevel">
-                <option value="">暂未确定（由对话探讨）</option>
-                <option>校级</option>
-                <option>省级</option>
-                <option>国家级</option>
-              </select>
+              <span>项目 / 申请材料名称 <em>可暂定</em></span>
+              <input id="projectTitle" placeholder="可留空，之后再由 AI 协助拟定">
             </label>
+            <div class="form-row">
+              <label class="field">
+                <span>申报级别</span>
+                <select id="projectLevel">
+                  <option value="">暂未确定（由对话探讨）</option>
+                  <option>校级</option>
+                  <option>省级</option>
+                  <option>国家级</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>所属学科 / 专业</span>
+                <input id="projectDiscipline" placeholder="例如：计算机科学与技术、植物保护、临床医学、自动化">
+              </label>
+            </div>
             <label class="field">
-              <span>所属学科 / 专业</span>
-              <input id="projectDiscipline" placeholder="例如：计算机科学与技术、植物保护、临床医学、自动化">
+              <span>所属高校 <em>可选</em></span>
+              <input id="projectSchool" placeholder="用于查找学校或单位的官方申报要求">
             </label>
-          </div>
-          <label class="field">
-            <span>所属高校 <em>可选</em></span>
-            <input id="projectSchool" placeholder="用于查找学校或单位的官方申报要求">
-          </label>
+          </details>
           <div class="template-choice">
             <div>
-              <strong>是否已有学校 / 单位模板？</strong>
-              <small>有的话可以上传，生成内容时会参考模板栏目。</small>
+              <strong>学校有指定模板吗？</strong>
+              <small>可在工作台上传学校模板。</small>
             </div>
-            <div class="choice-buttons">
-              <label><input type="radio" name="hasTemplate" value="yes"><span>已有学校模板</span></label>
-              <label><input type="radio" name="hasTemplate" value="no" checked><span>没有模板（使用通用标准）</span></label>
+            <div class="choice-buttons" role="group" aria-label="是否已有学校或单位模板">
+              <label><input type="radio" name="hasTemplate" value="yes"><span>有指定模板</span></label>
+              <label><input type="radio" name="hasTemplate" value="no" checked><span>暂无模板</span></label>
             </div>
           </div>
           <div class="template-explain" id="templateExplain">
-            没有模板时先使用所选赛道的通用结构；提交前请按当年通知核对要求。
+            先使用通用结构，提交前请核对学校要求。
           </div>
           <button class="button button-primary button-large" type="submit">开始准备 <span>→</span></button>
         </form>
@@ -225,7 +256,7 @@
           <button type="button" data-mobile-target="draft-panel" aria-pressed="false">草稿</button>
           <button type="button" data-mobile-target="finish-panel" aria-pressed="false">导出</button>
           <label class="mobile-more-stages">
-            <span aria-hidden="true">更多⌄</span>
+            <span aria-hidden="true">更多</span>
             <select id="mobileMoreStages" aria-label="更多项目功能">
               <option value="" disabled selected>更多项目功能</option>
               <option value="sources-panel">文献与通知</option>
@@ -238,16 +269,22 @@
 
         <div class="project-heading">
           <div class="project-title-wrap">
-            <div class="eyebrow"><span class="sparkle">✦</span> <span id="projectSkillName">申报材料工作区</span></div>
+            <div class="eyebrow"><span id="projectSkillName">申报材料工作区</span></div>
             <div class="project-title-row">
               <h1 id="projectHeading" title="点击可修改课题名称"></h1>
-              <button type="button" id="renameProjectBtn" class="rename-title-btn" title="修改项目名称">✏️</button>
+              <button type="button" id="renameProjectBtn" class="rename-title-btn" title="修改项目名称" aria-label="修改项目名称"><svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#pencil-16"/></svg></button>
             </div>
             <div id="projectMeta" class="project-meta"></div>
           </div>
           <div class="project-heading-actions">
-            <button type="button" id="headingExportBtn" class="button button-small button-secondary">📥 导出 Word</button>
-            <button id="deleteProjectBtn" class="button button-quiet danger-text" title="删除该项目档案">删除档案</button>
+            <button type="button" id="projectActionsBtn" class="icon-button" aria-label="更多项目操作" aria-controls="projectActionMenu" aria-expanded="false">
+              <svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#kebab-horizontal-16"/></svg>
+            </button>
+            <div id="projectActionMenu" class="action-menu hidden" role="group" aria-label="项目操作">
+              <button type="button" class="action-menu-item" id="renameProjectMenuBtn">修改项目名称</button>
+              <button type="button" class="action-menu-item" id="headingExportBtn">导出 Word 草稿</button>
+              <button type="button" class="action-menu-item danger" id="deleteProjectBtn">删除档案</button>
+            </div>
           </div>
         </div>
 
@@ -258,17 +295,19 @@
           <button type="button" id="conversationSkillApply" class="button button-small button-secondary">确认类型</button>
         </div>
         <div id="templateStatus" class="template-status hidden"></div>
+        <section id="materialPilot" class="material-pilot hidden"></section>
+        <template id="workflowLabel"><svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#workflow-24"/></svg>材料工作流</template>
 
         <!-- Workspace Stage Navigation Tabs -->
-        <nav class="workspace-tabs" id="workspaceTabs">
-          <button type="button" class="workspace-tab-btn active" data-target="all">🌟 全景工作台</button>
-          <button type="button" class="workspace-tab-btn" data-target="panel-materials">📁 材料知识库</button>
-          <button type="button" class="workspace-tab-btn" data-target="sources-panel">🔍 学术文献与通知</button>
-          <button type="button" class="workspace-tab-btn" data-target="facts-panel">⚖️ 事实信息</button>
-          <button type="button" class="workspace-tab-btn" data-target="outline-panel">📑 申报大纲</button>
-          <button type="button" class="workspace-tab-btn" data-target="draft-panel">✍️ 逐章精修</button>
-          <button type="button" class="workspace-tab-btn" data-target="diagrams-panel">📊 技术路线图</button>
-          <button type="button" class="workspace-tab-btn" data-target="finish-panel">🛡️ 质检与导出</button>
+        <nav class="workspace-tabs" id="workspaceTabs" aria-label="工作台栏目">
+          <button type="button" class="workspace-tab-btn active" data-target="all">全景工作台</button>
+          <button type="button" class="workspace-tab-btn" data-target="panel-materials">材料知识库</button>
+          <button type="button" class="workspace-tab-btn" data-target="sources-panel">学术文献与通知</button>
+          <button type="button" class="workspace-tab-btn" data-target="facts-panel">事实信息</button>
+          <button type="button" class="workspace-tab-btn" data-target="outline-panel">申报大纲</button>
+          <button type="button" class="workspace-tab-btn" data-target="draft-panel">逐章精修</button>
+          <button type="button" class="workspace-tab-btn" data-target="diagrams-panel">技术路线图</button>
+          <button type="button" class="workspace-tab-btn" data-target="finish-panel">质检与导出</button>
         </nav>
 
         <div class="workspace-grid" id="workspaceGrid" data-mobile-view="chat">
@@ -276,9 +315,9 @@
             <!-- 1. 项目材料与知识库 -->
             <section class="panel panel-materials" id="panel-materials">
               <div class="panel-heading">
-                <div class="panel-icon icon-lilac">📂</div>
+                <div class="panel-icon"><svg class="ui-icon" width="24" height="24" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#file-directory-24"/></svg></div>
                 <div>
-                  <h2>项目参考材料与知识库</h2>
+                  <h2>项目材料</h2>
                   <p>上传你的实验记录、已有阶段报告或学校模板，作为申报书撰写的参考依据。</p>
                 </div>
               </div>
@@ -289,23 +328,17 @@
                 </label>
                 <p>勾选后，确认或重新索引材料时会将其识别文本发送至 Cloudflare 生成向量；对话和生成任务会发送检索问题。取消勾选或切换项目可停止新请求的发送，不影响已提交或执行中的请求；已发送的数据无法撤回。取消勾选不会删除已有向量；可移除材料，或在未勾选时修改并重新确认该材料以清除向量。已入库材料需重新索引才能使用向量检索；服务不可用时回退关键词检索。</p>
               </div>
-              <div class="source-search-row">
-                <input type="text" id="privateRagQuery" maxlength="300" placeholder="输入关于本项目已确认材料的问题" aria-label="项目材料问题">
-                <button type="button" id="privateRagSearch" class="button button-small button-secondary">检索项目材料</button>
-                <button type="button" id="askMaterialQuestion" class="button button-small button-secondary">用当前模型回答</button>
-                <button type="button" id="askLocalMaterialQuestion" class="button button-small button-secondary hidden">用本地模型回答</button>
-              </div>
-              <div id="privateRagResults" role="status" aria-live="polite"></div>
-              <div class="upload-tabs" role="tablist">
-                <button class="upload-tab active" data-kind="source">项目资料</button>
-                <button class="upload-tab" data-kind="template">学校模板</button>
-                <button class="upload-tab" data-kind="official">学校通知（待核验）</button>
-                <button class="upload-tab" data-kind="photo">实验 / 实践照片</button>
+              <div class="upload-tabs" role="group" aria-label="上传材料类型">
+                <button class="upload-tab active" data-kind="source" aria-pressed="true">项目资料</button>
+                <button class="upload-tab" data-kind="template" aria-pressed="false">学校模板</button>
+                <button class="upload-tab" data-kind="official" aria-pressed="false">学校通知（待核验）</button>
+                <button class="upload-tab" data-kind="photo" aria-pressed="false">实验 / 实践照片</button>
               </div>
               <div class="upload-zone" id="dropZone">
                 <input type="file" id="fileInput" multiple hidden accept=".docx,.pdf,.txt,.md,.png,.jpg,.jpeg,.webp">
-                <div class="upload-icon">⇪</div>
-                <div class="upload-title" id="uploadTitle">拖拽文件至此处，或点击浏览选择</div>
+                <div class="upload-icon"><svg class="ui-icon" width="24" height="24" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#upload-24"/></svg></div>
+                <div class="upload-title" id="uploadTitle">将文件拖到这里，或选择本机文件</div>
+                <div class="upload-title drop-prompt">松开即可上传</div>
                 <div class="upload-hint" id="uploadHint">Word、PDF、扫描件或照片 · 单个文件最大 50 MB</div>
                 <div class="upload-file-actions">
                   <button type="button" class="button button-secondary" id="chooseFileBtn">选择本机文件</button>
@@ -314,13 +347,23 @@
                 </div>
               </div>
               <div id="uploadResult" class="upload-result hidden" role="status" aria-live="polite"></div>
+              <details id="materialSearch" class="material-search">
+                <summary class="disclosure-heading"><svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#search-16"/></svg>检索与提问<small>查找已确认的材料</small></summary>
+                <div class="source-search-row">
+                  <input type="text" id="privateRagQuery" maxlength="300" placeholder="输入关于本项目已确认材料的问题" aria-label="项目材料问题">
+                  <button type="button" id="privateRagSearch" class="button button-small button-secondary">检索项目材料</button>
+                  <button type="button" id="askMaterialQuestion" class="button button-small button-secondary">用当前模型回答</button>
+                  <button type="button" id="askLocalMaterialQuestion" class="button button-small button-secondary hidden">用本地模型回答</button>
+                </div>
+                <div id="privateRagResults" role="status" aria-live="polite"></div>
+              </details>
               <div id="documentsList" class="documents-list"></div>
             </section>
 
             <!-- 2. 可核验学术来源与官方通知 -->
             <section class="panel sources-panel" id="sources-panel">
               <div class="panel-heading">
-                <div class="panel-icon icon-blue">⌕</div>
+                <div class="panel-icon"><svg class="ui-icon" width="24" height="24" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#search-24"/></svg></div>
                 <div>
                   <h2>学术文献检索与官方立项依据</h2>
                   <p>查找相关论文、学校通知和申报指南。</p>
@@ -358,7 +401,7 @@
             <!-- 3. 项目事实矩阵 -->
             <section class="panel facts-panel" id="facts-panel">
               <div class="panel-heading">
-                <div class="panel-icon icon-mint">⚖</div>
+                <div class="panel-icon"><svg class="ui-icon" width="24" height="24" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#note-24"/></svg></div>
                 <div>
                   <h2>材料事实与信息</h2>
                   <p>明确核准的信息可用于后续草稿；赛道专属信息可添加自定义字段。</p>
@@ -433,7 +476,7 @@
             <!-- 4. 申报书章节蓝图 -->
             <section class="panel outline-panel" id="outline-panel">
               <div class="panel-heading">
-                <div class="panel-icon icon-peach">📑</div>
+                <div class="panel-icon"><svg class="ui-icon" width="24" height="24" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#list-unordered-24"/></svg></div>
                 <div>
                   <h2>材料结构</h2>
                   <p>确认并保存后，逐章编辑和 Word 导出会使用新目录。</p>
@@ -453,19 +496,22 @@
             <!-- 5. 逐章撰写 -->
             <section class="panel draft-panel" id="draft-panel">
               <div class="panel-heading">
-                <div class="panel-icon icon-blue">✍</div>
+                <div class="panel-icon"><svg class="ui-icon" width="24" height="24" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#pencil-24"/></svg></div>
                 <div>
-                  <h2>逐章精修与正文生成</h2>
+                  <h2>逐章精修</h2>
                   <p>每个章节均可独立生成、修改和保存。</p>
                 </div>
                 <div class="draft-panel-top-actions">
                   <span id="javaChapterQuota" class="draft-stats-badge hidden"></span>
-                  <span id="draftStatsBadge" class="draft-stats-badge">共 0 字</span>
+                  <button type="button" id="draftStatsBadge" class="draft-stats-badge" disabled>共 0 字</button>
+                  <button type="button" id="toggleAllSectionsBtn" class="button button-small button-quiet" aria-controls="draftSections">折叠全部</button>
                   <button type="button" id="recoverChatDraftsBtn" class="button button-small button-secondary">从对话整理草稿</button>
-                  <button type="button" id="toggleAllSectionsBtn" class="button button-small button-quiet">展开全部</button>
-                  <button type="button" id="batchGenerateSectionsBtn" class="button button-small button-primary">⚡ 批量生成所有章节</button>
+                  <button type="button" id="batchGenerateSectionsBtn" class="button button-small button-primary">批量生成所有章节</button>
                 </div>
               </div>
+              <button id="draftNotice" type="button" class="draft-notice hidden">
+                <span id="draftNoticeText"></span><strong>查看<svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#chevron-right-16"/></svg></strong>
+              </button>
               <div id="batchProgressWrapper" class="batch-progress-wrapper hidden">
                 <div class="batch-progress-bar"><div id="batchProgressFill" class="batch-progress-fill" style="width: 0%"></div></div>
                 <div class="batch-progress-info">
@@ -481,7 +527,7 @@
             <!-- 6. 路线图与进度图表 -->
             <section class="panel diagrams-panel" id="diagrams-panel">
               <div class="panel-heading">
-                <div class="panel-icon icon-yellow">📊</div>
+                <div class="panel-icon"><svg class="ui-icon" width="24" height="24" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#workflow-24"/></svg></div>
                 <div>
                   <h2>技术路线与流程图</h2>
                   <p>核对步骤后生成图表，导出 Word 时会一并插入。</p>
@@ -511,18 +557,27 @@
             <!-- 7. 导出前检查与导出 -->
             <section class="panel finish-panel" id="finish-panel">
               <div class="panel-heading">
-                <div class="panel-icon icon-mint">🛡</div>
+                <div class="panel-icon"><svg class="ui-icon" width="24" height="24" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#shield-check-24"/></svg></div>
                 <div>
-                  <h2>合规质检与 Word 交付</h2>
+                  <h2>质检与导出</h2>
                   <p>检查材料是否齐全，导出可编辑的 Word 文档。</p>
                 </div>
-                <button id="validateBtn" class="button button-secondary button-small">执行完整性检查</button>
+                <button id="validateBtn" class="button button-secondary button-small">检查完整性</button>
               </div>
               <div id="validationResult" class="validation-result hidden"></div>
+              <div class="export-row">
+                <div>
+                  <strong id="exportSummary">Word 草稿</strong>
+                  <small id="exportMissing"></small>
+                  <small id="exportHint"></small>
+                </div>
+                <button type="button" id="exportBtn" class="button button-primary">导出 Word 草稿</button>
+              </div>
+              <div id="exportResult" class="export-result"></div>
               <div class="optional-review-row" id="innovationReviewRow">
                 <div>
-                  <strong>可选环节：国家级大创立项模拟评审</strong>
-                  <small>基于国赛评审指标模拟打分与修改建议；仅供参考，点击后方开始。</small>
+                  <strong>国家级大创立项模拟评审（可选）</strong>
+                  <small>按国赛指标模拟打分，结果仅供参考。</small>
                 </div>
                 <button id="reviewBtn" class="button button-secondary button-small">开启模拟评审</button>
               </div>
@@ -534,7 +589,7 @@
                     <small id="draftReviewHint">检查指定正文与已确认材料，保留每次报告。</small>
                     <label><input type="checkbox" id="draftReviewModel"> <span id="draftReviewModelLabel">同时检查论证与事实依据（使用本地模型）</span></label>
                   </div>
-                  <button id="draftReviewBtn" class="button button-secondary button-small">检查这版草稿</button>
+                  <button id="draftReviewBtn" class="button button-secondary button-small">检查草稿</button>
                 </div>
                 <div id="draftReviewResults" class="review-result"></div>
               </div>
@@ -565,43 +620,39 @@
                   </form>
                 </div>
               </details>
-              <div class="export-row">
-                <div>
-                  <strong>导出完整申报书</strong>
-                  <small id="exportHint">缺失内容保留“待补充”，无实验图保留标准化占位线框。</small>
-                </div>
-                <button id="exportBtn" class="button button-primary button-large">生成并下载 Word 申报书 <span>↓</span></button>
-              </div>
-              <div id="exportResult" class="export-result"></div>
             </section>
           </div>
 
           <!-- Workspace Splitter Handle between Panels and Copilot -->
-          <div id="workspaceResizeHandle" class="resize-handle workspace-resize-handle" title="拖动调整对话栏宽度"></div>
+          <div id="workspaceResizeHandle" class="resize-handle workspace-resize-handle" role="separator" tabindex="0"
+               aria-orientation="vertical" aria-label="对话栏宽度" aria-controls="assistantColumn"
+               title="拖动或按左右方向键调整对话栏宽度"></div>
 
           <!-- 右侧对话助理栏 -->
           <aside class="assistant-column" id="assistantColumn">
             <section class="panel chat-panel" id="chatPanel">
               <div class="chat-header" id="chatHeader">
-                <div class="agent-avatar">✦</div>
+                <div class="agent-avatar" aria-hidden="true"></div>
                 <div class="chat-header-info">
                   <strong>Stardust Agent</strong>
                   <small><span class="status-dot"></span> 申报助手</small>
                 </div>
                 <div class="chat-menu-container">
-                  <button id="clearChatBtn" class="icon-button" title="会话选项" aria-expanded="false">···</button>
-                  <div id="chatActionMenu" class="chat-action-menu hidden" role="menu">
-                    <button type="button" class="chat-menu-item" id="chatRunsBtn">查看本项目对话任务</button>
-                    <button type="button" class="chat-menu-item" id="copyFullChatBtn">📋 复制完整对话</button>
-                    <button type="button" class="chat-menu-item" id="exportChatMdBtn">📥 导出为 Markdown</button>
-                    <button type="button" class="chat-menu-item" id="explainChatStorageBtn">ℹ️ 对话存储说明</button>
-                    <button type="button" class="chat-menu-item danger" id="clearChatViewBtn">🧹 清空当前窗口</button>
+                  <button id="clearChatBtn" class="icon-button" title="会话选项" aria-label="会话选项" aria-controls="chatActionMenu" aria-expanded="false">
+                    <svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#kebab-horizontal-16"/></svg>
+                  </button>
+                  <div id="chatActionMenu" class="chat-action-menu action-menu hidden" role="group" aria-label="会话选项">
+                    <button type="button" class="chat-menu-item action-menu-item" id="chatRunsBtn">查看本项目对话任务</button>
+                    <button type="button" class="chat-menu-item action-menu-item" id="copyFullChatBtn">复制完整对话</button>
+                    <button type="button" class="chat-menu-item action-menu-item" id="exportChatMdBtn">导出为 Markdown</button>
+                    <button type="button" class="chat-menu-item action-menu-item" id="explainChatStorageBtn">对话存储说明</button>
+                    <button type="button" class="chat-menu-item action-menu-item danger" id="clearChatViewBtn">清空当前窗口</button>
                   </div>
                 </div>
               </div>
               <div id="chatMessages" class="chat-messages">
                 <div class="message assistant">
-                  <div class="message-avatar">✦</div>
+                  <div class="message-avatar" aria-hidden="true"></div>
                   <div class="message-bubble">
                     你好！我是 <strong>Stardust Agent</strong> 申报材料助手。<br><br>
                     说说你想申请或撰写什么材料，我会先识别赛道，再按对应要求协助你准备。
@@ -619,20 +670,24 @@
                 免费对话剩余 <strong id="freeChatCountNum"></strong> 次
               </div>
               <form id="chatForm" class="chat-compose">
-                <textarea id="chatInput" rows="2" placeholder="说说你的需求，或补充材料信息…" maxlength="12000"></textarea>
+                <textarea id="chatInput" rows="2" aria-label="发送给申报助手的消息" placeholder="说说你的需求，或补充材料信息…" maxlength="12000"></textarea>
                 <input type="file" id="chatFileInput" multiple hidden>
                 <div class="compose-footer">
                   <div class="compose-attachments">
-                    <button type="button" id="chatAttachBtn" class="attach-button" title="单个文件最大 50 MB"><span class="desktop-attachment-label">＋ 添加材料（单个最大 50 MB）</span><span class="mobile-only">＋ 材料</span></button>
+                    <button type="button" id="chatAttachBtn" class="attach-button" title="单个文件最大 50 MB" aria-label="添加材料（单个最大 50 MB）">
+                      <svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#paperclip-16"/></svg>
+                      <span class="desktop-attachment-label">添加材料</span><span class="mobile-only">材料</span>
+                    </button>
                     <select id="chatUploadKind" aria-label="选择材料类型">
                       <option value="source">项目信息</option>
                       <option value="template">学校模板</option>
                       <option value="photo">实验 / 调研照片</option>
                     </select>
+                    <span class="attachment-limit">单个最大 50 MB</span>
                   </div>
                   <span class="compose-help">Enter 发送 · Shift+Enter 换行</span>
                   <button type="submit" class="send-button" id="sendBtn" aria-label="发送">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"></line><polyline points="5 12 12 5 19 12"></polyline></svg>
+                    <svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#arrow-up-16"/></svg>
                   </button>
                 </div>
               </form>
@@ -646,101 +701,101 @@
   <dialog id="mobileMenuDialog" class="mobile-menu mobile-only" aria-labelledby="mobileMenuTitle">
     <div class="mobile-menu-header">
       <h2 id="mobileMenuTitle">工作台菜单</h2>
-      <button type="button" id="closeMobileMenuBtn" class="icon-button" aria-label="关闭工作台菜单">×</button>
+      <button type="button" id="closeMobileMenuBtn" class="icon-button" aria-label="关闭工作台菜单"><svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#x-16"/></svg></button>
     </div>
     <div id="mobileMenuProjects"></div>
     <div id="mobileMenuActions"></div>
   </dialog>
 
   <!-- 模型设置弹窗 -->
-  <dialog id="modelSettingsDialog" class="model-settings-dialog">
+  <dialog id="modelSettingsDialog" class="model-settings-dialog" aria-labelledby="modelSettingsTitle">
     <div class="model-settings-head">
       <div>
-        <h2>模型配置</h2>
+        <h2 id="modelSettingsTitle">模型配置</h2>
       </div>
-      <button type="button" id="closeModelSettingsBtn" class="icon-button" aria-label="关闭">×</button>
+      <button type="button" id="closeModelSettingsBtn" class="icon-button" aria-label="关闭"><svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#x-16"/></svg></button>
     </div>
-    <p class="model-settings-intro">
-      选择写作和生图使用的模型。
-    </p>
-    <div class="model-provider-options">
-      <label class="model-provider-option">
-        <input type="radio" name="llmProvider" value="preset" id="providerPreset" checked>
-        <span>
-          <strong>平台模型</strong>
-          <small>无需配置 API Key，按实际用量扣除积分。</small>
-        </span>
-      </label>
-      <label class="model-provider-option">
-        <input type="radio" name="llmProvider" value="ollama" id="providerOllama">
-        <span>
-          <strong>本地离线引擎 (Ollama)</strong>
-          <small>在本机运行模型，需先安装并启动 Ollama。</small>
-        </span>
-      </label>
-      <label class="model-provider-option">
-        <input type="radio" name="llmProvider" value="openai_compatible" id="providerCustom">
-        <span>
-          <strong>自定义 API (BYOK)</strong>
-          <small>自带 API Key，兼容 DeepSeek / OpenAI / Qwen / Claude，不消耗平台积分。</small>
-        </span>
-      </label>
-    </div>
-    <div id="presetModelFields" class="model-config-fields">
-      <div id="presetModelCards" class="preset-model-cards"></div>
-      <small>无需手动选模型；调用前预留积分，成功后按实际用量结算。当前剩余：<strong id="presetDialogCredits">--</strong> 点。</small>
-      <small>文字预留 2 积分，生图预留 20 积分，核对用量后退回差额。图片费用使用固定换算汇率 $1＝¥6.705025（2026-10-14 参考汇率，并非实时汇率）。</small>
-    </div>
-    <div id="localModelFields" class="model-config-fields">
-      <label class="field">
-        <span>Ollama 模型名称 (Tag)</span>
-        <input id="localModelName" value="qwen2.5:7b" placeholder="例如 qwen2.5:7b, qwen2.5:14b, deepseek-r1:8b">
-      </label>
-      <small>使用本地模型无需 API Key。</small>
-    </div>
-    <div id="customModelFields" class="model-config-fields hidden">
-      <div class="custom-model-group-title" style="font-size: 13px; font-weight: 700; color: var(--stardust-primary-dark); margin: 4px 0 2px;">📝 文本撰写模型 (Chat LLM)</div>
-      <label class="field">
-        <span>文本 API Base URL (HTTPS)</span>
-        <input id="customModelBase" type="url" placeholder="例如 https://api.deepseek.com/v1" autocomplete="url">
-      </label>
-      <label class="field">
-        <span>文本模型名称 (Model Identifier)</span>
-        <input id="customModelName" placeholder="例如 deepseek-chat, qwen-plus, gpt-4o-mini" autocomplete="off">
-      </label>
-      <label class="field">
-        <span>文本 API Key 访问密钥</span>
-        <input id="customModelKey" type="password" placeholder="sk-xxxxxxxxxxxxxxxxxxxxxxxx" autocomplete="new-password">
-      </label>
+    <div class="model-settings-body">
+      <p class="model-settings-intro">
+        选择写作和生图使用的模型。
+      </p>
+      <div class="model-provider-options">
+        <label class="model-provider-option">
+          <input type="radio" name="llmProvider" value="preset" id="providerPreset" checked>
+          <span>
+            <strong>平台模型</strong>
+            <small>无需配置 API Key，按实际用量扣除积分。</small>
+          </span>
+        </label>
+        <label class="model-provider-option">
+          <input type="radio" name="llmProvider" value="ollama" id="providerOllama">
+          <span>
+            <strong>本地离线引擎 (Ollama)</strong>
+            <small>在本机运行模型，需先安装并启动 Ollama。</small>
+          </span>
+        </label>
+        <label class="model-provider-option">
+          <input type="radio" name="llmProvider" value="openai_compatible" id="providerCustom">
+          <span>
+            <strong>自定义 API (BYOK)</strong>
+            <small>自带 API Key，兼容 DeepSeek / OpenAI / Qwen / Claude，不消耗平台积分。</small>
+          </span>
+        </label>
+      </div>
+      <div id="presetModelFields" class="model-config-fields">
+        <div id="presetModelCards" class="preset-model-cards"></div>
+        <small>无需手动选模型；调用前预留积分，成功后按实际用量结算。当前剩余：<strong id="presetDialogCredits">--</strong> 点。</small>
+        <small>文字预留 2 积分，生图预留 20 积分，核对用量后退回差额。图片费用使用固定换算汇率 $1＝¥6.705025（2026-10-14 参考汇率，并非实时汇率）。</small>
+      </div>
+      <div id="localModelFields" class="model-config-fields">
+        <label class="field">
+          <span>Ollama 模型名称 (Tag)</span>
+          <input id="localModelName" placeholder="留空使用后端配置的默认模型">
+        </label>
+        <small>使用本地模型无需 API Key。</small>
+      </div>
+      <div id="customModelFields" class="model-config-fields hidden">
+        <small class="model-key-note">云端模式下，密钥会加密保存到账号，其他设备登录后可自动读取。退出登录只清除本机副本。请勿在共用设备保存密钥。本地模式仅在当前标签页保存。</small>
+        <h3 class="custom-model-group-title">文本撰写</h3>
+        <label class="field model-url">
+          <span>文本 API Base URL (HTTPS)</span>
+          <input id="customModelBase" type="url" placeholder="例如 https://api.deepseek.com/v1" autocomplete="url">
+        </label>
+        <label class="field">
+          <span>文本模型名称</span>
+          <input id="customModelName" placeholder="例如 deepseek-chat, qwen-plus, gpt-4o-mini" autocomplete="off">
+        </label>
+        <label class="field">
+          <span>文本 API Key</span>
+          <input id="customModelKey" type="password" placeholder="sk-xxxxxxxxxxxxxxxxxxxxxxxx" autocomplete="new-password">
+        </label>
 
-      <div class="custom-model-group-title" style="font-size: 13px; font-weight: 700; color: var(--stardust-primary-dark); margin: 14px 0 2px;">🎨 配图与技术路线图生图模型 (Image LLM · 可选)</div>
-      <div style="margin: 4px 0 8px;">
-        <label style="display: flex; align-items: center; gap: 6px; font-size: 12.5px; cursor: pointer; color: var(--text-muted);">
+        <h3 class="custom-model-group-title">配图与技术路线图 <small>可选</small></h3>
+        <label class="model-reuse">
           <input type="checkbox" id="customImageReuseText">
-          <span>与文本模型共用 Base URL 与 API Key（如使用 OpenAI 兼容接口）</span>
+          <span>与文本模型共用 Base URL 和 API Key</span>
         </label>
-      </div>
-      <div id="customImageSeparateFields">
+        <div id="customImageSeparateFields">
+          <label class="field model-url">
+            <span>生图 API Base URL (HTTPS)</span>
+            <input id="customImageBase" type="url" placeholder="例如 https://api.siliconflow.cn/v1 或 https://api.openai.com/v1" autocomplete="url">
+          </label>
+          <label class="field">
+            <span>生图 API Key</span>
+            <input id="customImageKey" type="password" placeholder="sk-xxxxxxxxxxxxxxxxxxxxxxxx" autocomplete="new-password">
+          </label>
+        </div>
         <label class="field">
-          <span>生图 API Base URL (HTTPS)</span>
-          <input id="customImageBase" type="url" placeholder="例如 https://api.siliconflow.cn/v1 或 https://api.openai.com/v1" autocomplete="url">
+          <span>生图模型名称</span>
+          <input id="customImageModel" placeholder="例如 black-forest-labs/FLUX.1-schnell, dall-e-3" autocomplete="off">
         </label>
-        <label class="field">
-          <span>生图 API Key</span>
-          <input id="customImageKey" type="password" placeholder="sk-xxxxxxxxxxxxxxxxxxxxxxxx" autocomplete="new-password">
-        </label>
+        <small>文本模型可填 deepseek-chat。生图模型可填 FLUX.1-schnell 或 dall-e-3，留空也能撰写正文。</small>
       </div>
-      <label class="field">
-        <span>生图模型名称</span>
-        <input id="customImageModel" placeholder="例如 black-forest-labs/FLUX.1-schnell, dall-e-3" autocomplete="off">
-      </label>
-      <small>💡 推荐搭配：文本填写 DeepSeek (deepseek-chat)；生图填写硅基流动 (FLUX.1-schnell，有免费赠送额度) 或 OpenAI (dall-e-3)。若留空生图模型，工作台仍可用文本撰写功能，配图可切回平台融合模型。</small>
-      <small>🔒 云端模式：点击保存后，Key 将加密保存至你的账号；其他设备登录后自动读取。退出登录清除本机副本，不删除云端配置。请勿在共用设备保存凭据。本地模式仅保存在当前标签页。</small>
     </div>
     <div id="modelConfigFeedback" class="model-config-feedback" role="status"></div>
     <div class="model-settings-actions">
       <button type="button" id="syncCloudModelConfigBtn" class="button button-secondary">同步云端配置</button>
-      <button type="button" id="deleteCloudModelConfigBtn" class="button button-secondary">删除云端配置</button>
+      <button type="button" id="deleteCloudModelConfigBtn" class="button button-quiet">删除云端配置</button>
       <button type="button" id="testModelConfigBtn" class="button button-secondary">测试连通性</button>
       <span class="model-settings-spacer"></span>
       <button type="button" id="saveModelConfigBtn" class="button button-primary">保存并启用</button>
@@ -753,7 +808,7 @@
       <div>
         <h2>积分中心与充值</h2>
       </div>
-      <button type="button" id="closeRechargeBtn" class="icon-button" aria-label="关闭">×</button>
+      <button type="button" id="closeRechargeBtn" class="icon-button" aria-label="关闭"><svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#x-16"/></svg></button>
     </div>
     <div class="recharge-balance-banner">
       <div class="balance-meta">
@@ -769,7 +824,7 @@
       <span>② 粘贴卡密兑换到账</span>
     </div>
     <a id="cardShopLink" class="button button-primary button-large hidden" href="#" target="_blank" rel="noopener noreferrer">
-      获取卡密 ↗
+      获取卡密
     </a>
     <div class="balance-sub">积分按实际用量计费，文字每次预留 2 积分，生图每次预留 20 积分，结算后多余退回。</div>
 
@@ -795,14 +850,14 @@
       </div>
     </div>
     <div class="recharge-footer-note">
-      <span id="redeemNote" class="hidden">仅支持未使用的余额码。请妥善保管卡密。</span>遇到充值问题？<button type="button" id="rechargeContactDevBtn" class="link-btn">联系售后/开发者微信</button>
+      <span id="redeemNote" class="hidden">仅支持未使用的余额码。请妥善保管卡密。</span>遇到充值问题？<button type="button" id="rechargeContactDevBtn" aria-haspopup="dialog" aria-controls="contactDevDialog" class="link-btn">联系售后/开发者微信</button>
     </div>
   </dialog>
 
   <dialog id="chatRunsDialog" class="usage-dialog" aria-labelledby="chatRunsTitle">
     <div class="model-settings-head">
       <h2 id="chatRunsTitle">本项目对话任务</h2>
-      <form method="dialog"><button class="icon-button" aria-label="关闭">×</button></form>
+      <form method="dialog"><button class="icon-button" aria-label="关闭"><svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#x-16"/></svg></button></form>
     </div>
     <div id="chatRunsList" aria-live="polite"></div>
     <button type="button" class="button button-small" id="chatRunsRefresh">刷新任务</button>
@@ -814,7 +869,7 @@
       <div>
         <h2>模型调用与用量明细</h2>
       </div>
-      <button type="button" id="closeUsageBtn" class="icon-button" aria-label="关闭">×</button>
+      <button type="button" id="closeUsageBtn" class="icon-button" aria-label="关闭"><svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#x-16"/></svg></button>
     </div>
 
     <div class="usage-stats-grid">
@@ -867,27 +922,26 @@
   </dialog>
 
   <!-- 新手引导教程弹窗 -->
-  <dialog id="onboardingDialog" class="onboarding-dialog">
+  <dialog id="onboardingDialog" class="onboarding-dialog" aria-labelledby="onboardingTitle">
     <div class="model-settings-head">
       <div>
-        <h2>使用教程</h2>
+        <h2 id="onboardingTitle">使用教程</h2>
       </div>
-      <button type="button" id="closeOnboardingBtn" class="icon-button" aria-label="关闭">×</button>
+      <button type="button" id="closeOnboardingBtn" class="icon-button" aria-label="关闭"><svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#x-16"/></svg></button>
     </div>
 
-    <div class="onboarding-step-indicator">
-      <div class="onboarding-step-tab active" data-step="1">1. 需求与赛道</div>
-      <div class="onboarding-step-tab" data-step="2">2. 模型配置</div>
-      <div class="onboarding-step-tab" data-step="3">3. 整理申报资料</div>
-      <div class="onboarding-step-tab" data-step="4">4. 导出 Word 草稿</div>
+    <div class="onboarding-step-indicator" role="group" aria-label="教程步骤">
+      <button type="button" class="onboarding-step-tab active" data-step="1">选择材料</button>
+      <button type="button" class="onboarding-step-tab" data-step="2">模型配置</button>
+      <button type="button" class="onboarding-step-tab" data-step="3">整理资料</button>
+      <button type="button" class="onboarding-step-tab" data-step="4">导出草稿</button>
     </div>
 
-    <div class="onboarding-steps-container">
+    <div class="onboarding-steps-container" aria-live="polite">
       <!-- 步骤 1 -->
       <div class="onboarding-step-content" data-step="1">
         <div class="onboarding-card">
           <div class="onboarding-card-title">
-            <span class="step-badge">STEP 01</span>
             <span>选择要准备的材料</span>
           </div>
           <div class="onboarding-card-body">
@@ -898,7 +952,7 @@
               <li><strong>实践与升学</strong>：三下乡社会实践、保研推免材料、入团申请书、选调生申请等。</li>
             </ul>
             <div class="onboarding-highlight">
-              💡 <strong>小贴士</strong>：无需背诵赛道名称，直接说“我想申请大创”或“大二想评三好学生”，系统会自动分流！
+              不确定材料类型时，直接写“我想申请大创”或“我读大二，想评三好学生”即可。
             </div>
           </div>
         </div>
@@ -908,7 +962,6 @@
       <div class="onboarding-step-content hidden" data-step="2">
         <div class="onboarding-card">
           <div class="onboarding-card-title">
-            <span class="step-badge">STEP 02</span>
             <span>选择写作模型</span>
           </div>
           <div class="onboarding-card-body">
@@ -926,18 +979,17 @@
       <div class="onboarding-step-content hidden" data-step="3">
         <div class="onboarding-card">
           <div class="onboarding-card-title">
-            <span class="step-badge">STEP 03</span>
             <span>整理资料，完善申请书</span>
           </div>
           <div class="onboarding-card-body">
-            <p>通过工作台整理学校通知、证明材料和写作草稿：</p>
+            <p>把学校通知、证明材料和写作草稿放在同一个项目里。</p>
             <ul>
               <li><strong>上传材料做证据</strong>：支持上传学校红头文件、申报模板、已有科研成果或证明照片。</li>
               <li><strong>确认材料文字</strong>：在界面上确认识别内容后，可供项目检索使用。</li>
               <li><strong>编辑申请草稿</strong>：补充个人经历，并在保存前调整内容。</li>
             </ul>
             <div class="onboarding-highlight">
-              💡 <strong>小贴士</strong>：可以随时修改草稿，再导出 Word。
+              保存草稿后仍可继续修改，定稿后再导出 Word。
             </div>
           </div>
         </div>
@@ -947,8 +999,7 @@
       <div class="onboarding-step-content hidden" data-step="4">
         <div class="onboarding-card">
           <div class="onboarding-card-title">
-            <span class="step-badge">STEP 04</span>
-            <span>逐章协同润色，一键导出规范 Word 草稿</span>
+            <span>核对章节并导出 Word 草稿</span>
           </div>
           <div class="onboarding-card-body">
             <p>导出前请核对学校通知和模板要求。</p>
@@ -973,7 +1024,7 @@
   <dialog id="chatDraftDialog" class="document-preview-dialog" aria-labelledby="chatDraftTitle">
     <div class="model-settings-head">
       <h2 id="chatDraftTitle">核对并保存对话草稿</h2>
-      <button type="button" id="closeChatDraftsBtn" class="icon-button" aria-label="关闭草稿核对">×</button>
+      <button type="button" id="closeChatDraftsBtn" class="icon-button" aria-label="关闭草稿核对"><svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#x-16"/></svg></button>
     </div>
     <p id="chatDraftNotice" class="model-settings-intro" role="status"></p>
     <div id="chatDraftItems" class="chat-draft-items"></div>
@@ -983,7 +1034,7 @@
   <dialog id="documentPreviewDialog" class="document-preview-dialog" aria-labelledby="documentPreviewTitle">
     <div class="model-settings-head">
       <h2 id="documentPreviewTitle">材料预览</h2>
-      <button type="button" id="closeDocumentPreviewBtn" class="icon-button" aria-label="关闭材料预览">×</button>
+      <button type="button" id="closeDocumentPreviewBtn" class="icon-button" aria-label="关闭材料预览"><svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#x-16"/></svg></button>
     </div>
     <p id="documentPreviewStatus" class="model-settings-intro" role="status"></p>
     <div class="doc-actions">
@@ -998,8 +1049,8 @@
     <div class="lightbox-head">
       <h3 id="lightboxTitle">图表高清大图</h3>
       <div class="lightbox-actions">
-        <a id="lightboxDownloadBtn" class="button button-small button-secondary" download="diagram.png">📥 下载图片</a>
-        <button type="button" id="closeLightboxBtn" class="icon-button" aria-label="关闭">×</button>
+        <a id="lightboxDownloadBtn" class="button button-small button-secondary" download="diagram.png">下载图片</a>
+        <button type="button" id="closeLightboxBtn" class="icon-button" aria-label="关闭"><svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#x-16"/></svg></button>
       </div>
     </div>
     <div class="lightbox-body">
@@ -1007,48 +1058,61 @@
     </div>
   </dialog>
 
-  <!-- 售后咨询与进群交流弹窗 -->
-  <dialog id="contactDevDialog" class="contact-dialog" aria-labelledby="contactDevTitle">
-    <div class="model-settings-head">
-      <div>
-        <h2 id="contactDevTitle">售后咨询 / 进群交流</h2>
-      </div>
-      <button type="button" id="closeContactDevBtn" class="icon-button" aria-label="关闭">×</button>
-    </div>
-
+  <!-- 咨询与交流 -->
+  <dialog id="contactDevDialog" class="contact-dialog" aria-labelledby="contactDevTitle" aria-describedby="contactHint">
+    <button type="button" id="closeContactDevBtn" class="icon-button" aria-label="关闭咨询与交流">
+      <svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#x-16"/></svg>
+    </button>
     <div class="contact-dialog-body">
-      <div class="contact-qr-card">
-        <img src="/static/contact_qr.png" alt="开发者微信二维码" class="contact-qr-img">
-        <div class="contact-qr-caption">
-          <strong>星尘</strong> · 开发者微信
-          <p>扫二维码，添加我为朋友</p>
+      <div class="contact-card">
+        <div class="contact-profile">
+          <span class="contact-avatar" aria-hidden="true"></span>
+          <div><strong>stardust</strong><span>Stardust Agent 开发者</span></div>
         </div>
+        <div class="contact-code">
+          <img src="/static/stardust-wechat.jpg" width="888" height="1131" alt="stardust 的微信二维码">
+        </div>
+        <p class="contact-scan">微信扫码添加好友</p>
+        <p class="contact-save">长按保存二维码<br>在微信「扫一扫」中打开</p>
       </div>
-
       <div class="contact-channels">
-        <div class="contact-channel-item">
-          <div class="contact-channel-header">
-            <span class="contact-channel-badge badge-group">进群交流</span>
-            <strong>大学生科创交流群</strong>
-          </div>
-          <p>大创 / 挑战杯 / 互联网+ 备赛答疑、AI 辅助申报与专家格式规范探讨（添加请备注：<b>进群</b>）</p>
-        </div>
-
-        <div class="contact-channel-item">
-          <div class="contact-channel-header">
-            <span class="contact-channel-badge badge-support">售后咨询</span>
-            <strong>卡密充值 & 账号问题</strong>
-          </div>
-          <p>卡密购买兑换疑问、积分流水核对、功能建议与体验反馈（添加请备注：<b>售后</b>）</p>
-        </div>
-
-        <div class="contact-channel-item">
-          <div class="contact-channel-header">
-            <span class="contact-channel-badge badge-collab">深度合作</span>
-            <strong>赛事辅导 & 商业计划重构</strong>
-          </div>
-          <p>国家级项目打磨、答辩演练、技术路线图重构、1v1 辅导（添加请备注：<b>合作+需求</b>）</p>
-        </div>
+        <h2 id="contactDevTitle">咨询与交流</h2>
+        <p id="contactHint" role="status">复制对应备注，填入微信好友申请。</p>
+        <ul>
+          <li>
+            <h3>
+              <svg class="ui-icon" width="18" height="18" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#people-16"/></svg>
+              大学生科创交流群
+            </h3>
+            <button type="button" class="contact-copy" aria-label="复制备注「进群」" title="复制备注「进群」">
+              <span>进群</span>
+              <svg class="ui-icon" width="14" height="14" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#copy-16"/><use href="/static/vendor/octicons-19.43.0.svg#check-16"/></svg>
+            </button>
+            <p>大创、挑战杯、互联网+ 答疑，<span>分享 AI 辅助申报与排版经验。</span></p>
+          </li>
+          <li>
+            <h3>
+              <svg class="ui-icon" width="18" height="18" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#credit-card-16"/></svg>
+              充值与账号问题
+            </h3>
+            <button type="button" class="contact-copy" aria-label="复制备注「售后」" title="复制备注「售后」">
+              <span>售后</span>
+              <svg class="ui-icon" width="14" height="14" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#copy-16"/><use href="/static/vendor/octicons-19.43.0.svg#check-16"/></svg>
+            </button>
+            <p>咨询卡密购买与兑换，核对积分流水，<span>反馈使用问题或功能建议。</span></p>
+          </li>
+          <li>
+            <h3>
+              <svg class="ui-icon" width="18" height="18" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#briefcase-16"/></svg>
+              赛事辅导与合作
+            </h3>
+            <button type="button" class="contact-copy" aria-label="复制备注「合作+需求」" title="复制备注「合作+需求」">
+              <span>合作+需求</span>
+              <svg class="ui-icon" width="14" height="14" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#copy-16"/><use href="/static/vendor/octicons-19.43.0.svg#check-16"/></svg>
+            </button>
+            <p>一对一打磨国家级项目和商业计划，<span>梳理技术路线图，模拟答辩。</span></p>
+          </li>
+        </ul>
       </div>
     </div>
   </dialog>

@@ -411,6 +411,7 @@
       }
     }, row, canConfirm);
     updateReview();
+    return !saved;
   }
 
   async function refresh() {
@@ -455,11 +456,6 @@
     host = config;
     mountVersion++;
     root = document.querySelector("#materialPilot");
-    if (!root) {
-      root = el("section", undefined, "material-pilot");
-      root.id = "materialPilot";
-      document.querySelector("#templateStatus").after(root);
-    }
     const scope = captureWorkspace();
     const owner = recoveryOwner();
     if (projectId !== scope.project?.id || mountedOwner !== owner || !configured()) data = null;
@@ -491,14 +487,20 @@
   function draw() {
     if (!data || !configured()) return;
     const focus = captureFormFocus();
+    const previous = root.querySelector?.(":scope > details");
+    const wasOpen = previous?.open && previous.className !== "needs-attention";
+    const historyOpen = root.querySelector?.(".material-history")?.open;
     const openForms = new Map(visibleForms.filter(form => form.current()).map(form => [form.kind, form.box.open]));
     visibleForms = [];
     revokeArtifacts();
     root.replaceChildren();
-    const details = el("details"); details.open = true;
-    details.append(el("summary", "材料工作流 · 信息、要求、配图与交付"));
+    const details = el("details");
+    const summary = el("summary", undefined, "disclosure-heading");
+    const label = document.querySelector?.("#workflowLabel")?.content;
+    summary.append(label ? label.cloneNode(true) : el("span", "材料工作流"));
+    details.append(summary);
     details.append(el("p", workerStatus() === true
-      ? "已启用持久任务。付费模型须明确确认；失败不自动重复调用。"
+      ? "任务可在后台继续。付费调用前会请你确认，失败后不会自动重试。"
       : "Worker 尚未配置：可整理信息和计划，完整生成与页面检查尚未启用。"));
     action("刷新任务与关联提示", refresh, details);
     const stale = Object.entries(data.context.stale || {});
@@ -515,9 +517,19 @@
     details.append(el("p", `资料 ${sources.length} 份，待核对 ${pending.length} 份。请在材料区核对 OCR 和来源。`));
     requirementEditor(details);
     planEditor(details);
-    const tasks = el("details"); tasks.open = true; tasks.append(el("summary", "任务与交付结果"));
-    for (const job of data.jobs || []) {
-      const row = el("div", `${jobKind[job.kind] || "材料任务"} · ${job.target || "整份材料"} · ${jobStatus[job.status] || "处理中"} · ${jobStep[job.step] || "处理中"}`, "material-job");
+    const tasks = el("details");
+    tasks.open = true;
+    tasks.append(el("summary", "任务与交付结果"));
+    const history = [];
+    const jobs = data.jobs || [];
+    const titles = new Map((host.state.project?.outline || []).map(item => [item.id, item.title]));
+    for (const job of jobs) {
+      const target = job.kind === "section" ? titles.get(job.target) || job.target : job.target;
+      const step = ["pending", "running"].includes(job.status) ? jobStep[job.step] : null;
+      const status = jobStatus[job.status] || "处理中";
+      const row = el("div", [jobKind[job.kind] || "材料任务", target || "整份材料", status,
+        step !== status && step].filter(Boolean).join(" · "), "material-job");
+      let settled = false;
       if (job.error) row.append(el("p", job.error));
       if (job.status !== "completed" && job.result?.partial_content) {
         const partial = el("details"); partial.append(el("summary", "查看已保存草稿（后续检查未完成）"));
@@ -565,9 +577,15 @@
               host.previewOutline?.(job.result);
           }, row);
         }
-        if (job.kind === "figure") showFigureTask(row, job);
+        // Completed generation may still require applying a draft or verifying the result.
+        settled = Boolean(job.result?.applied) && !reviewIncomplete && !job.result.conflict_status
+          && !job.result.citation_check?.warnings?.length && !job.result.grounding_issues?.length;
+        if (job.kind === "figure" && showFigureTask(row, job)) settled = false;
         if (job.kind === "export") {
-          const report = job.result.report || {};
+          const report = job.result?.report || {};
+          settled = !report.warnings?.length && report.validation?.passed && report.template_status === "mapped"
+            && !["failed", "needs_review", "not_checked"].includes(report.quality_status)
+            && !report.checks?.some(check => check.status !== "passed");
           const quality = { failed: "检查发现问题", not_checked: "尚未完成页面检查", needs_review: "需人工核对" };
           row.append(el("p", `排版检查：${quality[report.quality_status] || "未完成"}；模板：${report.template_status === "mapped" ? "已按规则填充，仍需核对" : "待核对"}`));
           row.append(el("p", `内容基础检查：${report.validation?.passed ? "通过基础检查，仍需人工核对" : "仍有缺项或一致性问题"}；图表和模板状态请分别查看，文件可生成不等于可直接提交。`));
@@ -589,12 +607,30 @@
           }, row);
         }
       }
-      tasks.append(row);
+      if (settled && !job.error) history.push(row);
+      else tasks.append(row);
     }
-    details.append(tasks); root.append(details);
+    const activeJobs = jobs.length - history.length;
+    if (activeJobs) details.append(tasks);
+    if (history.length) {
+      const completed = el("details", undefined, "material-history");
+      completed.open = historyOpen ?? !activeJobs;
+      completed.append(el("summary", "已完成任务（" + history.length + "）"), ...history);
+      details.append(completed);
+    }
     for (const { kind, box } of visibleForms) {
       if (openForms.has(kind)) box.open = openForms.get(kind);
     }
+    const needsAttention = workerStatus() !== true || stale.length || pending.length || activeJobs
+      || data.context.requirements.conflicts?.length || visibleForms.some(form => form.box.open);
+    const status = workerStatus() !== true ? "服务未就绪"
+      : stale.length || pending.length || data.context.requirements.conflicts?.length ? "有待核对材料"
+      : activeJobs ? activeJobs + " 项待处理"
+      : history.length ? "已完成 " + history.length + " 项" : "暂无任务";
+    summary.append(el("small", status));
+    if (needsAttention) details.className = "needs-attention";
+    details.open = Boolean(needsAttention || wasOpen);
+    root.append(details);
     restoreFormFocus(focus);
   }
   function requirementEditor(parent) {

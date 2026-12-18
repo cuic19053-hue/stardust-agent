@@ -487,7 +487,7 @@
     const has = $('input[name="hasTemplate"]:checked')?.value === "yes";
     $("#templateExplain").textContent = has
       ? "上传 Word 模板时会尽量参考原文件栏目；PDF 模板会参考栏目生成 Word，并提醒你核对。"
-      : "没有模板时，Agent 会按所选赛道拟定通用结构，并提醒你提交前按学校要求核对。";
+      : "先使用通用结构，提交前请核对学校要求。";
   }
 
   function renderPrivacyNotice(project = state.project) {
@@ -529,6 +529,10 @@
     status.classList.remove("remote-warning");
   }
 
+  function defaultOllamaModel(config = state.authConfig) {
+    return config?.java_chapter_model || config?.ollama_model || "qwen2.5:7b";
+  }
+
   function selectedLlmConfig() {
     const provider = $('input[name="llmProvider"]:checked')?.value || "preset";
     if (provider === "preset") {
@@ -542,7 +546,7 @@
     if (provider === "ollama") {
       return {
         provider,
-        model: $("#localModelName").value.trim() || "qwen2.5:7b",
+        model: $("#localModelName").value.trim() || defaultOllamaModel(),
         base_url: "",
         api_key: "",
       };
@@ -564,7 +568,7 @@
     if ($("#providerPreset")) $("#providerPreset").checked = config.provider === "preset";
     $("#providerOllama").checked = config.provider === "ollama";
     $("#providerCustom").checked = config.provider === "openai_compatible";
-    $("#localModelName").value = config.provider === "ollama" ? config.model : "qwen2.5:7b";
+    $("#localModelName").value = config.provider === "ollama" && config.model ? config.model : defaultOllamaModel();
     $("#customModelBase").value = config.provider === "openai_compatible" ? config.base_url : "";
     $("#customModelName").value = config.provider === "openai_compatible" ? config.model : "";
     $("#customModelKey").value = config.provider === "openai_compatible" ? config.api_key || "" : "";
@@ -902,7 +906,9 @@
     currentOnboardingStep = Math.max(1, Math.min(4, step));
     $$(".onboarding-step-tab").forEach((tab) => {
       const tabStep = parseInt(tab.dataset.step, 10);
-      tab.classList.toggle("active", tabStep === currentOnboardingStep);
+      const selected = tabStep === currentOnboardingStep;
+      tab.classList.toggle("active", selected);
+      tab.setAttribute("aria-current", selected ? "step" : "false");
     });
     $$(".onboarding-step-content").forEach((content) => {
       const contentStep = parseInt(content.dataset.step, 10);
@@ -912,6 +918,9 @@
     const prevBtn = $("#prevOnboardingBtn");
     const nextBtn = $("#nextOnboardingBtn");
     const finishBtn = $("#finishOnboardingBtn");
+    const focused = document.activeElement;
+    const pages = $(".onboarding-steps-container");
+    if (pages) pages.scrollTop = 0;
 
     if (prevBtn) prevBtn.classList.toggle("hidden", currentOnboardingStep === 1);
     if (nextBtn) {
@@ -921,12 +930,14 @@
     if (finishBtn) {
       finishBtn.classList.toggle("hidden", currentOnboardingStep !== 4);
     }
+    if (focused === nextBtn && currentOnboardingStep === 4) finishBtn?.focus();
+    if (focused === prevBtn && currentOnboardingStep === 1) nextBtn?.focus();
   }
 
   async function showChatRuns(offset = 0) {
     const view = currentProjectView();
     if (!view.active()) return;
-    $("#chatActionMenu")?.classList.add("hidden");
+    setActionMenuOpen($("#clearChatBtn"), $("#chatActionMenu"), false);
     const dialog = $("#chatRunsDialog");
     if (!dialog.open) dialog.showModal();
     const page = document.createElement("div");
@@ -1233,8 +1244,8 @@
     state.savedModelStatus = null;
     state.llmConfig = { provider: "preset", model: "workbench-bundle", base_url: "", api_key: "" };
     try { sessionStorage.removeItem(llmConfigKey); } catch {}
-    const localBadge = $(".sidebar-footer .local-badge");
-    if (localBadge) localBadge.textContent = "项目保存在云端";
+    $("#localStorageLabel").classList.add("hidden");
+    $("#cloudStorageLabel").classList.remove("hidden");
     const modelIntro = $(".model-settings-intro");
     if (modelIntro) {
       modelIntro.textContent = config.preset_enabled
@@ -1421,10 +1432,20 @@
     if (error && accountEpoch === chatRecoveryEpoch) toast("退出失败：" + error.message, true);
   }
 
+  function showProjectMatch(element, text, query) {
+    const start = query ? text.toLowerCase().indexOf(query) : -1;
+    if (start < 0) {
+      element.textContent = text;
+      return;
+    }
+    const match = document.createElement("mark");
+    match.textContent = text.slice(start, start + query.length);
+    element.append(text.slice(0, start), match, text.slice(start + query.length));
+  }
+
   function renderProjectList(projects, filterKeyword = "") {
     const list = $("#projectList");
     const countBadge = $("#projectCountBadge");
-    if (countBadge) countBadge.textContent = state.projectsList.length;
     list.replaceChildren();
 
     const query = filterKeyword.trim().toLowerCase();
@@ -1435,6 +1456,7 @@
           return title.includes(query) || skill.includes(query);
         })
       : projects;
+    if (countBadge) countBadge.textContent = filtered.length;
 
     if (!filtered.length) {
       const empty = document.createElement("div");
@@ -1455,15 +1477,15 @@
       const icon = document.createElement("span");
       icon.className = "proj-icon";
       const category = project.state?.skill_category || "";
-      icon.textContent = category === "scholarship" ? "🎖️" : category === "practice" ? "🌾" : category === "competition" ? "🏆" : "📄";
+      icon.setAttribute("aria-hidden", "true");
       const name = document.createElement("span");
       name.className = "proj-name";
-      name.textContent = project.title || "未命名项目";
+      showProjectMatch(name, project.title || "未命名项目", query);
       titleRow.append(icon, name);
 
       const tag = document.createElement("span");
       tag.className = `proj-skill-tag cat-${category || "other"}`;
-      tag.textContent = project.state?.skill_name || "申报材料";
+      showProjectMatch(tag, project.state?.skill_name || "申报材料", query);
       body.append(titleRow, tag);
 
       const delBtn = document.createElement("span");
@@ -1598,6 +1620,7 @@
         }
         state.privateRagConsentProjectId = null;
         if ($("#privateRagConsent")) $("#privateRagConsent").checked = false;
+        $("#materialSearch").open = false;
         $("#privateRagResults")?.replaceChildren();
         if ($("#privateRagQuery")) $("#privateRagQuery").value = "";
         restoreProjectUpload(projectId);
@@ -1723,8 +1746,8 @@
     $("#innovationReviewRow")?.classList.toggle("hidden", skillId !== "innovation-research");
     if (skillId !== "innovation-research") $("#reviewResult")?.classList.add("hidden");
     if ($("#exportHint")) $("#exportHint").textContent = researchOrCompetition || practical
-      ? "缺失内容保留“待补充”，无实验图保留标准化占位线框。"
-      : "请补充草稿中的空缺内容后导出。";
+      ? "缺少实验图时，文档会保留占位框。"
+      : "";
     $("#officialQuery").placeholder = `输入「${project?.state?.skill_name || "申报材料"}」相关的学校或当年通知关键词`;
     $("#factsSummary").dataset.skillId = skillId;
     const materialHeading = $("#panel-materials .panel-heading h2");
@@ -1733,15 +1756,15 @@
     const sourceDescription = $("#sources-panel .panel-heading p");
     const sourceTab = $('.workspace-tab-btn[data-target="sources-panel"]');
     const sourceUploadTab = $('.upload-tab[data-kind="source"]');
-    if (materialHeading) materialHeading.textContent = personalApplication ? "个人参考材料与知识库" : "项目参考材料与知识库";
+    if (materialHeading) materialHeading.textContent = personalApplication ? "个人材料" : "项目材料";
     if (materialDescription) materialDescription.textContent = personalApplication
       ? "上传个人资料、成绩证明或学校模板，帮助整理申请材料。"
-      : "上传已有资料、学校通知或模板，作为写作参考。";
+      : "选择类型，上传已有资料、学校通知或模板。";
     if (sourceHeading) sourceHeading.textContent = researchOrCompetition ? "学术文献检索与官方立项依据" : "学校通知与申报依据";
     if (sourceDescription) sourceDescription.textContent = researchOrCompetition
       ? "查找相关论文、学校通知和申报指南。"
       : "查找学校和官方发布的评审通知，了解申请条件和材料要求。";
-    if (sourceTab) sourceTab.textContent = researchOrCompetition ? "🔍 学术文献与通知" : "🔍 学校通知与依据";
+    if (sourceTab) sourceTab.textContent = researchOrCompetition ? "学术文献与通知" : "学校通知与依据";
     if (sourceUploadTab) sourceUploadTab.textContent = personalApplication ? "个人资料" : "项目资料";
 
     // 动态调整右侧对话快捷提示词
@@ -1752,67 +1775,67 @@
       let customPrompts = [];
       if (skillId === "national-scholarship") {
         customPrompts = [
-          { label: "🎖️ 突出学业与排名", prompt: "请根据我提供的成绩和排名，帮我整理学习表现；没有的信息请留空。" },
-          { label: "🏆 梳理竞赛与科研", prompt: "请根据我提供的竞赛和科研经历整理成果，没有的经历不要添加。" },
-          { label: "✍️ 起草申请书", prompt: "请根据我提供的资料写一份国家奖学金申请书，缺少的信息留空。" },
-          { label: "📋 检查申请书格式", prompt: "请检查申请书的称呼、段落和落款格式。" },
-          { label: "🔍 查学校评审通知", prompt: "请查找我所在学校本年度的国家奖学金评审通知。" },
+          { label: "突出学业与排名", prompt: "请根据我提供的成绩和排名，帮我整理学习表现；没有的信息请留空。" },
+          { label: "梳理竞赛与科研", prompt: "请根据我提供的竞赛和科研经历整理成果，没有的经历不要添加。" },
+          { label: "起草申请书", prompt: "请根据我提供的资料写一份国家奖学金申请书，缺少的信息留空。" },
+          { label: "检查申请书格式", prompt: "请检查申请书的称呼、段落和落款格式。" },
+          { label: "查学校评审通知", prompt: "请查找我所在学校本年度的国家奖学金评审通知。" },
         ];
       } else if (skillId === "grant-application" || skillId === "motivation-scholarship") {
         customPrompts = [
-          { label: "🤝 整理家庭情况", prompt: "请根据我提供的家庭情况整理申请理由，没有提供的信息请留空。" },
-          { label: "💼 梳理勤工助学经历", prompt: "请根据我提供的勤工助学经历整理申请内容；没有提供的经历不要添加。" },
-          { label: "✍️ 起草申请书", prompt: `请根据我提供的资料写一份${project?.state?.skill_name || "奖助学金"}申请书，缺少的信息留空。` },
-          { label: "📋 检查书信体规范与称呼", prompt: "请帮我检查当前申请书的抬头、称呼、此致敬礼与落款格式是否符合标准公文规范。" },
-          { label: "🔍 查高校奖助学金评审细则", prompt: "请帮我检索本年度高校奖学金评定的一般门槛和打分偏向。" },
+          { label: "整理家庭情况", prompt: "请根据我提供的家庭情况整理申请理由，没有提供的信息请留空。" },
+          { label: "梳理勤工助学经历", prompt: "请根据我提供的勤工助学经历整理申请内容；没有提供的经历不要添加。" },
+          { label: "起草申请书", prompt: `请根据我提供的资料写一份${project?.state?.skill_name || "奖助学金"}申请书，缺少的信息留空。` },
+          { label: "检查书信体规范与称呼", prompt: "请帮我检查当前申请书的抬头、称呼、此致敬礼与落款格式是否符合标准公文规范。" },
+          { label: "查高校奖助学金评审细则", prompt: "请帮我检索本年度高校奖学金评定的一般门槛和打分偏向。" },
         ];
       } else if (category === "scholarship") {
         customPrompts = [
-          { label: "🎖️ 整理学习表现", prompt: "请根据我提供的成绩和学习经历整理申请内容，没有提供的信息请留空。" },
-          { label: "🏆 梳理已有成果", prompt: "请根据我提供的获奖和实践经历整理成果，没有提供的经历不要添加。" },
-          { label: "✍️ 起草申请书", prompt: `请根据我提供的资料写一份${project?.state?.skill_name || "奖学金"}申请书，缺少的信息留空。` },
-          { label: "📋 检查申请书格式", prompt: "请检查申请书的称呼、段落和落款格式。" },
-          { label: "🔍 查学校评审通知", prompt: "请查找我所在学校本年度的奖学金评审通知。" },
+          { label: "整理学习表现", prompt: "请根据我提供的成绩和学习经历整理申请内容，没有提供的信息请留空。" },
+          { label: "梳理已有成果", prompt: "请根据我提供的获奖和实践经历整理成果，没有提供的经历不要添加。" },
+          { label: "起草申请书", prompt: `请根据我提供的资料写一份${project?.state?.skill_name || "奖学金"}申请书，缺少的信息留空。` },
+          { label: "检查申请书格式", prompt: "请检查申请书的称呼、段落和落款格式。" },
+          { label: "查学校评审通知", prompt: "请查找我所在学校本年度的奖学金评审通知。" },
         ];
       } else if (category === "honor" && personalApplication) {
         customPrompts = [
-          { label: "⭐ 整理已有表现", prompt: "请根据我提供的学习、工作和实践情况整理个人表现，未提供的信息留空。" },
-          { label: "🏆 梳理已有成果", prompt: "请根据我提供的获奖和活动经历整理成果，没有提供的经历不要添加。" },
-          { label: "✍️ 起草申请书", prompt: `请根据我提供的资料写一份${project?.state?.skill_name || "评优"}申请书，缺少的信息留空。` },
-          { label: "📋 检查申请书格式", prompt: "请检查申请书的称呼、段落和落款格式。" },
-          { label: "🔍 查学校评审通知", prompt: "请查找我所在学校本年度的评优评审通知。" },
+          { label: "整理已有表现", prompt: "请根据我提供的学习、工作和实践情况整理个人表现，未提供的信息留空。" },
+          { label: "梳理已有成果", prompt: "请根据我提供的获奖和活动经历整理成果，没有提供的经历不要添加。" },
+          { label: "起草申请书", prompt: `请根据我提供的资料写一份${project?.state?.skill_name || "评优"}申请书，缺少的信息留空。` },
+          { label: "检查申请书格式", prompt: "请检查申请书的称呼、段落和落款格式。" },
+          { label: "查学校评审通知", prompt: "请查找我所在学校本年度的评优评审通知。" },
         ];
       } else if (skillId === "graduate-recommendation") {
         customPrompts = [
-          { label: "🎓 整理学习与排名", prompt: "请根据我提供的成绩和排名整理保研申请材料，没有提供的信息留空。" },
-          { label: "🔬 梳理已有科研经历", prompt: "请根据我提供的科研或实践经历整理材料，没有提供的经历不要添加。" },
-          { label: "✍️ 起草个人陈述", prompt: "请根据我提供的资料起草保研个人陈述，缺少的信息留空。" },
-          { label: "📋 检查材料完整性", prompt: "请检查我已有的保研申请材料还有哪些内容需要补充。" },
-          { label: "🔍 查院校推免通知", prompt: "请查找目标院校本年度的推免通知与材料要求。" },
+          { label: "整理学习与排名", prompt: "请根据我提供的成绩和排名整理保研申请材料，没有提供的信息留空。" },
+          { label: "梳理已有科研经历", prompt: "请根据我提供的科研或实践经历整理材料，没有提供的经历不要添加。" },
+          { label: "起草个人陈述", prompt: "请根据我提供的资料起草保研个人陈述，缺少的信息留空。" },
+          { label: "检查材料完整性", prompt: "请检查我已有的保研申请材料还有哪些内容需要补充。" },
+          { label: "查院校推免通知", prompt: "请查找目标院校本年度的推免通知与材料要求。" },
         ];
       } else if (skillId === "major-transfer") {
         customPrompts = [
-          { label: "🎓 整理转专业原因", prompt: "请根据我提供的经历整理转专业原因，没有提供的信息请留空。" },
-          { label: "📚 梳理目标专业了解", prompt: "请根据我提供的资料整理对目标专业课程和培养方向的了解，不要编造学校信息。" },
-          { label: "✍️ 起草申请书", prompt: "请根据我提供的资料起草转专业申请书，缺少的信息留空。" },
-          { label: "📋 检查申请书格式", prompt: "请检查申请书的称呼、段落和落款格式。" },
-          { label: "🔍 查学校转专业通知", prompt: "请查找我所在学校本年度的转专业通知和申请条件。" },
+          { label: "整理转专业原因", prompt: "请根据我提供的经历整理转专业原因，没有提供的信息请留空。" },
+          { label: "梳理目标专业了解", prompt: "请根据我提供的资料整理对目标专业课程和培养方向的了解，不要编造学校信息。" },
+          { label: "起草申请书", prompt: "请根据我提供的资料起草转专业申请书，缺少的信息留空。" },
+          { label: "检查申请书格式", prompt: "请检查申请书的称呼、段落和落款格式。" },
+          { label: "查学校转专业通知", prompt: "请查找我所在学校本年度的转专业通知和申请条件。" },
         ];
       } else if (category === "practice") {
         customPrompts = [
-          { label: "🌾 规划三下乡调研路线", prompt: "请帮我设计为期 7 天的社会实践调研日程、点位安排与走访对象分类。" },
-          { label: "📊 设计问卷调查 5 维度", prompt: "请针对本次实践主题设计 5 个维度的问卷结构框架与抽样测算依据。" },
-          { label: "🛡️ 完善安全应急防范预案", prompt: "请帮我拟定实践团队行前准备、防汛防暑与突发事件的安全防范预案。" },
-          { label: "📰 梳理成果输出与宣传方案", prompt: "请帮我规划调研报告、纪实短片、主流媒体发稿等预期产出清单。" },
-          { label: "💰 核算实践经费预算细目", prompt: "请按交通、食宿、物资、印刷等科目，帮我核算详细且合理的实践预算表。" },
+          { label: "规划三下乡调研路线", prompt: "请帮我设计为期 7 天的社会实践调研日程、点位安排与走访对象分类。" },
+          { label: "设计问卷调查 5 维度", prompt: "请针对本次实践主题设计 5 个维度的问卷结构框架与抽样测算依据。" },
+          { label: "完善安全应急防范预案", prompt: "请帮我拟定实践团队行前准备、防汛防暑与突发事件的安全防范预案。" },
+          { label: "梳理成果输出与宣传方案", prompt: "请帮我规划调研报告、纪实短片、主流媒体发稿等预期产出清单。" },
+          { label: "核算实践经费预算细目", prompt: "请按交通、食宿、物资、印刷等科目，帮我核算详细且合理的实践预算表。" },
         ];
       } else if (researchOrCompetition) {
         customPrompts = [
-          { label: "⌕ 查项目材料依据", prompt: "请根据我已确认的项目材料，找出与当前项目相关的依据，并标明文件和页码。" },
-          { label: "⌕ 查相关前沿论文", prompt: toolsRoot.dataset.paperPrompt || "请搜索与当前项目方向相关的真实论文，给出标题、作者、年份、DOI/链接和摘要；不要编造。" },
-          { label: "⌕ 查官方申报通知", prompt: "请查找当前赛道、当前学校或官方机构发布的申报通知，给出年份和来源链接；没有结果就明确说查不到。" },
-          { label: "💡 提炼核心科学难点", prompt: "请根据当前研究构思，帮我提炼项目的核心科学挑战与关键技术路线。" },
-          { label: "⏰ 规划甘特图里程碑", prompt: "请帮我拟订一个为期一年的实施进度安排与甘特图里程碑节点。" },
+          { label: "查项目材料依据", prompt: "请根据我已确认的项目材料，找出与当前项目相关的依据，并标明文件和页码。" },
+          { label: "查相关前沿论文", prompt: toolsRoot.dataset.paperPrompt || "请搜索与当前项目方向相关的真实论文，给出标题、作者、年份、DOI/链接和摘要；不要编造。" },
+          { label: "查官方申报通知", prompt: "请查找当前赛道、当前学校或官方机构发布的申报通知，给出年份和来源链接；没有结果就明确说查不到。" },
+          { label: "提炼核心科学难点", prompt: "请根据当前研究构思，帮我提炼项目的核心科学挑战与关键技术路线。" },
+          { label: "规划甘特图里程碑", prompt: "请帮我拟订一个为期一年的实施进度安排与甘特图里程碑节点。" },
         ];
       } else {
         customPrompts = [
@@ -1861,6 +1884,8 @@
     $("#workspace").classList.add("hidden");
     $("#createPanel").classList.remove("hidden");
     $("#crumbProject").textContent = "新建工作空间";
+    // Show previously filled optional fields when returning to the form.
+    $("#projectExtras").open = $$("#projectExtras input, #projectExtras select").some(field => field.value.trim());
     $("#toggleChatBtn").classList.add("hidden");
     $("#quickExportTopBtn").classList.add("hidden");
     if (mobileLayout?.matches) window.scrollTo(0, 0);
@@ -2034,7 +2059,7 @@
       box.classList.add("warning");
       box.textContent = "你选择了有学校模板，但还没有上传。请先在“项目材料 → 学校模板”中上传，否则只能按通用模板生成草稿。";
     } else {
-      box.textContent = "当前使用通用模板。提交前请对照学校通知和官方申报表核对栏目与排版。";
+      box.textContent = "当前使用通用模板，提交前请对照学校通知核对栏目与排版。";
     }
   }
 
@@ -2087,9 +2112,13 @@
 
   function setUploadKind(kind) {
     state.uploadKind = kind;
-    $$(".upload-tab").forEach((tab) => tab.classList.toggle("active", tab.dataset.kind === kind));
+    $$(".upload-tab").forEach((tab) => {
+      const selected = tab.dataset.kind === kind;
+      tab.classList.toggle("active", selected);
+      tab.setAttribute("aria-pressed", String(selected));
+    });
     const copy = {
-      source: ["把项目信息材料拖到这里", "Word、PDF、扫描件或照片"],
+      source: [mobileLayout?.matches ? "选择文件或直接拍照" : "拖放文件到这里", "Word、PDF、扫描件或照片"],
       template: ["上传学校下发的申报模板", "Word 模板尽量原位填写；PDF 模板会参考重建"],
       official: ["上传学校或主办方通知", "确认文字后可检索；来源真实性及适用范围仍需你核验"],
       photo: ["上传真实实验 / 调研照片", "没有照片时 Word 会放“待补充”占位，不会生成假图；负责人证件照可在下方事实面板上传"],
@@ -4184,14 +4213,54 @@
     }
   }
 
+  function sectionStats(content, draft) {
+    const issue = !draft ? "" : draft.base !== draft.remote ? "conflict"
+      : draft.submitted !== undefined ? "uncertain"
+      : content === draft.base ? ""
+      : draft.recovered ? "recovered" : "edited";
+    return { words: countWords(content), filled: Boolean(content.trim()), issue };
+  }
+
+  // Reuse each editor's counts so typing never rescans the full manuscript.
   function updateDraftStats() {
     const badge = $("#draftStatsBadge");
     if (!badge) return;
-    const outline = state.project?.outline || [];
-    const sections = state.project?.sections || {};
-    const totalWords = outline.reduce((sum, s) => sum + countWords(sections[s.id] || ""), 0);
-    const completed = outline.filter(s => (sections[s.id] || "").trim().length > 0).length;
-    badge.textContent = `${completed}/${outline.length} 章节 · 共 ${totalWords} 字`;
+    const project = state.project;
+    const outline = project?.outline || [];
+    let totalWords = 0;
+    const missing = [], dirty = [];
+    for (const section of outline) {
+      const stats = sectionEdits.statsFor(`${project.id}\0${section.id}`) ||
+        sectionStats(project.sections?.[section.id] || "");
+      totalWords += stats.words;
+      if (!stats.filled) missing.push(section.title);
+      if (stats.issue) dirty.push({ section, issue: stats.issue });
+    }
+    const completed = outline.length - missing.length;
+    const first = dirty.find(item => item.issue === "conflict" || item.issue === "uncertain")
+      || dirty.find(item => item.issue === "recovered") || dirty[0];
+    const count = `${completed}/${outline.length} 章节 · 共 ${totalWords} 字`;
+    badge.textContent = dirty.length ? `${dirty.length} 章未保存 · ${totalWords} 字` : count;
+    badge.disabled = !first;
+    badge.title = first ? `${count}，查看「${first.section.title}」` : "当前正文的章节和字数";
+    badge.dataset.section = first?.section.id ?? "";
+    const notice = $("#draftNotice");
+    const issue = first?.issue;
+    // Avoid shifting the editor on the first keystroke. Reserve the banner for recovery and conflicts.
+    const showNotice = first && (issue !== "edited" || notice.dataset.section === first.section.id);
+    notice.classList.toggle("hidden", !showNotice);
+    notice.dataset.section = showNotice ? first.section.id : "";
+    if (showNotice) {
+      const title = `「${first.section.title}」`;
+      $("#draftNoticeText").textContent = issue === "conflict" ? `${title}有两处修改，请核对版本`
+        : issue === "uncertain" ? `${title}的保存结果待确认`
+        : issue === "recovered" ? `已恢复${title}的修改，尚未保存` : `${title}有未保存的修改`;
+    }
+    $("#exportSummary").textContent = outline.length ? `已写 ${completed} / ${outline.length} 章 · ${totalWords} 字` : "尚无章节正文";
+    const savingHint = issue === "conflict" ? "请先核对章节版本。" : dirty.length ? "导出前会先保存修改。" : "";
+    const gapCount = missing.length > 1 ? `等 ${missing.length} 章` : "";
+    const missingHint = missing.length ? `「${missing[0]}」${gapCount}为空，导出时标记为“待补充”。` : "";
+    $("#exportMissing").textContent = savingHint + missingHint;
   }
 
   function setDraftSaveStatus(statusPill, saved) {
@@ -4199,7 +4268,6 @@
     statusPill.textContent = saved ? "✓ 已保存" : "● 未保存";
   }
 
-  let allSectionsFolded = false;
   async function observeMaterialRequest(url, options, timeoutMs, timeoutMessage) {
     // Timing out the browser's wait does not establish whether the server or
     // model finished. Never automatically resubmit a potentially paid request.
@@ -4544,16 +4612,25 @@
   const SECTION_WAIT_NOTICE = "等待时间过长，当前章节可能仍在后台处理，结果和费用状态尚未确认。请先刷新项目、查看任务和费用，再决定是否重新生成；系统不会自动重复提交。";
   const SECTION_STATUS_NOTICE = "暂时无法获取后台任务状态，任务可能仍在进行；请先查看任务和费用，不要重复生成。";
 
-  function toggleAllSections() {
-    allSectionsFolded = !allSectionsFolded;
-    $$(".draft-section-body").forEach(body => {
-      body.classList.toggle("folded", allSectionsFolded);
-    });
-    $$(".fold-toggle-btn").forEach(btn => {
-      btn.textContent = allSectionsFolded ? "▶" : "▼";
-    });
-    const btn = $("#toggleAllSectionsBtn");
-    if (btn) btn.textContent = allSectionsFolded ? "展开全部" : "折叠全部";
+  function syncSectionToggle(toggle = false) {
+    const control = $("#toggleAllSectionsBtn");
+    const bodies = $$("#draftSections .draft-section-body");
+    control.disabled = !bodies.length;
+    let anyOpen = bodies.some(body => !body.classList.contains("folded"));
+    if (toggle) {
+      for (const body of bodies) {
+        setSectionFolded(body, anyOpen);
+      }
+      anyOpen = !anyOpen;
+    }
+    control.textContent = anyOpen ? "折叠全部" : "展开全部";
+  }
+
+  function setSectionFolded(body, folded) {
+    body.inert = folded;
+    body.classList.toggle("folded", folded);
+    const button = body.closest(".draft-section").querySelector(".fold-toggle-btn");
+    button.setAttribute("aria-expanded", String(!folded));
   }
 
   function rememberSectionCandidate(key, content) {
@@ -4568,7 +4645,7 @@
     const project = state.project;
     const pending = project?.outline?.some(section => hasPendingSection(project.id, section.id))
       || archivedChapterSections().some(section => pendingJavaChapter(project.id, section.id)?.job);
-    button.textContent = pending ? "查看待确认的章节任务" : chapterDiscoveryLabel() || "⚡ 批量生成所有章节";
+    button.textContent = pending ? "查看待确认的章节任务" : chapterDiscoveryLabel() || "批量生成所有章节";
   }
 
   function resetBatchProgress() {
@@ -4883,17 +4960,14 @@
     if (kept) {
       for (const child of [...root.children]) if (child !== focusedRow) child.remove();
     } else root.replaceChildren();
-    if (mobileLayout?.matches) {
-      allSectionsFolded = false;
-      $("#toggleAllSectionsBtn").textContent = "折叠全部";
-    }
-    updateDraftStats();
     for (const section of archivedChapterSections()) renderArchivedChapterTask(root, section);
     if (!state.project?.outline?.length) {
+      updateDraftStats();
       const note = document.createElement("div");
       note.className = "empty-note";
       note.textContent = "确认目录后，这里会出现章节编辑器。";
       root.append(note);
+      syncSectionToggle();
       return;
     }
     for (let section of state.project.outline) {
@@ -4915,10 +4989,14 @@
       const foldToggle = document.createElement("button");
       foldToggle.type = "button";
       foldToggle.className = "fold-toggle-btn";
-      foldToggle.textContent = "▼";
+      foldToggle.id = `${wrapper.id}-toggle`;
+      foldToggle.setAttribute("aria-controls", `${wrapper.id}-body`);
+      foldToggle.setAttribute("aria-expanded", "true");
       foldToggle.title = "展开/折叠章节内容";
 
-      const title = document.createElement("strong");
+      const title = document.createElement("label");
+      title.htmlFor = foldToggle.id;
+      title.id = `${wrapper.id}-title`;
       title.textContent = section.title;
 
       const remoteContent = state.project.sections?.[section.id] || "";
@@ -4926,23 +5004,25 @@
       const initialContent = draft.content;
       const wordBadge = document.createElement("span");
       wordBadge.className = "section-word-badge";
-      wordBadge.textContent = `${countWords(initialContent)} 字`;
+      const stats = sectionStats(initialContent, draft);
+      wordBadge.textContent = `${stats.words} 字`;
 
       const statusPill = document.createElement("span");
-      statusPill.className = `section-status-pill ${initialContent.trim() ? "saved" : "unsaved"}`;
-      statusPill.textContent = initialContent.trim() ? "✓ 已有草稿" : "● 待撰写";
+      statusPill.className = `section-status-pill ${initialContent.trim() ? "saved" : "empty"}`;
+      statusPill.textContent = initialContent.trim() ? "已有草稿" : "待撰写";
 
       titleGroup.append(foldToggle, title, wordBadge, statusPill);
 
       const actions = document.createElement("div");
       actions.className = "draft-section-actions";
 
-      const copy = button("📋 复制", "button button-small button-quiet");
+      const copy = button("复制", "button button-small button-quiet");
       copy.title = "复制本章节草稿正文到剪贴板";
 
       const chapter = chapterPath(boundProjectId, section.id);
       const generate = button("", "button button-small button-secondary");
       const save = button("保存", "button button-small button-primary");
+      save.title = "保存本章 (Ctrl / ⌘ + S)";
       const history = button("历史版本", "button button-small button-quiet");
       actions.append(copy, generate, save, history);
       const release = button("关闭任务并释放预留", "button button-small button-quiet");
@@ -4966,6 +5046,7 @@
       head.append(titleGroup, actions);
 
       const bodyWrapper = document.createElement("div");
+      bodyWrapper.id = `${wrapper.id}-body`;
       bodyWrapper.className = "draft-section-body";
 
       // Toolbar for mode switch and quick placeholders
@@ -4973,16 +5054,18 @@
       toolbar.className = "draft-section-toolbar";
 
       const leftTools = document.createElement("div");
-      leftTools.className = "toolbar-group";
+      leftTools.className = "toolbar-group editor-modes";
+      leftTools.setAttribute("role", "group");
+      leftTools.setAttribute("aria-label", "章节显示方式");
       const editModeBtn = document.createElement("button");
       editModeBtn.type = "button";
-      editModeBtn.className = "mode-switch-btn active";
-      editModeBtn.textContent = "✏️ 编辑";
+      editModeBtn.className = "mode-switch-btn";
+      editModeBtn.textContent = "编辑";
 
       const previewModeBtn = document.createElement("button");
       previewModeBtn.type = "button";
       previewModeBtn.className = "mode-switch-btn";
-      previewModeBtn.textContent = "👁️ 预览排版";
+      previewModeBtn.textContent = "预览排版";
 
       leftTools.append(editModeBtn, previewModeBtn);
 
@@ -4998,6 +5081,8 @@
       toolbar.append(leftTools, rightTools);
 
       const editor = document.createElement("textarea");
+      editor.setAttribute("aria-labelledby", title.id);
+      editor.setAttribute("aria-keyshortcuts", "Control+S Meta+S");
       editor.value = initialContent;
       editor.placeholder = "点击“生成草稿”，或直接在这里撰写。缺失具体数据或依据时标注【待补充】。";
 
@@ -5012,7 +5097,10 @@
       const conflictBox = document.createElement("div");
       conflictBox.className = "section-versions hidden";
       function paintDraft() {
-        wordBadge.textContent = `${countWords(draft.content)} 字`;
+        if (editor.classList.contains("hidden")) updatePreview();
+        draft.display.stats = sectionStats(draft.content, draft);
+        wordBadge.textContent = `${draft.display.stats.words} 字`;
+        if (wrapper.isConnected) updateDraftStats();
         setDraftSaveStatus(statusPill, draft.content === draft.base);
         if (draft.recovered && draft.content !== draft.base) statusPill.textContent = "● 已恢复，未保存";
         if (draft.submitted !== undefined && draft.content === draft.base) {
@@ -5059,7 +5147,7 @@
         if (state.localJavaChapters) chapterControls.set(chapter, syncChapterControls);
         syncChapterControls();
       }
-      draft.display = { editor, paint: paintDraft, refresh: refreshFocusedEditor };
+      draft.display = { editor, stats, paint: paintDraft, refresh: refreshFocusedEditor };
       if (draft.base !== draft.content || draft.base !== draft.remote || draft.submitted !== undefined) paintDraft();
 
       function renderUncertainDrafts() {
@@ -5184,6 +5272,10 @@
       }
       moreVersions.addEventListener("click", loadHistoryPage);
       history.addEventListener("click", () => {
+        if (bodyWrapper.classList.contains("folded")) {
+          foldToggle.click();
+          if (historyView) return;
+        }
         if (historyView) return closeHistory();
         if (!currentEditor()) return;
         historyView = currentProjectView();
@@ -5201,22 +5293,19 @@
           : '<p style="color:var(--text-subtle);font-style:italic;">暂无草稿内容，点击上方“生成草稿”或直接输入。</p>';
       }
 
-      editModeBtn.addEventListener("click", () => {
-        editModeBtn.classList.add("active");
-        previewModeBtn.classList.remove("active");
-        editor.classList.remove("hidden");
-        previewBox.classList.add("hidden");
-      });
-
-      previewModeBtn.addEventListener("click", () => {
-        previewModeBtn.classList.add("active");
-        editModeBtn.classList.remove("active");
-        updatePreview();
-        editor.classList.add("hidden");
-        previewBox.classList.remove("hidden");
-      });
+      function showPreview(preview) {
+        if (preview) updatePreview();
+        editModeBtn.setAttribute("aria-pressed", String(!preview));
+        previewModeBtn.setAttribute("aria-pressed", String(preview));
+        editor.classList.toggle("hidden", preview);
+        previewBox.classList.toggle("hidden", !preview);
+      }
+      showPreview(false);
+      editModeBtn.addEventListener("click", () => showPreview(false));
+      previewModeBtn.addEventListener("click", () => showPreview(true));
 
       placeholderBtn.addEventListener("click", () => {
+        showPreview(false);
         const start = editor.selectionStart || 0;
         const end = editor.selectionEnd || 0;
         const text = editor.value;
@@ -5230,15 +5319,15 @@
       editor.addEventListener("input", () => recordInput());
 
       editor.addEventListener("keydown", (e) => {
-        if ((e.ctrlKey || e.metaKey) && e.key === "s") {
+        if (!e.isComposing && e.keyCode !== 229 && (e.ctrlKey || e.metaKey) && e.key === "s") {
           e.preventDefault();
           save.click();
         }
       });
 
       foldToggle.addEventListener("click", () => {
-        const isFolded = bodyWrapper.classList.toggle("folded");
-        foldToggle.textContent = isFolded ? "▶" : "▼";
+        setSectionFolded(bodyWrapper, !bodyWrapper.classList.contains("folded"));
+        syncSectionToggle();
       });
 
       const sources = document.createElement("div");
@@ -5293,7 +5382,7 @@
         generate.disabled = true;
         generate.textContent = "生成中…";
         statusPill.className = "section-status-pill generating";
-        statusPill.textContent = "✦ 生成中…";
+        statusPill.textContent = "生成中…";
         wrapper.classList.add("generating");
         try {
           if (editor.value !== (state.project?.sections?.[section.id] || "")) {
@@ -5309,7 +5398,7 @@
               });
           if (!result || !mayRetainResult()) return;
           if (result && result.status === "processing" && result.job_id) {
-            statusPill.textContent = "✦ 后台生成中…";
+            statusPill.textContent = "后台生成中…";
             let completed = false;
             for (let i = 0; i < 45; i++) {
               await new Promise(r => setTimeout(r, 2000));
@@ -5324,7 +5413,7 @@
               if (jobSt && ["failed", "cancelled", "needs_review"].includes(jobSt.status)) {
                 throw new Error(jobSt.error_message || "后台生成失败");
               }
-              statusPill.textContent = `✦ 生成中(${jobSt.step || "执行中"})…`;
+              statusPill.textContent = `生成中(${jobSt.step || "执行中"})…`;
             }
             if (!completed) {
               if (chatProjectIsActive(generationProjectId)) {
@@ -5456,6 +5545,8 @@
       if (before) before.before(wrapper);
       else root.append(wrapper);
     }
+    updateDraftStats();
+    syncSectionToggle();
   }
 
   async function proposeDiagram() {
@@ -5625,7 +5716,7 @@
       const actionsBar = document.createElement("div");
       actionsBar.className = "diagram-card-actions";
 
-      const edit = button("✏️ 编辑步骤", "button button-small button-secondary");
+      const edit = button("编辑步骤", "button button-small button-secondary");
       if (diagram.material_job_id) {
         edit.disabled = true;
         edit.textContent = "在上方图表计划中编辑";
@@ -5641,7 +5732,7 @@
       actionsBar.append(edit);
 
       if (imgUrl) {
-        const viewBig = button("🔍 放大", "button button-small button-quiet");
+        const viewBig = button("放大", "button button-small button-quiet");
         viewBig.addEventListener("click", () => showImageLightbox(imgUrl, diagram.title));
         actionsBar.append(viewBig);
       }
@@ -5649,7 +5740,7 @@
       const del = document.createElement("button");
       del.type = "button";
       del.className = "diagram-del-btn";
-      del.textContent = "🗑️ 删除";
+      del.textContent = "删除";
       del.title = "从本项目中移除此图表";
       del.addEventListener("click", async () => {
         if (!confirm(`确定删除图表“${diagram.title}”吗？`)) return;
@@ -5670,9 +5761,40 @@
     }
   }
 
-  function toggleChatMenu() {
-    const menu = $("#chatActionMenu");
-    menu?.classList.toggle("hidden");
+  function setActionMenuOpen(trigger, menu, open) {
+    const restoreFocus = !open && menu.contains(document.activeElement);
+    menu.classList.toggle("hidden", !open);
+    trigger.setAttribute("aria-expanded", String(open));
+    if (restoreFocus) trigger.focus({ preventScroll: true });
+  }
+
+  function bindActionMenu(trigger) {
+    const menu = document.getElementById(trigger.getAttribute("aria-controls"));
+    const container = trigger.parentElement;
+    const setOpen = open => setActionMenuOpen(trigger, menu, open);
+    trigger.addEventListener("click", () => setOpen(menu.classList.contains("hidden")));
+    container.addEventListener("keydown", event => {
+      if (event.key === "Escape") {
+        setOpen(false);
+        return;
+      }
+      if (!["ArrowDown", "ArrowUp"].includes(event.key)) return;
+      event.preventDefault();
+      setOpen(true);
+      const items = $$("button:enabled", menu);
+      if (!items.length) return;
+      const index = items.indexOf(document.activeElement);
+      const next = event.key === "ArrowDown" ? index + 1 : Math.max(0, index) - 1;
+      items[(next + items.length) % items.length].focus();
+    });
+    menu.addEventListener("click", event => {
+      if (event.target.closest("button")) setOpen(false);
+    });
+    function closeOutside(event) {
+      if (!menu.classList.contains("hidden") && !container.contains(event.target)) setOpen(false);
+    }
+    document.addEventListener("click", closeOutside);
+    document.addEventListener("focusin", closeOutside);
   }
 
   async function copyFullChatHistory() {
@@ -5777,7 +5899,7 @@
     row.className = "message assistant thinking";
     const avatar = document.createElement("div");
     avatar.className = "message-avatar";
-    avatar.textContent = "✦";
+    avatar.setAttribute("aria-hidden", "true");
     const bubble = document.createElement("div");
     bubble.className = "thinking-bubble";
     const status = document.createElement("span");
@@ -5826,7 +5948,7 @@
     if (role !== "user") {
       const avatar = document.createElement("div");
       avatar.className = "message-avatar";
-      avatar.textContent = "✦";
+      avatar.setAttribute("aria-hidden", "true");
       row.append(avatar);
     }
     const bubble = document.createElement("div");
@@ -5839,7 +5961,7 @@
       const copyBtn = document.createElement("button");
       copyBtn.type = "button";
       copyBtn.className = "bubble-copy-btn";
-      copyBtn.textContent = "📋 复制";
+      copyBtn.textContent = "复制";
       copyBtn.title = "复制此条回答";
       copyBtn.addEventListener("click", async () => {
         try {
@@ -6064,7 +6186,7 @@
             shopLink.href = state.cardShopUrl;
             shopLink.target = "_blank";
             shopLink.rel = "noopener noreferrer";
-            shopLink.textContent = "获取卡密 ↗";
+            shopLink.textContent = "获取卡密";
             ctaWrap.append(shopLink);
           }
           const openBtn = document.createElement("button");
@@ -6177,7 +6299,7 @@
               assistantRow.className = "message assistant";
               const avatar = document.createElement("div");
               avatar.className = "message-avatar";
-              avatar.textContent = "✦";
+              avatar.setAttribute("aria-hidden", "true");
               assistantRow.append(avatar);
               bubble = document.createElement("div");
               bubble.className = "message-bubble";
@@ -6217,7 +6339,7 @@
         const copyBtn = document.createElement("button");
         copyBtn.type = "button";
         copyBtn.className = "bubble-copy-btn";
-        copyBtn.textContent = "📋 复制";
+        copyBtn.textContent = "复制";
         copyBtn.title = "复制此条回答";
         copyBtn.addEventListener("click", async () => {
           try {
@@ -6272,7 +6394,7 @@
           shopLink.href = state.cardShopUrl;
           shopLink.target = "_blank";
           shopLink.rel = "noopener noreferrer";
-          shopLink.textContent = "获取卡密 ↗";
+          shopLink.textContent = "获取卡密";
           ctaWrap.append(shopLink);
         }
         const openBtn = document.createElement("button");
@@ -6604,9 +6726,11 @@
     if (!grid) return;
     state.chatCollapsed = !state.chatCollapsed;
     grid.classList.toggle("chat-collapsed", state.chatCollapsed);
+    $("#assistantColumn").inert = state.chatCollapsed && !mobileLayout?.matches;
     const btn = $("#toggleChatBtn");
     if (btn) {
-      btn.textContent = state.chatCollapsed ? "💬 展开助理" : "💬 对话助理";
+      btn.setAttribute("aria-expanded", String(!state.chatCollapsed));
+      btn.querySelector("span").textContent = state.chatCollapsed ? "展开助理" : "对话助理";
     }
   }
 
@@ -6641,7 +6765,9 @@
 
   function renderWorkspaceTabs() {
     $$(".workspace-tab-btn").forEach(btn => {
-      btn.classList.toggle("active", btn.dataset.target === state.activeTab);
+      const selected = btn.dataset.target === state.activeTab;
+      btn.classList.toggle("active", selected);
+      btn.setAttribute("aria-pressed", String(selected));
     });
     $$(".workspace-main .panel").forEach(panel => {
       const tab = $(`.workspace-tab-btn[data-target="${panel.id}"]`);
@@ -6665,7 +6791,10 @@
     more.value = extraStageSelected ? targetId : "";
     more.parentElement.classList.toggle("active", extraStageSelected);
 
-    if (mobileLayout?.matches) window.scrollTo(0, 0);
+    if (!mobileLayout?.matches) return;
+    // Land below the sticky navigation. Project and workflow controls remain above the draft.
+    if (targetId === "draft-panel") grid.scrollIntoView({ block: "start" });
+    else window.scrollTo(0, 0);
   }
 
   function bindMobileControls() {
@@ -6707,6 +6836,8 @@
     };
     mobileLayout.addEventListener("change", () => {
       if (!mobileLayout.matches && menu.open) closeMenu();
+      setUploadKind(state.uploadKind);
+      $("#assistantColumn").inert = state.chatCollapsed && !mobileLayout.matches;
       updateMobileViewport();
     });
     window.visualViewport?.addEventListener("resize", updateMobileViewport);
@@ -6726,62 +6857,125 @@
   }
 
   function setupResizeHandles() {
-    const navHandle = $("#navResizeHandle");
-    const workspaceHandle = $("#workspaceResizeHandle");
+    const grid = $("#workspaceGrid");
+    // Fit the composer below the project header until the assistant becomes sticky.
+    const chat = $("#chatPanel");
+    function fitChat() {
+      if (mobileLayout?.matches || !grid.offsetWidth) return;
+      const top = Math.max(0, Math.ceil(grid.getBoundingClientRect().top));
+      const available = (window.innerHeight - top - 16) + "px";
+      if (chat.style.getPropertyValue("--available-height") !== available) {
+        chat.style.setProperty("--available-height", available);
+      }
+    }
+    const headerSize = new ResizeObserver(fitChat);
+    for (const header of $$(".project-heading, #conversationSkillPicker, #templateStatus, #materialPilot, #workspaceTabs")) {
+      headerSize.observe(header);
+    }
+    window.addEventListener("scroll", fitChat, { passive: true });
+    window.addEventListener("resize", fitChat);
 
-    if (navHandle) {
-      let isDraggingNav = false;
-      navHandle.addEventListener("mousedown", (e) => {
-        isDraggingNav = true;
-        navHandle.classList.add("active");
-        document.body.style.cursor = "col-resize";
-        document.body.style.userSelect = "none";
+    function bind(handle, panel, direction, min, limit, applyWidth) {
+      let drag = null;
+      function syncWidth() {
+        const value = Math.round(panel.getBoundingClientRect().width);
+        if (!value || !handle.getClientRects().length) return;
+        handle.setAttribute("aria-valuemin", min);
+        handle.setAttribute("aria-valuemax", Math.max(value, limit()));
+        handle.setAttribute("aria-valuenow", value);
+        handle.setAttribute("aria-valuetext", value + " 像素");
+      }
+      function resize(width) {
+        applyWidth(Math.max(min, Math.min(limit(), Math.round(width))));
+      }
+      handle.addEventListener("pointerdown", event => {
+        if (!event.isPrimary || event.button !== 0) return;
+        handle.setPointerCapture(event.pointerId);
+        drag = { id: event.pointerId, x: event.clientX, width: panel.getBoundingClientRect().width };
+        handle.classList.add("active");
       });
-
-      window.addEventListener("mousemove", (e) => {
-        if (!isDraggingNav) return;
-        const newWidth = Math.max(180, Math.min(480, e.clientX));
-        document.documentElement.style.setProperty("--sidebar-width", `${newWidth}px`);
+      handle.addEventListener("pointermove", event => {
+        if (drag?.id !== event.pointerId) return;
+        resize(drag.width + direction * (event.clientX - drag.x));
       });
+      handle.addEventListener("lostpointercapture", () => {
+        drag = null;
+        handle.classList.remove("active");
+      });
+      handle.addEventListener("keydown", event => {
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        event.preventDefault();
+        const step = event.key === "ArrowLeft" ? -16 : 16;
+        resize(panel.getBoundingClientRect().width + direction * step);
+      });
+      const observer = new ResizeObserver(syncWidth);
+      observer.observe(panel);
+      observer.observe(handle);
+      observer.observe(handle.parentElement);
+    }
+    bind($("#navResizeHandle"), $("#sidebar"), 1, 180, () => 480,
+      width => document.documentElement.style.setProperty("--sidebar-width", width + "px"));
+    // Reserve 320px for the editor and 32px for the splitter and its gutters.
+    bind($("#workspaceResizeHandle"), $("#assistantColumn"), -1, 280,
+      () => Math.min(650, Math.max(290, grid.clientWidth - 352)),
+      width => grid.style.setProperty("--chat-track", "min(" + width + "px, max(290px, 100cqi - 352px))"));
+  }
 
-      window.addEventListener("mouseup", () => {
-        if (isDraggingNav) {
-          isDraggingNav = false;
-          navHandle.classList.remove("active");
-          document.body.style.cursor = "";
-          document.body.style.userSelect = "";
+  function bindScrollHints(strip) {
+    const sync = () => {
+      const remaining = strip.scrollWidth - strip.clientWidth - strip.scrollLeft;
+      strip.classList.toggle("more-left", strip.scrollLeft > 1);
+      strip.classList.toggle("more-right", remaining > 1);
+    };
+    strip.addEventListener("scroll", sync, { passive: true });
+    new ResizeObserver(sync).observe(strip);
+    new MutationObserver(sync).observe(strip, { childList: true, subtree: true });
+  }
+
+  function bindContactDialog() {
+    const dialog = $("#contactDevDialog");
+    if (!dialog) return;
+    const hint = $("#contactHint", dialog);
+    const instructions = hint.textContent;
+    let feedbackTimer, copyRequest = 0;
+
+    function resetFeedback() {
+      copyRequest++;
+      clearTimeout(feedbackTimer);
+      $(".contact-copy.copied", dialog)?.classList.remove("copied");
+      hint.textContent = instructions;
+    }
+
+    for (const button of $$(".contact-copy", dialog)) {
+      button.addEventListener("click", async () => {
+        resetFeedback();
+        const request = copyRequest;
+        const note = $("span", button).textContent;
+        try {
+          await navigator.clipboard.writeText(note);
+        } catch {
+          if (request === copyRequest) hint.textContent = "请手动填写备注「" + note + "」。";
+          return;
         }
+        if (request !== copyRequest) return;
+        button.classList.add("copied");
+        hint.textContent = "已复制「" + note + "」，请粘贴到好友申请。";
+        feedbackTimer = setTimeout(resetFeedback, 2500);
       });
     }
 
-    if (workspaceHandle) {
-      let isDraggingWorkspace = false;
-      workspaceHandle.addEventListener("mousedown", (e) => {
-        isDraggingWorkspace = true;
-        workspaceHandle.classList.add("active");
-        document.body.style.cursor = "col-resize";
-        document.body.style.userSelect = "none";
-      });
-
-      window.addEventListener("mousemove", (e) => {
-        if (!isDraggingWorkspace) return;
-        const windowWidth = window.innerWidth;
-        const chatWidth = Math.max(280, Math.min(650, windowWidth - e.clientX - 32));
-        const grid = $("#workspaceGrid");
-        if (grid && !state.chatCollapsed) {
-          grid.style.gridTemplateColumns = `minmax(0, 1.25fr) 4px ${chatWidth}px`;
-        }
-      });
-
-      window.addEventListener("mouseup", () => {
-        if (isDraggingWorkspace) {
-          isDraggingWorkspace = false;
-          workspaceHandle.classList.remove("active");
-          document.body.style.cursor = "";
-          document.body.style.userSelect = "";
-        }
-      });
-    }
+    const open = () => dialog.showModal();
+    $("#contactDevBtn")?.addEventListener("click", open);
+    $("#sidebarContactDevBtn")?.addEventListener("click", open);
+    $("#rechargeContactDevBtn")?.addEventListener("click", () => {
+      $("#rechargeDialog")?.close();
+      open();
+    });
+    $("#closeContactDevBtn").addEventListener("click", () => dialog.close());
+    dialog.addEventListener("close", () => {
+      resetFeedback();
+      $(".contact-dialog-body", dialog).scrollTop = 0;
+    });
   }
 
   function bindEvents() {
@@ -6794,8 +6988,7 @@
     });
     $("#heroStartBtn")?.addEventListener("click", triggerHeroStart);
     $("#heroProjectRequest")?.addEventListener("keydown", (e) => {
-      if (mobileLayout?.matches) return;
-      if (e.key === "Enter" && !e.shiftKey) {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && !mobileLayout?.matches) {
         e.preventDefault();
         triggerHeroStart();
       }
@@ -6810,9 +7003,19 @@
         }
       });
     });
-    $("#projectSearchInput")?.addEventListener("input", (e) => {
-      renderProjectList(state.projectsList, e.target.value);
+    const projectSearch = $("#projectSearchInput");
+    const clearProjectSearch = () => {
+      projectSearch.value = "";
+      renderProjectList(state.projectsList);
+      projectSearch.focus();
+    };
+    projectSearch.addEventListener("input", () => renderProjectList(state.projectsList, projectSearch.value));
+    projectSearch.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || !projectSearch.value || event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      clearProjectSearch();
     });
+    $("#clearProjectSearch").addEventListener("click", clearProjectSearch);
     $("#homeBreadcrumbBtn")?.addEventListener("click", showWelcomeView);
     $("#quickExportTopBtn")?.addEventListener("click", exportDoc);
     $("#headingExportBtn")?.addEventListener("click", exportDoc);
@@ -6869,8 +7072,15 @@
     $("#chatFileInput").addEventListener("change", (event) => {
       uploadFiles([...event.target.files], $("#chatUploadKind").value, true);
     });
-    $("#dropZone").addEventListener("dragover", (event) => { event.preventDefault(); event.currentTarget.classList.add("dragover"); });
-    $("#dropZone").addEventListener("dragleave", (event) => event.currentTarget.classList.remove("dragover"));
+    $("#dropZone").addEventListener("dragover", (event) => {
+      event.preventDefault();
+      if (event.dataTransfer?.types?.includes("Files") && !state.uploading) {
+        event.currentTarget.classList.add("dragover");
+      }
+    });
+    $("#dropZone").addEventListener("dragleave", (event) => {
+      if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.classList.remove("dragover");
+    });
     $("#dropZone").addEventListener("drop", (event) => {
       event.preventDefault();
       event.currentTarget.classList.remove("dragover");
@@ -6916,15 +7126,17 @@
     $("#saveOutlineBtn").addEventListener("click", saveOutline);
     $("#batchGenerateSectionsBtn")?.addEventListener("click", startBatchGeneration);
     $("#cancelBatchBtn")?.addEventListener("click", cancelBatchGeneration);
-    $("#toggleAllSectionsBtn")?.addEventListener("click", toggleAllSections);
+    for (const shortcut of [$("#draftStatsBadge"), $("#draftNotice")]) {
+      shortcut.addEventListener("click", () => focusDraftSection(shortcut.dataset.section));
+    }
+    $("#toggleAllSectionsBtn")?.addEventListener("click", () => syncSectionToggle(true));
     $("#proposeDiagramBtn").addEventListener("click", proposeDiagram);
     $("#saveDiagramBtn").addEventListener("click", saveDiagram);
     $("#generateWorkbenchImageBtn").addEventListener("click", generateWorkbenchImage);
     $("#pilotFingerprintBtn").addEventListener("click", makePilotFingerprint);
     $("#chatForm").addEventListener("submit", sendChat);
     $("#chatInput").addEventListener("keydown", (event) => {
-      if (mobileLayout?.matches) return;
-      if (event.key === "Enter" && !event.shiftKey) {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229 && !mobileLayout?.matches) {
         event.preventDefault();
         sendChat();
       }
@@ -6941,30 +7153,20 @@
     $("#reviewBtn").addEventListener("click", runReview);
     $("#exportBtn").addEventListener("click", exportDoc);
     $("#deleteProjectBtn").addEventListener("click", deleteCurrentProject);
-    $("#clearChatBtn")?.addEventListener("click", (e) => {
-      e.stopPropagation();
-      toggleChatMenu();
-    });
+    bindActionMenu($("#clearChatBtn"));
+    bindActionMenu($("#projectActionsBtn"));
+    $("#renameProjectMenuBtn").addEventListener("click", renameCurrentProject);
     $("#copyFullChatBtn")?.addEventListener("click", () => {
-      toggleChatMenu();
       copyFullChatHistory();
     });
     $("#exportChatMdBtn")?.addEventListener("click", () => {
-      toggleChatMenu();
       exportChatAsMarkdown();
     });
     $("#explainChatStorageBtn")?.addEventListener("click", () => {
-      toggleChatMenu();
       toast(state.cloudMode ? "对话记录随项目保存在云端；加密备份可能长期保留历史数据。" : "对话记录保存在当前本机项目库中。");
     });
     $("#clearChatViewBtn")?.addEventListener("click", () => {
-      toggleChatMenu();
       clearChatViewDisplay();
-    });
-    document.addEventListener("click", (e) => {
-      if (!e.target.closest(".chat-menu-container")) {
-        $("#chatActionMenu")?.classList.add("hidden");
-      }
     });
     $("#closeLightboxBtn")?.addEventListener("click", () => $("#imageLightboxDialog")?.close());
     $("#closeDocumentPreviewBtn").addEventListener("click", () => $("#documentPreviewDialog").close());
@@ -6978,6 +7180,7 @@
     // Dialog backdrop click to close
     $$("dialog").forEach((dlg) => {
       dlg.addEventListener("click", (e) => {
+        if (e.target !== dlg) return;
         const rect = dlg.getBoundingClientRect();
         const inDialog = (
           rect.top <= e.clientY && e.clientY <= rect.top + rect.height &&
@@ -6990,6 +7193,7 @@
     $("#modelSettingsBtn").addEventListener("click", () => {
       syncModelSettingsForm();
       $("#modelSettingsDialog").showModal();
+      $(".model-settings-body").scrollTop = 0;
     });
     $("#closeModelSettingsBtn").addEventListener("click", () => $("#modelSettingsDialog").close());
     $("#modelSettingsDialog").addEventListener("close", () => {
@@ -7017,14 +7221,7 @@
     $("#closeUsageBtn")?.addEventListener("click", () => $("#usageDialog")?.close());
     $("#refreshUsageBtn")?.addEventListener("click", openUsageDialog);
     $("#submitRedeemBtn")?.addEventListener("click", handleRedeemCode);
-    const openContactDialog = () => $("#contactDevDialog")?.showModal();
-    $("#contactDevBtn")?.addEventListener("click", openContactDialog);
-    $("#sidebarContactDevBtn")?.addEventListener("click", openContactDialog);
-    $("#rechargeContactDevBtn")?.addEventListener("click", () => {
-      $("#rechargeDialog")?.close();
-      openContactDialog();
-    });
-    $("#closeContactDevBtn")?.addEventListener("click", () => $("#contactDevDialog")?.close());
+    bindContactDialog();
     $("#helpGuideBtn")?.addEventListener("click", openOnboardingDialog);
     $("#closeOnboardingBtn")?.addEventListener("click", closeOnboardingDialog);
     $("#prevOnboardingBtn")?.addEventListener("click", () => setOnboardingStep(currentOnboardingStep - 1));
@@ -7072,9 +7269,10 @@
     }
     $("#projectRequest").value = query;
     const startBtn = $("#heroStartBtn");
+    const initialLabel = startBtn?.firstElementChild;
     if (startBtn) {
       startBtn.disabled = true;
-      startBtn.innerHTML = '<span>匹配赛道中…</span>';
+      initialLabel.textContent = "匹配赛道中…";
     }
     try {
       const route = await api("/api/route", {
@@ -7123,13 +7321,15 @@
     } finally {
       if (startBtn) {
         startBtn.disabled = false;
-        startBtn.innerHTML = '<span>开始准备</span><span class="arrow">→</span>';
+        initialLabel.textContent = "开始准备";
       }
     }
   }
 
   async function init() {
     setupResizeHandles();
+    bindScrollHints($("#workspaceTabs"));
+    bindScrollHints($("#chatTools"));
     bindEvents();
     bindMobileControls();
     updateTemplateExplain();
@@ -7141,6 +7341,7 @@
     const config = await api("/api/config", { cache: "no-store", mode: "same-origin", redirect: "error" });
     if (config.direct_spring === true) config.cloud_mode = true;
     state.localJavaChapters = !config.cloud_mode && Boolean(config.java_chapters);
+    setUploadKind(state.uploadKind);
     $("#privateRagSettings")?.classList.toggle("hidden", !config.private_embedding_configured);
     $("#deleteCloudModelConfigBtn")?.classList.toggle("hidden", !config.cloud_mode);
     $("#syncCloudModelConfigBtn")?.classList.toggle("hidden", !config.cloud_mode);
@@ -7167,8 +7368,9 @@
       $("#cardShopUnavailable").classList.add("hidden");
     }
     if (!config.preset_enabled && state.llmConfig.provider === "preset") {
-      storeLlmConfig({ provider: config.cloud_mode ? "openai_compatible" : "ollama",
-        model: config.cloud_mode ? "" : (config.java_chapter_model || "qwen2.5:7b"), base_url: "", api_key: "" });
+      // A server default should follow the backend across reloads until the user saves a choice.
+      state.llmConfig = { provider: config.cloud_mode ? "openai_compatible" : "ollama",
+        model: config.cloud_mode ? "" : defaultOllamaModel(config), base_url: "", api_key: "" };
     }
     if (!config.preset_enabled) {
       $("#providerPreset")?.closest(".model-provider-option")?.classList.add("hidden");

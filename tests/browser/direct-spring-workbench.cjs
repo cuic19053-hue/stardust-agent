@@ -175,6 +175,7 @@ for (const direct of [true, false]) {
     await page.reload();
     await page.waitForFunction(() => document.querySelector("#projectHeading")?.textContent === "测试申请");
     assert.ok(calls.some(c => c.query === "?grant_type=refresh_token"));
+    await page.locator("#materialSearch summary").click();
     const localQuestion = page.getByRole("button", { name: "用本地模型回答", exact: true });
     assert.equal(await localQuestion.isVisible(), direct);
     if (direct) {
@@ -203,6 +204,589 @@ for (const direct of [true, false]) {
   });
 }
 
+async function openFirstChapter(page) {
+  await page.goto(origin);
+  await page.locator("#authEmail").fill(user.email);
+  await page.locator("#authPassword").fill("fixture-only");
+  await page.locator("#authSubmitBtn").click();
+  await page.locator('[data-target="draft-panel"]').click();
+  const editor = page.locator("#draftSections textarea").first();
+  await editor.waitFor();
+  return editor;
+}
+
+test("GitHub shortcut keeps the unsaved chapter open on desktop and mobile", async t => {
+  const { page, errors } = await setup(t, true);
+  const repo = "https://github.com/cuic19053-hue/stardust-agent";
+  const visits = [];
+  await page.context().route(repo, route => {
+    visits.push(route.request().method());
+    return route.fulfill({ contentType: "text/html", body: "<title>Repository</title>" });
+  });
+  const editor = await openFirstChapter(page);
+  const draft = "这段文字还没有保存。";
+  await editor.fill(draft);
+  assert.equal(await page.locator("#cloudStorageLabel").isVisible(), true);
+  assert.equal(await page.locator("#localStorageLabel").isVisible(), false);
+  await page.locator("#sidebarContactDevBtn").click();
+  await page.locator("#contactDevDialog[open]").waitFor();
+  await page.locator("#closeContactDevBtn").click();
+  assert.deepEqual(visits, []);
+
+  const shortcut = page.getByRole("link", { name: /Star on GitHub/ });
+  assert.equal(await shortcut.locator(".github-label").innerText(), "Star on GitHub");
+  await page.locator("#sidebarContactDevBtn").focus();
+  await page.keyboard.press("Tab");
+  assert.ok(await shortcut.evaluate(node => document.activeElement === node));
+  await page.waitForFunction(() => {
+    const fill = document.querySelector(".github-star .star-fill");
+    return fill.getBBox().width > 0 && getComputedStyle(fill).opacity === "1";
+  });
+
+  for (const mobile of [false, true]) {
+    if (mobile) {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.locator('[data-mobile-target="draft-panel"]').click();
+      await page.locator("#mobileMenuBtn").click();
+    }
+    // An external SVG can occupy space even when the symbol failed to load.
+    await page.waitForFunction(() => {
+      const icons = document.querySelectorAll(".github-star svg");
+      return icons.length === 2 && [...icons].every(icon => icon.getBBox().width > 0);
+    });
+    const [tab] = await Promise.all([
+      page.waitForEvent("popup"),
+      mobile ? shortcut.click() : shortcut.press("Enter"),
+    ]);
+    await tab.waitForURL(repo);
+    assert.equal(await tab.evaluate(() => window.opener === null), true);
+    await tab.close();
+    if (mobile) await page.locator("#closeMobileMenuBtn").click();
+    assert.equal(await editor.inputValue(), draft);
+  }
+  assert.deepEqual(visits, ["GET", "GET"]);
+  assert.deepEqual(errors, []);
+});
+
+test("local workbench follows the backend model until a user saves a preference", async t => {
+  const { page, errors } = await setup(t, false);
+  let model = "qwen2.5:1.5b";
+  await page.route(origin + "/api/config", route => route.fulfill({ json: { cloud_mode: false, ollama_model: model } }));
+  await page.route(origin + "/api/health", route => route.fulfill({ json: {
+    ollama_available: true, ollama_local: true, ollama_model_installed: true, ollama_model: model,
+  } }));
+  await page.route(origin + "/api/projects", route => route.fulfill({ json: { projects: [] } }));
+  await page.route(origin + "/api/user/balance", route => route.fulfill({ json: { credits: 0 } }));
+  async function openSettings() {
+    await page.goto(origin);
+    await page.locator("#welcome").waitFor();
+    await page.locator("#modelSettingsBtn").click();
+    return page.locator("#localModelName").inputValue();
+  }
+  assert.equal(await openSettings(), model);
+  model = "qwen2.5:0.5b";
+  assert.equal(await openSettings(), model);
+  await page.locator("#localModelName").fill("custom:latest");
+  await page.locator("#saveModelConfigBtn").click();
+  assert.equal(await openSettings(), "custom:latest");
+  assert.deepEqual(errors, []);
+});
+
+test("contact dialog copies the correct WeChat notes and recovers from clipboard denial", async t => {
+  const { page, errors } = await setup(t, false);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.addInitScript(() => {
+    window.contactNotes = [];
+    Object.defineProperty(navigator, "clipboard", { value: {
+      async writeText(note) {
+        if (window.blockClipboard) throw new DOMException("Denied", "NotAllowedError");
+        window.contactNotes.push(note);
+      },
+    } });
+  });
+  await openFirstChapter(page);
+  const trigger = page.locator("#sidebarContactDevBtn");
+  const dialog = page.getByRole("dialog", { name: "咨询与交流" });
+  const hint = dialog.getByRole("status");
+  const copy = note => dialog.getByRole("button", { name: "复制备注「" + note + "」" });
+  await trigger.click();
+  const card = dialog.getByRole("img", { name: "stardust 的微信二维码" });
+  await card.evaluate(img => img.decode());
+  const cardPath = new URL(await card.getAttribute("src"), origin).pathname;
+  const publicCard = await readFile(path.join(root, "assets/stardust-wechat.jpg"));
+  assert.ok(publicCard.equals(await readFile(path.join(root, "server", cardPath))),
+    "The workbench should use the same WeChat card as the GitHub README");
+  const instructions = await hint.innerText();
+  await page.keyboard.press("Tab");
+  assert.ok(await copy("进群").evaluate(node => document.activeElement === node));
+  await page.keyboard.press("Enter");
+  assert.match(await hint.innerText(), /已复制「进群」/);
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  assert.ok(await trigger.evaluate(node => document.activeElement === node));
+
+  await page.locator("#creditsBadgeBtn").click();
+  await page.locator("#rechargeContactDevBtn").click();
+  assert.equal(await hint.innerText(), instructions);
+  assert.equal(await page.locator("#rechargeDialog").isVisible(), false);
+  await copy("售后").click();
+  await page.locator("#closeContactDevBtn").click();
+
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.locator("#mobileMenuBtn").click();
+  await page.locator("#contactDevBtn").click();
+  const body = dialog.locator(".contact-dialog-body");
+  assert.ok(await body.evaluate(el => el.scrollWidth <= el.clientWidth));
+  const height = await body.evaluate(el => el.scrollHeight);
+  await copy("合作+需求").click();
+  assert.equal(await body.evaluate(el => el.scrollHeight), height);
+  assert.deepEqual(await page.evaluate(() => window.contactNotes), ["进群", "售后", "合作+需求"]);
+  await page.evaluate(() => { window.blockClipboard = true; });
+  await copy("进群").click();
+  assert.match(await hint.innerText(), /手动填写备注「进群」/);
+  assert.equal(await dialog.locator(".copied").count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test("sidebar actions stay aligned and usable at the narrowest width with reduced motion", async t => {
+  const { page, errors } = await setup(t, false);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openFirstChapter(page);
+  const handle = page.locator("#navResizeHandle");
+  for (let i = 0; i < 5; i++) await handle.press("ArrowLeft");
+  await page.waitForFunction(() => document.querySelector("#sidebar").offsetWidth === 180);
+  const shortcut = page.locator(".github-star");
+  const contact = await page.locator("#sidebarContactDevBtn").boundingBox();
+  const box = await shortcut.boundingBox();
+  assert.equal(box.x, contact.x);
+  assert.equal(box.width, contact.width);
+  assert.ok(box.height >= 44);
+  assert.ok(await shortcut.evaluate(node => node.scrollWidth === node.clientWidth));
+  await shortcut.hover();
+  assert.equal(await shortcut.locator(".star-action").evaluate(node => getComputedStyle(node).transform), "none");
+  assert.equal(await shortcut.locator(".star-fill").evaluate(node => getComputedStyle(node).opacity), "1");
+  assert.deepEqual(errors, []);
+});
+
+test("workbench controls use plain labels and chapter folding preserves the original text", async t => {
+  const { page, project, errors } = await setup(t, false);
+  const editor = await openFirstChapter(page);
+  const controls = page.locator("button, .brand-mark, .agent-avatar, .message-avatar, .panel-icon");
+  assert.doesNotMatch((await controls.allTextContents()).join(""), /[\p{Emoji_Presentation}\uFE0F]/u);
+  const fold = page.locator("#draftSections .fold-toggle-btn").first();
+  await fold.click();
+  assert.equal(await fold.getAttribute("aria-expanded"), "false");
+  assert.equal(await editor.evaluate(el => el.closest(".draft-section-body").inert), true);
+  await editor.waitFor({ state: "hidden" });
+  await fold.click();
+  assert.equal(await fold.getAttribute("aria-expanded"), "true");
+  assert.equal(await editor.evaluate(el => el.closest(".draft-section-body").inert), false);
+  assert.equal(await editor.inputValue(), project.sections.one);
+  assert.deepEqual(errors, []);
+});
+
+test("the assistant respects reduced motion and stays usable when switching to mobile", async t => {
+  const { page, errors } = await setup(t, false);
+  await page.setViewportSize({ width: 1366, height: 870 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const editor = await openFirstChapter(page);
+  const toggle = page.locator("#toggleChatBtn");
+  await editor.fill("未保存的文字");
+  const initial = (await editor.boundingBox()).width;
+  await toggle.click();
+  assert.equal(await page.locator("#assistantColumn").isVisible(), false);
+  assert.ok((await editor.boundingBox()).width > initial);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('[data-mobile-target="chat"]').click();
+  await page.locator("#chatInput").fill("手机对话草稿");
+  await page.setViewportSize({ width: 1366, height: 870 });
+  assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+  await toggle.click();
+  assert.equal(await page.locator("#chatInput").inputValue(), "手机对话草稿");
+  assert.equal(await editor.inputValue(), "未保存的文字");
+  assert.equal((await editor.boundingBox()).width, initial);
+  assert.deepEqual(errors, []);
+});
+
+test("mobile drafts open below the tabs, with project controls still reachable above", async t => {
+  const { page, errors } = await setup(t, false);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(origin);
+  await page.locator("#authEmail").fill(user.email);
+  await page.locator("#authPassword").fill("fixture-only");
+  await page.locator("#authSubmitBtn").click();
+  const workflow = page.locator("#materialPilot > details");
+  await workflow.waitFor();
+  assert.equal(await workflow.evaluate(el => el.open), false);
+  await workflow.locator(":scope > summary").click();
+  await page.locator('[data-mobile-target="draft-panel"]').click();
+  const editor = page.locator("#draftSections textarea").first();
+  const nav = await page.locator(".mobile-workspace-nav").boundingBox();
+  const top = (await editor.boundingBox()).y;
+  assert.ok(top > nav.y + nav.height && top < 420, "the first draft should start within half a screen");
+  await page.locator("#toggleAllSectionsBtn").click();
+  await editor.waitFor({ state: "hidden" });
+  assert.equal((await page.locator(".mobile-workspace-nav").boundingBox()).y, nav.y);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  assert.ok((await page.locator("#renameProjectBtn").boundingBox()).y > nav.y);
+  assert.equal(await workflow.evaluate(el => el.open), true);
+  assert.deepEqual(errors, []);
+});
+
+test("finished material history stays compact while active and unreviewed work remains visible", async t => {
+  const { page, errors } = await setup(t, false);
+  const jobs = Array.from({ length: 3 }, (_, i) => ({ id: String(i + 1).repeat(32), kind: "section",
+    target: "one", status: "completed", step: "saving_artifacts", result: { applied: true } }));
+  await page.route(origin + base + "/material", route => route.fulfill({
+    json: { context: { revision: 1, requirements: { priority: [] } }, requirements: [], plans: [], jobs, worker_ready: true },
+  }));
+  await page.setViewportSize({ width: 1366, height: 870 });
+  await page.goto(origin);
+  await page.locator("#authEmail").fill(user.email);
+  await page.locator("#authPassword").fill("fixture-only");
+  await page.locator("#authSubmitBtn").click();
+  const workflow = page.locator("#materialPilot > details");
+  await workflow.waitFor();
+  assert.match(await workflow.locator(":scope > summary").innerText(), /已完成 3 项/);
+  assert.equal(await workflow.evaluate(el => el.open), false);
+  await page.waitForFunction(() => document.querySelector("#chatForm").getBoundingClientRect().bottom <= innerHeight);
+  await page.setViewportSize({ width: 768, height: 1024 });
+  const composer = await page.locator("#chatForm").boundingBox();
+  assert.ok(composer.x > 380 && composer.y + composer.height <= 1024);
+  await page.locator("#toggleChatBtn").click();
+  await page.locator("#assistantColumn").waitFor({ state: "hidden" });
+  assert.ok((await page.locator("#panel-materials").boundingBox()).width > 700);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('[data-mobile-target="panel-materials"]').click();
+  const file = await page.locator("#chooseFileBtn").boundingBox();
+  assert.ok(file.y > 100 && file.y + file.height <= 844);
+  await workflow.locator(":scope > summary").click();
+  assert.equal(await workflow.locator(".material-history .material-job:visible").count(), 3);
+  assert.equal(await workflow.locator(".material-job").first().innerText(), "章节 · 第一章 · 已完成");
+  jobs.push(
+    { id: "4".repeat(32), kind: "section", target: "one", status: "running", step: "model_request" },
+    { id: "5".repeat(32), kind: "section", target: "one", status: "failed", error: "本轮执行失败" },
+    { id: "6".repeat(32), kind: "section", target: "one", status: "completed", result: { review_incomplete: true } },
+    { id: "7".repeat(32), kind: "export", status: "completed", result: { report: { warnings: ["请核对表格"] } } },
+  );
+  await page.reload();
+  await workflow.getByText(/等待模型响应/).waitFor();
+  assert.equal(await workflow.locator(".material-history .material-job:visible").count(), 0);
+  assert.equal(await workflow.getByText("本轮执行失败").isVisible(), true);
+  assert.equal(await workflow.getByText("使用此草稿").isVisible(), true);
+  assert.equal(await workflow.getByText("请核对表格").isVisible(), true);
+  assert.deepEqual(errors, []);
+});
+
+test("draft totals follow local edits, restore the right chapter and update the export summary", async t => {
+  const { page, project, errors, calls } = await setup(t, true);
+  project.outline.push({ id: "two", title: "调研方法" });
+  await page.route(origin + base + "/sections/two", async route => {
+    const req = route.request();
+    assert.equal(req.method(), "PUT");
+    assert.deepEqual(req.postDataJSON(), { base_content: "", content: "两次调研", expected_revision: 1 });
+    project.sections.two = req.postDataJSON().content;
+    await route.fulfill({ json: { material_revision: ++project.material_revision } });
+  });
+  await page.route(origin + base + "/material", route => route.fulfill({
+    json: { context: { revision: project.material_revision, requirements: { priority: [] } },
+      requirements: [], plans: [], jobs: [], worker_ready: true },
+  }));
+  await openFirstChapter(page);
+  const badge = page.locator("#draftStatsBadge");
+  const area = page.locator("#draft-sec-two textarea");
+  assert.match(await page.locator("#exportMissing").textContent(), /调研方法/);
+  await area.fill("两次调研");
+  assert.equal(await badge.innerText(), "1 章未保存 · 8 字");
+  assert.equal(await page.locator("#draftNotice").isVisible(), false);
+  assert.equal(project.sections.two, undefined);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  await page.locator('[data-mobile-target="draft-panel"]').click();
+  const restored = page.locator("#draftNotice");
+  assert.match(await restored.innerText(), /已恢复「调研方法」/);
+  await page.locator("#toggleAllSectionsBtn").click();
+  await area.waitFor({ state: "hidden" });
+  await restored.click();
+  assert.equal(await area.evaluate(el => el === document.activeElement), true);
+  assert.equal(await area.inputValue(), "两次调研");
+  await page.locator('[data-mobile-target="finish-panel"]').click();
+  assert.equal(await page.locator("#exportSummary").innerText(), "已写 2 / 2 章 · 8 字");
+  assert.match(await page.locator("#exportMissing").innerText(), /先保存修改/);
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "导出 Word 草稿", exact: true }).click();
+  assert.match((await download).suggestedFilename(), /\.docx$/);
+  assert.equal(project.sections.two, "两次调研");
+  assert.equal(await badge.textContent(), "2/2 章节 · 共 8 字");
+  assert.equal(await page.locator("#exportMissing").textContent(), "");
+  assert.equal(await restored.isVisible(), false);
+  assert.equal(calls.filter(c => c.p === base + "/material/jobs" && c.method === "POST").length, 1);
+  assert.deepEqual(errors, []);
+});
+
+test("project menu preserves delete confirmation and collapsed creation fields still submit", async t => {
+  const { page, project, errors, calls } = await setup(t, false);
+  await openFirstChapter(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('[data-mobile-target="panel-materials"]').click();
+  const trigger = page.locator("#projectActionsBtn");
+  const remove = page.locator("#deleteProjectBtn");
+  assert.equal(await remove.isVisible(), false);
+  await trigger.press("ArrowUp");
+  assert.equal(await remove.evaluate(el => el === document.activeElement), true);
+  await page.keyboard.press("Escape");
+  assert.equal(await trigger.evaluate(el => el === document.activeElement), true);
+  await trigger.click();
+  assert.equal(await page.locator("#headingExportBtn").innerText(), "导出 Word 草稿");
+  let message;
+  page.once("dialog", dialog => { message = dialog.message(); return dialog.dismiss(); });
+  await remove.click();
+  assert.match(message, /确定删除“测试申请”/);
+  assert.equal(calls.some(call => call.method === "DELETE"), false);
+  assert.equal(await remove.isVisible(), false);
+
+  await page.locator("#mobileMenuBtn").click();
+  await page.locator("#newProjectBtn").click();
+  const submit = page.locator("#createForm button[type=submit]");
+  const box = await submit.boundingBox();
+  assert.ok(box.y + box.height <= 844);
+  assert.equal(await page.locator("#projectSchool").isVisible(), false);
+  await page.locator("#projectSkill").selectOption("national-scholarship");
+  await page.locator("#projectExtras summary").click();
+  await page.locator("#projectSchool").fill("测试大学");
+  await page.locator("#projectLevel").selectOption("校级");
+  await page.locator("#projectExtras summary").click();
+  await page.route(origin + "/api/projects", route => route.request().method() === "POST"
+    ? route.fulfill({ json: project }) : route.fallback());
+  const request = page.waitForRequest(req => req.url() === origin + "/api/projects" && req.method() === "POST");
+  await submit.click();
+  assert.deepEqual((await request).postDataJSON(), { title: "", level: "校级", discipline: "", school: "测试大学",
+    has_template: false, skill_id: "national-scholarship", initial_request: "" });
+  await page.locator("#workspace").waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test("chapter controls follow the current folds and reveal edits made from a preview", async t => {
+  const { page, project, errors } = await setup(t, false);
+  project.outline.push({ id: "two", title: "第二章" });
+  await page.route(origin + base + "/sections/one/versions", route => route.fulfill({
+    json: { versions: [{ content: "较早版本", source: "user_edit" }] },
+  }));
+  const editor = await openFirstChapter(page);
+  const all = page.locator("#toggleAllSectionsBtn");
+  const section = page.locator("#draft-sec-one");
+  const fold = section.getByRole("button", { name: "第一章", exact: true });
+  assert.equal(await all.innerText(), "折叠全部");
+  await section.getByText("第一章", { exact: true }).click();
+  assert.equal(await fold.getAttribute("aria-expanded"), "false");
+  assert.equal(await all.innerText(), "折叠全部");
+  await all.click();
+  assert.equal(await all.innerText(), "展开全部");
+  await section.getByText("历史版本").click();
+  await section.getByText("较早版本").waitFor();
+  assert.equal(await all.innerText(), "折叠全部");
+  await editor.fill("保留手写正文");
+  await editor.press("End");
+  await section.getByText("预览排版").click();
+  await section.locator(".placeholder-btn").click();
+  assert.equal(await editor.evaluate(el => el === document.activeElement), true);
+  const edited = await editor.inputValue();
+  assert.ok(edited.startsWith("保留手写正文【待补充"));
+  await all.click();
+  await all.click();
+  assert.equal(await editor.inputValue(), edited);
+  assert.equal(await page.locator("#draftSections textarea:visible").count(), 2);
+  assert.deepEqual(errors, []);
+});
+
+test("search highlights matches and Escape clears the filter before closing the mobile menu", async t => {
+  const { page, errors } = await setup(t, false);
+  await openFirstChapter(page);
+  const search = page.locator("#projectSearchInput");
+  const clear = page.locator("#clearProjectSearch");
+  assert.equal(await clear.isVisible(), false);
+  await search.fill("奖学");
+  assert.equal(await page.locator("#projectList mark").innerText(), "奖学");
+  await clear.click();
+  assert.equal(await search.inputValue(), "");
+  assert.equal(await search.evaluate(el => el === document.activeElement), true);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator("#mobileMenuBtn").click();
+  await search.fill("无结果");
+  assert.equal(await page.locator("#projectCountBadge").textContent(), "0");
+  await search.press("Escape");
+  assert.equal(await search.inputValue(), "");
+  assert.equal(await page.locator("#mobileMenuDialog").isVisible(), true);
+  assert.equal(await page.locator("#projectCountBadge").textContent(), "1");
+  await search.press("Escape");
+  await page.locator("#mobileMenuDialog").waitFor({ state: "hidden" });
+  assert.deepEqual(errors, []);
+});
+
+test("splitters resize relative to the grab point and accept keyboard input", async t => {
+  const { page, errors } = await setup(t, false);
+  await page.setViewportSize({ width: 1366, height: 870 });
+  const editor = await openFirstChapter(page);
+  await editor.fill("保留未保存的章节");
+  for (const [selector, panel, direction] of [
+    ["#navResizeHandle", "#sidebar", 1], ["#workspaceResizeHandle", "#assistantColumn", -1],
+  ]) {
+    const handle = page.locator(selector);
+    const width = async () => (await page.locator(panel).boundingBox()).width;
+    const initial = await width();
+    const { x, y } = await handle.boundingBox();
+    await page.mouse.move(x - 3, y + 40);
+    await page.mouse.down();
+    await page.mouse.move(x + 21, y + 40);
+    await page.mouse.up();
+    assert.ok(Math.abs(await width() - initial - direction * 24) <= 1, selector);
+    await handle.press("ArrowLeft");
+    assert.ok(Math.abs(await width() - initial - direction * 8) <= 1, selector);
+    await page.waitForFunction(([id, target]) => {
+      const el = document.querySelector(id);
+      return !el.classList.contains("active")
+        && Number(el.getAttribute("aria-valuenow")) === Math.round(document.querySelector(target).getBoundingClientRect().width);
+    }, [selector, panel]);
+  }
+  assert.equal(await editor.inputValue(), "保留未保存的章节");
+  assert.deepEqual(errors, []);
+});
+
+test("long names and resized columns keep chapter navigation and editing in view", async t => {
+  const { page, project, errors } = await setup(t, false);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  project.title = "校园调研" + "CampusResearch".repeat(7);
+  project.discipline = "ComputerScienceAndTechnology".repeat(6);
+  const editor = await openFirstChapter(page);
+  const header = await page.locator(".topbar").boundingBox();
+  const tabs = await page.locator("#workspaceTabs").boundingBox();
+  assert.ok(tabs.y >= header.y + header.height - 1);
+  assert.equal(await page.locator('[data-target="draft-panel"]').getAttribute("aria-pressed"), "true");
+
+  const handle = await page.locator("#workspaceResizeHandle").boundingBox();
+  await page.mouse.move(handle.x + 2, handle.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(600, handle.y + 10);
+  await page.mouse.up();
+  for (const width of [1024, 900, 768, 390, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    if (width === 390) await page.locator('[data-mobile-target="draft-panel"]').click();
+    await editor.waitFor();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), String(width));
+    const rename = await page.locator("#renameProjectBtn").boundingBox();
+    assert.ok(rename.x + rename.width <= width);
+    assert.ok((await editor.boundingBox()).width > 220);
+  }
+  const text = "还未保存的研究方法";
+  await editor.fill(text);
+  const preview = page.getByRole("button", { name: "预览排版" }).first();
+  await preview.click();
+  assert.equal(await preview.getAttribute("aria-pressed"), "true");
+  assert.ok((await page.locator(".section-preview-render").first().innerText()).includes(text));
+  await page.getByRole("button", { name: "编辑", exact: true }).first().click();
+  assert.equal(await editor.inputValue(), text);
+  assert.deepEqual(errors, []);
+});
+
+test("tablet project search and template selection work with the keyboard", async t => {
+  const { page, project, errors } = await setup(t, false);
+  await page.setViewportSize({ width: 768, height: 960 });
+  await openFirstChapter(page);
+  const search = page.locator("#projectSearchInput");
+  await search.fill("不存在的项目");
+  await page.locator(".project-list-empty").waitFor();
+  await search.fill(project.title);
+  await page.locator("#projectList .project-item").waitFor();
+  await page.locator("#homeBreadcrumbBtn").click();
+  await page.locator("#welcomeSetupBtn").click();
+  const generic = page.locator('input[name="hasTemplate"][value="no"]');
+  await generic.focus();
+  await page.keyboard.press("ArrowLeft");
+  assert.ok(await page.locator('input[name="hasTemplate"][value="yes"]').isChecked());
+  await page.keyboard.press("ArrowRight");
+  assert.ok(await generic.isChecked());
+  assert.deepEqual(errors, []);
+});
+
+test("Chinese input confirmation keeps drafts local and the chat menu returns keyboard focus", async t => {
+  const { page, calls, errors } = await setup(t, false, true);
+  await openFirstChapter(page);
+  async function confirmComposition(input) {
+    const text = "拟在校内开展访谈";
+    await input.fill(text);
+    await input.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+    assert.equal(await input.inputValue(), text);
+  }
+  const chat = page.locator("#chatInput");
+  await confirmComposition(chat);
+  const trigger = page.locator("#clearChatBtn");
+  await trigger.press("ArrowDown");
+  assert.equal(await trigger.getAttribute("aria-expanded"), "true");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "chatRunsBtn");
+  await page.keyboard.press("ArrowUp");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "clearChatViewBtn");
+  await page.keyboard.press("Escape");
+  assert.equal(await trigger.getAttribute("aria-expanded"), "false");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "clearChatBtn");
+  await trigger.click();
+  await chat.focus();
+  assert.equal(await page.locator("#chatActionMenu").isVisible(), false);
+  await page.locator("#homeBreadcrumbBtn").click();
+  await confirmComposition(page.locator("#heroProjectRequest"));
+  assert.equal(calls.some(c => c.p === "/api/route" || c.p.endsWith("/chat")), false);
+  assert.deepEqual(errors, []);
+});
+
+test("file drag feedback stays visible over children and resets without an upload", async t => {
+  const { page, calls, errors } = await setup(t, false);
+  await openFirstChapter(page);
+  await page.locator('[data-target="panel-materials"]').click();
+  const zone = page.locator("#dropZone");
+  await zone.evaluate(el => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File(["sample"], "sample.txt"));
+    el.dispatchEvent(new DragEvent("dragover", { dataTransfer, bubbles: true, cancelable: true }));
+    el.dispatchEvent(new DragEvent("dragleave", { relatedTarget: el.querySelector(".upload-icon") }));
+  });
+  assert.ok(await zone.locator(".drop-prompt").isVisible());
+  await zone.dispatchEvent("dragleave");
+  assert.equal(await zone.locator(".drop-prompt").isVisible(), false);
+  assert.ok(await page.locator("#uploadTitle").isVisible());
+  assert.equal(calls.some(c => c.p.startsWith("/uploads/") || c.p.includes("/documents/")), false);
+  assert.deepEqual(errors, []);
+});
+
+test("the guide stays open on keyboard navigation and mobile settings keep actions visible", async t => {
+  const { page, errors } = await setup(t, false, true);
+  await openFirstChapter(page);
+  await page.locator("#helpGuideBtn").click();
+  await page.locator('.onboarding-step-tab[data-step="3"]').press("Enter");
+  assert.ok(await page.locator('.onboarding-step-content[data-step="3"]').isVisible());
+  await page.locator("#nextOnboardingBtn").press("Enter");
+  assert.equal(await page.locator('[aria-current="step"]').getAttribute("data-step"), "4");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "finishOnboardingBtn");
+  await page.keyboard.press("Enter");
+  assert.equal(await page.locator("#onboardingDialog").isVisible(), false);
+
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.locator("#mobileMenuBtn").click();
+  await page.locator("#modelSettingsBtn").click();
+  const dialog = page.locator("#modelSettingsDialog");
+  const body = dialog.locator(".model-settings-body");
+  await dialog.evaluate(async el => Promise.all(el.getAnimations().map(a => a.finished)));
+  assert.ok(await body.evaluate(el => el.scrollHeight > el.clientHeight && el.scrollWidth <= el.clientWidth));
+  for (const position of [0, 10000]) {
+    await body.evaluate((el, y) => { el.scrollTop = y; }, position);
+    const save = await dialog.locator("#saveModelConfigBtn").boundingBox();
+    assert.ok(save.x >= 0 && save.x + save.width <= 320 && save.y + save.height <= 640);
+  }
+  await page.locator("#closeModelSettingsBtn").press("Enter");
+  assert.equal(await dialog.isVisible(), false);
+  assert.equal(await page.locator("#mobileMenuDialog").isVisible(), false);
+  assert.ok(await page.locator("#mobileMenuBtn").isVisible());
+  assert.deepEqual(errors, []);
+});
+
 test("a saved DeepSeek account can ask Spring without a configured Ollama model", async t => {
   const { page, calls, errors } = await setup(t, true, true);
   await page.goto(origin);
@@ -210,6 +794,7 @@ test("a saved DeepSeek account can ask Spring without a configured Ollama model"
   await page.locator("#authPassword").fill("fixture-only");
   await page.locator("#authSubmitBtn").click();
   await page.waitForFunction(() => document.querySelector("#projectHeading")?.textContent === "测试申请");
+  await page.locator("#materialSearch summary").click();
   assert.equal(await page.locator("#askLocalMaterialQuestion").isVisible(), false);
   await page.locator("#privateRagQuery").fill("实验用什么传感器？");
   await page.getByRole("button", { name: "用我的 DeepSeek 回答" }).click();
@@ -273,7 +858,8 @@ test("first save, masked edits, sync and reload use the saved account in chat, c
   await open();
   await maskedForm();
   await page.locator("#closeModelSettingsBtn").click();
-  await page.getByRole("button", { name: "用我的 DeepSeek 回答" }).waitFor({ state: "attached" });
+  await page.locator("#materialSearch summary").click();
+  await page.getByRole("button", { name: "用我的 DeepSeek 回答" }).waitFor();
   await page.locator("#chatInput").evaluate(el => { el.value = "普通会话测试"; el.form.requestSubmit(); });
   await page.locator("#chatMessages").getByText("“使用光照传感器。”〔实验记录.txt · 段落 1〕").waitFor();
   page.on("dialog", prompt => prompt.accept());
