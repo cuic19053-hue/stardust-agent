@@ -489,10 +489,7 @@ class ProposalTools:
             title = filename
             published_at = ""
         elif content_type in {"text/html", "application/xhtml+xml"}:
-            encoding = "utf-8"
-            charset = re.search(r"charset=([\w-]+)", response.headers.get("Content-Type", ""), re.I)
-            if charset:
-                encoding = charset.group(1)
+            encoding = response.headers.get_content_charset() or "utf-8"
             decoded = body.decode(encoding, errors="replace")
             parser = _OfficialPageParser()
             parser.feed(decoded)
