@@ -1,4 +1,4 @@
-# awesome-student-ai-skills · Python 依赖
+# stardust-agent · Python 依赖
 #
 # utils/、scripts/ 与 subskills/*/build.py 的核心依赖：
 #   python-docx  —— Word 文档生成

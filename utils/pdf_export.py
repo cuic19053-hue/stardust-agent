@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-PDF 输出共享模块（awesome-student-ai-skills / utils / pdf_export.py）
+PDF 输出共享模块（stardust-agent / utils / pdf_export.py）
 ====================================================================
 
 为 22+ 个子 skill（national_project_eval / motivation_scholarship /
@@ -759,7 +759,7 @@ def set_pdf_metadata(
         "/Subject": subject,
         "/Keywords": keywords,
         "/Creator": creator,
-        "/Producer": "awesome-student-ai-skills/utils/pdf_export.py",
+        "/Producer": "stardust-agent/utils/pdf_export.py",
     }
     for key, value in meta_map.items():
         if value is not None:
@@ -848,7 +848,7 @@ def _build_argparser() -> argparse.ArgumentParser:
     """构建 CLI 参数解析器"""
     p = argparse.ArgumentParser(
         prog="pdf_export.py",
-        description="docx → PDF 转换 / PDF 合并 / 页码 / 水印 / 元数据 / 校验（awesome-student-ai-skills 共享工具）",
+        description="docx → PDF 转换 / PDF 合并 / 页码 / 水印 / 元数据 / 校验（stardust-agent 共享工具）",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 示例：

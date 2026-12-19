@@ -51,7 +51,7 @@ python3 utils/pdf_export.py --input demo_national_project_eval.docx --output dem
 ## 重新生成全部 demo
 
 ```bash
-cd /home/z/my-project/skills/awesome-student-ai-skills/subskills
+cd /home/z/my-project/skills/stardust-agent/subskills
 for skill in national_project_eval youth_league_application challenge_cup internet_plus innovation_research outstanding_graduate college_research military_enlistment csc_scholarship entrepreneurship_training; do
   python3 "$skill/build.py" --demo --out "../examples/demos/demo_${skill}.docx"
 done

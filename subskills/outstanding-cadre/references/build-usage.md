@@ -5,7 +5,7 @@
 
 ### 13.1 build.py 接口概览
 
-build.py 位于 `/home/z/my-project/skills/awesome-student-ai-skills/subskills/outstanding_cadre/build.py`，提供 CLI 接口生成申请书 docx。
+build.py 位于 `/home/z/my-project/skills/stardust-agent/subskills/outstanding_cadre/build.py`，提供 CLI 接口生成申请书 docx。
 
 **核心类**：`ApplicationDocBuilder`
 

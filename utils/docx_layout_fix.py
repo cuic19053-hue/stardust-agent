@@ -42,7 +42,7 @@ build.py 保存文件后调一次 `fix(path)`，或者用户拿任意 .docx 跑�
     python utils/docx_layout_fix.py out.docx
     python utils/docx_layout_fix.py examples/demos --report
 
-作者：awesome-student-ai-skills
+作者：stardust-agent
 版本：1.0.0
 """
 

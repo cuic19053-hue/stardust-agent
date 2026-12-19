@@ -3,7 +3,7 @@ name: csc-scholarship
 description: "生成「国家公派留学申请书」（CSC）docx。用于用户要申请国家留学基金委公派留学项目（攻读博士/联合培养博士/攻读硕士/访问学者）时。评审看留学动机、单位匹配度、学习计划可行性与归国承诺。六段结构，三档字数 2500/3000/4000。不适用于自费留学或校际交换（走 exchange-program）。（EN: CSC government scholarship application）"
 metadata:
   version: 1.0.0
-  category: awesome-student-ai-skills/subskills
+  category: stardust-agent/subskills
   subcategory: 公派留学类
   target: CSC 国家公派留学申请书 docx 生成器
   triggers:

@@ -41,4 +41,4 @@ Stage Summary:
 - ❌ 禁止修改其他子智能体负责的目录
 - ❌ 禁止生成 README.md 等非任务要求文件
 - ✅ 所有路径用绝对路径
-- ✅ 所有文件存放在 `/home/z/my-project/skills/awesome-student-ai-skills/` 下
+- ✅ 所有文件存放在 `/home/z/my-project/skills/stardust-agent/` 下

@@ -1150,14 +1150,14 @@ python3 utils/review_simulator.py --skill grant_application --text-file draft.tx
 - 教育部《关于进一步加强大学生课堂管理的指导意见》（2024）
 - 国务院《关于全面深化新时代教师队伍建设改革的意见》（2023）
 - 示例申报书参考路径：/tmp/pdf_analysis/case1.txt（本地示例，非公开案例）
-- 案例分析报告：/home/z/my-project/skills/awesome-student-ai-skills/CASE_ANALYSIS.md
+- 案例分析报告：/home/z/my-project/skills/stardust-agent/CASE_ANALYSIS.md
 
 ---
 
 ## 十七、版本与维护
 
 - **版本**：v2.1（2025-XX-XX）
-- **作者**：awesome-student-ai-skills 项目组
+- **作者**：stardust-agent 项目组
 - **更新内容**：基于一份示例申报书提炼 12 项撰写规范，新增 6 大必加章节
 - **下一步**：v2.2 计划接入网络查重 API、LLM 评审模拟、英文版模板
 
@@ -1302,10 +1302,10 @@ python3 utils/review_simulator.py --skill grant_application --text-file draft.tx
 
 ## 附录 I：联系方式与反馈
 
-- **项目仓库**：/home/z/my-project/skills/awesome-student-ai-skills/
-- **案例分析**：/home/z/my-project/skills/awesome-student-ai-skills/CASE_ANALYSIS.md
+- **项目仓库**：/home/z/my-project/skills/stardust-agent/
+- **案例分析**：/home/z/my-project/skills/stardust-agent/CASE_ANALYSIS.md
 - **工作日志**：/home/z/my-project/worklog.md
-- **反馈渠道**：通过 awesome-student-ai-skills 项目组反馈
+- **反馈渠道**：通过 stardust-agent 项目组反馈
 
 ---
 

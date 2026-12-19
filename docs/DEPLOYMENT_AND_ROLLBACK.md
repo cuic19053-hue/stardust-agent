@@ -34,7 +34,7 @@
 1. 按[贡献指南](../CONTRIBUTING.md#本地开发与测试)安装锁定依赖并运行测试。
 2. 从干净的开发分支执行 `git pull --rebase origin main`，提交 PR。等待 `Required CI` 通过后合并到 `main`。
 
-3. Git 集成部署启用 Vercel 的系统环境变量，运行时会读取 `VERCEL_GIT_COMMIT_SHA`。需要通过已链接的 `stardust-agent` 项目手动发布时，从已同步的 `main` 提交打包。下面的临时目录只包含该提交的文件和 Vercel 项目链接。
+3. Git 集成部署启用 Vercel 的系统环境变量，运行时会读取 `VERCEL_GIT_COMMIT_SHA`。需要通过已链接的 `stardust-agent` 项目手动发布时，从已同步的 `main` 提交打包。下面的临时目录只包含该提交的文件和 Vercel 项目链接。仓库中的 `Production source parity` 工作流会定期用 `/api/ping` 核对线上提交与 `main`，发现漂移时应先暂停功能发布并处理版本来源。
    ```bash
    (
      set -eu
