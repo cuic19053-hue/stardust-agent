@@ -24,7 +24,7 @@ from proposal.skills import registry
 store = Store()
 tools = ProposalTools(store, ProjectRetriever(store))
 server = MCPServer(
-    name="awesome-student-ai-skills",
+    name="stardust-agent",
     version="0.1.0",
     description="大学生多赛道申报 Agent 的项目资料、写作和导出工具。",
     instructions=(

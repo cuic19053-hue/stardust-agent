@@ -29,7 +29,7 @@
 | 升学与交流 | [保研推免材料](./examples/demos/demo_graduate_recommendation.docx) · [国家公派留学申请书](./examples/demos/demo_csc_scholarship.docx) |
 | 社会实践 | [三下乡社会调研指南](./subskills/social-survey/SKILL.md) · [支教项目指南](./subskills/volunteer-teaching/SKILL.md) |
 
-仓库收录 **35 个赛道指南**。工作台为大创创新训练提供专用封面和材料要求，其余赛道提供可编辑大纲和通用 Word 草稿。样例使用演示数据，可以先下载看看成品结构。[完整赛道及支持范围](./subskills/README.md) · [全部 Word 样例](./examples/demos/)
+仓库收录 **35 个赛道指南**。工作台为大创创新训练提供专用封面和材料要求，其余赛道提供可编辑大纲和通用 Word 草稿。样例使用演示数据，可以先下载看看成品结构。具体支持等级和验收边界见[赛道支持矩阵](./docs/SUPPORT_MATRIX.md)。[完整赛道及支持范围](./subskills/README.md) · [全部 Word 样例](./examples/demos/)
 
 ## 在线、桌面与端侧口述
 
@@ -57,6 +57,7 @@ uv run --no-sync uvicorn server.app:app --host 127.0.0.1 --port 8765
 | [项目 MCP 服务](./server/mcp_server.py) | 在仓库根目录用 `uv run --no-sync python server/mcp_server.py --transport stdio` 启动，从 MCP 客户端检索本机工作台的项目材料。 |
 | [Spring Boot 业务后端](./cloud-business/README.md) | 可选的多用户直连模式管理账号、项目、任务和额度。Python 负责材料检索、章节生成和 Word 渲染。直连模式默认关闭，文档提供隔离环境的验收步骤。 |
 | [质量回归](./server/evals/CI_QUALITY.md) | 查看口述提取、章节起草和预审如何用合成样例评测，以及已知的误报和遗漏。 |
+| [赛道支持矩阵](./docs/SUPPORT_MATRIX.md) | 查看专门工作流与通用草稿的边界，避免把指南覆盖误解为完整交付。 |
 
 <details>
 <summary>查看 35 个赛道的目录名与指南大小</summary>

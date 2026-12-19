@@ -1,0 +1,30 @@
+name: Production source parity
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-source-parity
+  cancel-in-progress: true
+
+jobs:
+  parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 检出当前 main
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 核对生产提交与 main 一致
+        run: |
+          expected_commit="$(git rev-parse HEAD)"
+          python3 scripts/check_site_health.py \
+            --expected-commit "$expected_commit" \
+            --attempts 3

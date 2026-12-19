@@ -3,7 +3,7 @@ name: policy-lecture
 description: "生成「三下乡·政策宣讲类」立项申报书 docx。用于用户组队做政策/党史/普法/科技宣讲、需提交立项申报书时。含宣讲大纲与按场次实施方案。与调研类区别：本项产出是宣讲场次与人次，social-survey 产出是调研报告。（EN: policy lecture social practice proposal）"
 metadata:
   version: 1.0.0
-  author: awesome-student-ai-skills skill suite
+  author: stardust-agent skill suite
   triggers:
   - 三下乡
   - 社会实践
@@ -22,7 +22,7 @@ metadata:
   priority: high
   output_type: docx
   skill_kind: subskill
-  parent_skill: awesome-student-ai-skills
+  parent_skill: stardust-agent
   sibling_skills:
   - social_survey
   - volunteer_teaching

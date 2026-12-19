@@ -1,4 +1,4 @@
-# docx_common — awesome-student-ai-skills 共享组件库
+# docx_common — stardust-agent 共享组件库
 
 > T39 工程化任务产出。为 22+ 个子 skill 的 `build.py` 提供统一 docx 生成基础能力，消除字体常量、页面设置、段落生成、表格生成、签字栏、页眉页脚等跨子 skill 重复代码。
 
@@ -12,7 +12,7 @@
 
 ## 1. 背景与动机
 
-`skills/awesome-student-ai-skills/subskills/` 下共有 22+ 个子 skill，每个子 skill 都有自己的 `build.py`。抽样 `national_project_eval/build.py` 与 `motivation_scholarship/build.py` 后发现：
+`skills/stardust-agent/subskills/` 下共有 22+ 个子 skill，每个子 skill 都有自己的 `build.py`。抽样 `national_project_eval/build.py` 与 `motivation_scholarship/build.py` 后发现：
 
 | 重复内容 | 重复次数 | 重复规模 |
 |---|---|---|

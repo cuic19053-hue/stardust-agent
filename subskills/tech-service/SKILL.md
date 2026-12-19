@@ -3,7 +3,7 @@ name: tech-service
 description: "生成「三下乡·科技服务类」立项申报书 docx。用于用户组队做农技推广/技术帮扶/科普服务、需提交立项申报书时。含服务对象分析、技术方案与量化服务产出。（EN: rural technology service practice proposal）"
 metadata:
   version: 1.0.0
-  author: awesome-student-ai-skills skill suite
+  author: stardust-agent skill suite
   triggers:
   - 三下乡
   - 社会实践
@@ -22,7 +22,7 @@ metadata:
   priority: high
   output_type: docx
   skill_kind: subskill
-  parent_skill: awesome-student-ai-skills
+  parent_skill: stardust-agent
   sibling_skills:
   - social_survey
   - volunteer_teaching

@@ -17,7 +17,7 @@ metadata:
   - 进步奖学金
   - 单项奖
   version: '1.0'
-  author: awesome-student-ai-skills
+  author: stardust-agent
   output: docx
 ---
 

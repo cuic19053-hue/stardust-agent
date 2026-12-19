@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-awesome-student-ai-skills · 分流决策树 (Dispatcher)
+stardust-agent · 分流决策树 (Dispatcher)
 =============================================
 
 本模块为「大学生申报书制作 skill」提供分流决策能力。当前项目下挂 35 个子 skill，
@@ -26,7 +26,7 @@ awesome-student-ai-skills · 分流决策树 (Dispatcher)
 
 文件位置约定：
   - 本文件：utils/dispatcher.py
-  - 索引文件：../index.json  (即 skills/awesome-student-ai-skills/index.json)
+  - 索引文件：../index.json  (即 skills/stardust-agent/index.json)
   - 子 skill：../subskills/<name>/SKILL.md 与 ../subskills/<name>/build.py
 """
 
@@ -53,7 +53,7 @@ except ImportError:  # python utils/dispatcher.py
 # ============================================================================
 THIS_FILE = Path(__file__).resolve()
 UTILS_DIR = THIS_FILE.parent                       # .../utils
-PROJECT_DIR = UTILS_DIR.parent                     # .../awesome-student-ai-skills
+PROJECT_DIR = UTILS_DIR.parent                     # .../stardust-agent
 INDEX_JSON_PATH = PROJECT_DIR / "index.json"
 VERSION_JSON_PATH = PROJECT_DIR / "version.json"
 SUBSKILLS_DIR = PROJECT_DIR / "subskills"
@@ -980,7 +980,7 @@ def _print_info(skill: Optional[Dict[str, Any]]) -> None:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="dispatcher",
-        description="大学生申报书分流决策树 (awesome-student-ai-skills)",
+        description="大学生申报书分流决策树 (stardust-agent)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 示例:

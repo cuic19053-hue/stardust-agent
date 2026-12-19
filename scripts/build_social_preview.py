@@ -130,7 +130,7 @@ def build() -> Path:
 
     # 底部信息条
     d.line((left, H - 96, W - 72, H - 96), fill=LINE, width=2)
-    d.text((left, H - 72), "github.com/cuic19053-hue/awesome-student-ai-skills",
+    d.text((left, H - 72), "github.com/cuic19053-hue/stardust-agent",
            font=load_font(19, 3), fill=GREY)
     n_words, n_imgs, n_tables = corpus_stats()
     d.text((left, H - 44),

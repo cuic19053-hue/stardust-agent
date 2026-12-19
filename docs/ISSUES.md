@@ -1,4 +1,4 @@
-# awesome-student-ai-skills 技术问题清单（本地草稿，未发布）
+# stardust-agent 技术问题清单（本地草稿，未发布）
 
 > 状态：**仅本地盘点，未发布到 GitHub**。生成日期：2026-10-30。
 > 范围：subskills(35) + Web 平台(server/) + MCP + 配置 + 运维 + 工作台。
