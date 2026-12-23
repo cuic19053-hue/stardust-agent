@@ -27,10 +27,35 @@ def check() -> list[str]:
     if count_line not in matrix:
         errors.append("支持矩阵中的赛道数量或支持等级统计与 index.json 不一致")
 
+    # 只读取矩阵表格，而不是在整篇文档中搜索名称；每个名称必须落在正确的等级列。
+    table = matrix.partition("## 当前矩阵")[2].partition("\n## ")[0]
+    entries: dict[str, list[str]] = {}
+    levels = ("specialized_draft", "standard_draft")
+    for line in table.splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) != 4 or not cells[1].isdigit():
+            continue
+        names_in_row = 0
+        for level, cell in zip(levels, cells[2:]):
+            names = [] if cell == "—" else [name.strip() for name in cell.split("、")]
+            names_in_row += len(names)
+            for name in names:
+                entries.setdefault(name, []).append(level)
+        if names_in_row != int(cells[1]):
+            errors.append(f"支持矩阵分类 {cells[0]} 的数量不正确")
+
+    expected_names = set()
     for skill in skills:
-        display_name = skill.get("display_name")
-        if not display_name or display_name not in matrix:
-            errors.append(f"支持矩阵缺少赛道：{display_name or skill.get('id', '<unknown>')}")
+        name = skill.get("display_name")
+        level = skill.get("support_level")
+        if not name or level not in levels:
+            errors.append(f"赛道名称或支持等级无效：{name or skill.get('id', '<unknown>')}")
+            continue
+        expected_names.add(name)
+        if entries.get(name) != [level]:
+            errors.append(f"支持矩阵中赛道 {name} 缺失、重复或支持等级不符：期望 {level}")
+    for name in entries.keys() - expected_names:
+        errors.append(f"支持矩阵包含索引中不存在的赛道：{name}")
 
     declared_total = re.search(r"当前索引包含 \*\*(\d+) 个赛道", matrix)
     if declared_total and int(declared_total.group(1)) != len(skills):
