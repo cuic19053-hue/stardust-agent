@@ -1,13 +1,13 @@
 ﻿<div align="center">
   <a href="https://agent.stardust.website">
-    <img src="./assets/logo.png" width="96" height="96" alt="Awesome Student AI Skills Logo">
+    <img src="./assets/logo.png" width="96" height="96" alt="Stardust Agent Logo">
   </a>
-  <h1>Awesome Student AI Skills</h1>
+  <h1>Stardust Agent</h1>
   <p><b>35 个大学生申报书 AI Skill · 一句话生成可直接提交的规范 Word 文档</b></p>
   <p>面向大创、挑战杯、互联网+、国奖的 <b>开源 Agent 技能库与全流程解决方案</b></p>
 
   <p>
-    <a href="https://github.com/cuic19053-hue/awesome-student-ai-skills/stargazers"><img src="https://img.shields.io/github/stars/cuic19053-hue/awesome-student-ai-skills?style=social&label=Star" alt="GitHub Stars"></a>
+    <a href="https://github.com/cuic19053-hue/stardust-agent/stargazers"><img src="https://img.shields.io/github/stars/cuic19053-hue/stardust-agent?style=social&label=Star" alt="GitHub Stars"></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-green.svg" alt="License: MIT"></a>
     <a href="https://agent.stardust.website"><img src="https://img.shields.io/badge/🌐_在线工作台-免安装直接用-brightgreen" alt="Online Demo"></a>
     <a href="https://agentskills.io/specification"><img src="https://img.shields.io/badge/Agent_Skills-Compatible-6e3bf0" alt="Agent Skills"></a>
@@ -52,16 +52,16 @@
 
 | 类别 | 样例下载 |
 |---|---|
-| 国家级科研 | [📄 大创创新训练申报书](https://github.com/cuic19053-hue/awesome-student-ai-skills/raw/main/examples/demos/demo_innovation_research.docx) · 红头公文、三段式科学挑战、算法对比表、3 张技术路线图、经费预算表 |
-| 国赛竞赛 | [📄 挑战杯课外学术作品申报书](https://github.com/cuic19053-hue/awesome-student-ai-skills/raw/main/examples/demos/demo_challenge_cup.docx) · 30+ 篇文献综述、金奖立项逻辑链、三级评审意见栏 |
-| 双创商业 | [📄 互联网+ 商业计划书](https://github.com/cuic19053-hue/awesome-student-ai-skills/raw/main/examples/demos/demo_internet_plus.docx) · 4P+3C+SWOT 闭环、5 年财务三表、股权结构 |
-| 顶级奖学金 | [📄 国家奖学金申请书](https://github.com/cuic19053-hue/awesome-student-ai-skills/raw/main/examples/demos/demo_national_scholarship.docx) · 对齐财教最新评定政策、成绩排名证明、突出贡献 |
-| 升学保研 | [📄 保研推免个人陈述](https://github.com/cuic19053-hue/awesome-student-ai-skills/raw/main/examples/demos/demo_graduate_recommendation.docx) · 表格体+陈述体双结构、亮点量化 |
-| 创客训练 | [📄 大创创业训练申报书](https://github.com/cuic19053-hue/awesome-student-ai-skills/raw/main/examples/demos/demo_entrepreneurship_training.docx) · 商业模式画布、专利壁垒、甘特进度 |
-| 新手科研 | [📄 院级科研立项申请书](https://github.com/cuic19053-hue/awesome-student-ai-skills/raw/main/examples/demos/demo_college_research.docx) · 16 栏目标准公文表格体 |
-| 校级科研 | [📄 校级科研立项申报书](https://github.com/cuic19053-hue/awesome-student-ai-skills/raw/main/examples/demos/demo_university_research.docx) · 22 栏目、15+ 篇文献综述、数学公式规范 |
-| 综合评优 | [📄 优秀毕业生申报书](https://github.com/cuic19053-hue/awesome-student-ai-skills/raw/main/examples/demos/demo_outstanding_graduate.docx) · 四年成长叙事、五维度量化实绩 |
-| 公派留学 | [📄 CSC 公派留学申请书](https://github.com/cuic19053-hue/awesome-student-ai-skills/raw/main/examples/demos/demo_csc_scholarship.docx) · 研修计划可行性、外导对接、归国承诺 |
+| 国家级科研 | [📄 大创创新训练申报书](https://github.com/cuic19053-hue/stardust-agent/raw/main/examples/demos/demo_innovation_research.docx) · 红头公文、三段式科学挑战、算法对比表、3 张技术路线图、经费预算表 |
+| 国赛竞赛 | [📄 挑战杯课外学术作品申报书](https://github.com/cuic19053-hue/stardust-agent/raw/main/examples/demos/demo_challenge_cup.docx) · 30+ 篇文献综述、金奖立项逻辑链、三级评审意见栏 |
+| 双创商业 | [📄 互联网+ 商业计划书](https://github.com/cuic19053-hue/stardust-agent/raw/main/examples/demos/demo_internet_plus.docx) · 4P+3C+SWOT 闭环、5 年财务三表、股权结构 |
+| 顶级奖学金 | [📄 国家奖学金申请书](https://github.com/cuic19053-hue/stardust-agent/raw/main/examples/demos/demo_national_scholarship.docx) · 对齐财教最新评定政策、成绩排名证明、突出贡献 |
+| 升学保研 | [📄 保研推免个人陈述](https://github.com/cuic19053-hue/stardust-agent/raw/main/examples/demos/demo_graduate_recommendation.docx) · 表格体+陈述体双结构、亮点量化 |
+| 创客训练 | [📄 大创创业训练申报书](https://github.com/cuic19053-hue/stardust-agent/raw/main/examples/demos/demo_entrepreneurship_training.docx) · 商业模式画布、专利壁垒、甘特进度 |
+| 新手科研 | [📄 院级科研立项申请书](https://github.com/cuic19053-hue/stardust-agent/raw/main/examples/demos/demo_college_research.docx) · 16 栏目标准公文表格体 |
+| 校级科研 | [📄 校级科研立项申报书](https://github.com/cuic19053-hue/stardust-agent/raw/main/examples/demos/demo_university_research.docx) · 22 栏目、15+ 篇文献综述、数学公式规范 |
+| 综合评优 | [📄 优秀毕业生申报书](https://github.com/cuic19053-hue/stardust-agent/raw/main/examples/demos/demo_outstanding_graduate.docx) · 四年成长叙事、五维度量化实绩 |
+| 公派留学 | [📄 CSC 公派留学申请书](https://github.com/cuic19053-hue/stardust-agent/raw/main/examples/demos/demo_csc_scholarship.docx) · 研修计划可行性、外导对接、归国承诺 |
 
 ---
 
@@ -164,7 +164,7 @@
 为了解决这些痛点，我们设计了完整的 Agent 协同与质量闭环：
 
 <div align="center">
-  <img src="https://cdn.jsdelivr.net/gh/cuic19053-hue/awesome-student-ai-skills@main/assets/architecture.png" alt="系统技术架构图" width="420" />
+  <img src="https://cdn.jsdelivr.net/gh/cuic19053-hue/stardust-agent@main/assets/architecture.png" alt="系统技术架构图" width="420" />
 </div>
 
 ```mermaid
@@ -321,7 +321,7 @@ python subskills/national-scholarship/build.py \
 <summary><b>📁 项目结构</b></summary>
 
 ```
-awesome-student-ai-skills/
+stardust-agent/
 ├── subskills/               # 35 个赛道 skill（核心资产）
 │   ├── innovation-research/SKILL.md    # 大创 · 创新训练
 │   ├── national-scholarship/SKILL.md   # 国家奖学金
@@ -361,7 +361,7 @@ awesome-student-ai-skills/
 - 🤝 **深度合作 / 1v1**：立项逻辑链重构、技术路线图、商业计划书漏洞诊断、赛事辅导
 
 <div align="center">
-  <img src="https://cdn.jsdelivr.net/gh/cuic19053-hue/awesome-student-ai-skills@main/assets/contact_qr.png" width="200" alt="作者微信二维码">
+  <img src="https://cdn.jsdelivr.net/gh/cuic19053-hue/stardust-agent@main/assets/contact_qr.png" width="200" alt="作者微信二维码">
   <p>👉 扫码加微信（进群备注 <b>进群</b> ｜ 合作私聊 <b>合作+具体需求</b>）</p>
 </div>
 
@@ -415,7 +415,7 @@ MIT License —— 随便用、随便改，但请保留原作者署名和免责�
 
 ## 📈 Star History
 
-[![Star History Chart](https://api.star-history.com/svg?repos=cuic19053-hue/awesome-student-ai-skills&type=Date)](https://star-history.com/#cuic19053-hue/awesome-student-ai-skills&Date)
+[![Star History Chart](https://api.star-history.com/svg?repos=cuic19053-hue/stardust-agent&type=Date)](https://star-history.com/#cuic19053-hue/stardust-agent&Date)
 
 ---
 

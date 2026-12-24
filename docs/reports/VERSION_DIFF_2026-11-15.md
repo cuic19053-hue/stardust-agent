@@ -79,7 +79,7 @@
 
 | 旧版 | 新版 |
 |---|---|
-| 标题「Awesome Student AI Skills」 | 标题「**Stardust Agent｜大学生申报材料一站式工作台**」 |
+| 标题「Stardust Agent」 | 标题「**Stardust Agent｜大学生申报材料一站式工作台**」 |
 | 主打「35 个 Skill · 下载 docx 样例」 | 主打「上传材料 → Agent 检索 → 起草 → 导出 Word」 |
 | 「源自挑战杯国赛真实打磨，抖音 8,000+ 赞」 | 删除营销数据，改为可复现的工具调用示例 |
 | 表格罗列 10 份样例下载 | 改为「跟着一次工具调用读代码」+ 工程问题对照表 |
@@ -144,7 +144,7 @@
 ## 四、复现命令
 
 ```bash
-cd awesome-student-ai-skills
+cd stardust-agent
 
 # 1. 拉取最新版
 git fetch --all --prune

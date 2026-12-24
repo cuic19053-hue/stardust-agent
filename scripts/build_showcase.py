@@ -112,7 +112,7 @@ def build():
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>成果示例 · Awesome Student AI Skills</title>
+<title>成果示例 · Stardust Agent</title>
 <style>
   :root {{
     --ink:#111827; --sub:#6B7280; --line:#E5E7EB; --bg:#FFFFFF;
@@ -250,7 +250,7 @@ def build():
         </p>
         <div class="cta">
           <a class="btn btn-primary" href="https://agent.stardust.website">在线试试 →</a>
-          <a class="btn btn-ghost" href="https://github.com/cuic19053-hue/awesome-student-ai-skills">查看仓库</a>
+          <a class="btn btn-ghost" href="https://github.com/cuic19053-hue/stardust-agent">查看仓库</a>
         </div>
       </div>
       <div class="hero-art">
@@ -310,7 +310,7 @@ def build():
 
 <div class="wrap">
   <footer>
-    <a href="https://github.com/cuic19053-hue/awesome-student-ai-skills">Awesome Student AI Skills</a>
+    <a href="https://github.com/cuic19053-hue/stardust-agent">Stardust Agent</a>
     　·　MIT License　·　配图由 Python 代码渲染 + AI 插画生成
   </footer>
 </div>

@@ -47,3 +47,11 @@ def test_text_locations_match_original_file_lines(filename, newline, source_line
     assert extraction.text == expected_text
     assert extraction.status == "ready"
     assert extraction.warning == ""
+
+
+def test_confirmation_limit_accounts_for_location_labels_without_truncating():
+    exact = extract_file("notice.txt", b"A" * 199_994)
+    assert len(exact.text) == 200_000 and exact.status == "ready"
+    over = extract_file("notice.txt", b"A" * 199_994 + b"Z")
+    assert over.text == exact.text + "Z"
+    assert over.status == "needs_review" and "200,000" in over.warning

@@ -9,7 +9,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from .documents import MAX_UPLOAD_BYTES, extract_file
+from .documents import MAX_REVIEW_CHARS, MAX_UPLOAD_BYTES, extract_file
 from .private_embeddings import CloudPrivateEmbedder, private_embedding_consent, private_embedding_project
 from .retrieval import ProjectRetriever
 
@@ -64,7 +64,7 @@ def official_preview(payload: OfficialPreviewInput):
 
 class IndexInput(BaseModel):
     project_id: str = Field(pattern="^[a-f0-9]{32}$")
-    text: str = Field(min_length=1, max_length=200_000)
+    text: str = Field(min_length=1, max_length=MAX_REVIEW_CHARS)
     allow_private_embeddings: bool = False
 
 

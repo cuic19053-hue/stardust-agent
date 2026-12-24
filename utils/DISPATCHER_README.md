@@ -1,7 +1,7 @@
 # Dispatcher 使用说明 (DISPATCHER_README)
 
 > 模块：`utils/dispatcher.py`
-> 项目：`awesome-student-ai-skills`
+> 项目：`stardust-agent`
 > 版本：v2.0（T40 引入）
 > 最后更新：2025-05-20
 > 覆盖子 skill 数：35 个，分为 9 大类
@@ -28,7 +28,7 @@
 ## 2. 文件位置约定
 
 ```
-awesome-student-ai-skills/
+stardust-agent/
 ├── index.json              ← 机器可读索引（30 个子 skill 元数据）
 ├── version.json            ← 项目版本元数据（v2.0 / 总行数 45024）
 ├── SKILL.md                ← 父 skill 说明

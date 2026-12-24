@@ -25,7 +25,7 @@
 
 退出码：0 达标 / 1 未达标（有 FAIL，或 --strict 下有 WARN）
 
-作者：awesome-student-ai-skills
+作者：stardust-agent
 版本：1.0.0
 """
 

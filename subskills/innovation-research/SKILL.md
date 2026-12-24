@@ -1094,7 +1094,7 @@ MIT License
 
 ## 十八、联系与反馈
 
-- 项目根目录：`/home/z/my-project/skills/awesome-student-ai-skills/`
+- 项目根目录：`/home/z/my-project/skills/stardust-agent/`
 - 本 skill 目录：`subskills/innovation_research/`
 - 案例分析报告：`CASE_ANALYSIS.md`
 - 示例申报书：`/tmp/pdf_analysis/case1.txt`（28 页本地示例，非公开案例）

@@ -103,7 +103,7 @@
 ## 每个 skill 的改造流程
 
 ```bash
-cd "/Users/anna/Desktop/agentskill 大创/awesome-student-ai-skills"
+cd "/Users/anna/Desktop/agentskill 大创/stardust-agent"
 
 # 1. 找出该 skill 的虚构数据
 grep -n "井冈山\|消防无人机\|某村\|XX 学院\|张三" subskills/<id>/SKILL.md

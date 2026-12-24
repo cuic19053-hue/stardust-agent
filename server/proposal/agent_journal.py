@@ -402,6 +402,15 @@ class TurnStore:
         if project_id != self.journal.project_id:
             return []
         rows = self.journal.store.search_project_chunks(project_id, *args)
+        return self._verified_rows(project_id, rows)
+
+    def confirmed_pdf_window(self, project_id, document_id, number):
+        if project_id != self.journal.project_id or self.version != 2:
+            return []
+        rows = self.journal.store.confirmed_pdf_window(project_id, document_id, number)
+        return self._verified_rows(project_id, rows)
+
+    def _verified_rows(self, project_id, rows):
         self._verify_index(project_id, self.journal.store.confirmed_chunk_ids(project_id))
         ids = set(self.journal.snapshot["chunks"])
         if any(row["id"] not in ids for row in rows):

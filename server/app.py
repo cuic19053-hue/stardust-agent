@@ -53,7 +53,7 @@ from proposal.agent import (DEFINITE_HTTP_REJECTIONS, LOCAL_MODEL_TIMEOUT_MESSAG
 from proposal.agent_journal import JournalConflict
 from proposal.document_selection import document_removal_fields
 from proposal.notice_citations import document_citation
-from proposal.documents import ALLOWED_EXTENSIONS, MAX_UPLOAD_BYTES, Extraction, extract_file
+from proposal.documents import ALLOWED_EXTENSIONS, MAX_REVIEW_CHARS, MAX_UPLOAD_BYTES, Extraction, extract_file
 from proposal.export_api import register_export_api
 from proposal import fact_updates, observability, student_intake_workbench as intake
 from proposal.ops_api import register_ops_api
@@ -215,7 +215,7 @@ class GenerateImageInput(BaseModel):
 
 class ConfirmDocument(BaseModel):
     confirmed: bool
-    corrected_text: str | None = Field(default=None, max_length=200000)
+    corrected_text: str | None = Field(default=None, max_length=MAX_REVIEW_CHARS)
     expected_revision: int | None = Field(default=None, ge=0)
 
 

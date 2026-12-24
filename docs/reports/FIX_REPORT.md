@@ -1,12 +1,12 @@
-# awesome-student-ai-skills 综合审计缺陷修复与验收报告
+# stardust-agent 综合审计缺陷修复与验收报告
 
 | 指标 | 说明 |
 | :--- | :--- |
-| **项目名称** | `awesome-student-ai-skills` |
-| **仓库地址** | [cuic19053-hue/awesome-student-ai-skills](https://github.com/cuic19053-hue/awesome-student-ai-skills) |
+| **项目名称** | `stardust-agent` |
+| **仓库地址** | [cuic19053-hue/stardust-agent](https://github.com/cuic19053-hue/stardust-agent) |
 | **仓库所有者** | `cuic19053-hue` |
 | **报告日期** | 2026-10-07 |
-| **对应 PR** | [PR #9: fix: 综合修复并验收 5 项审计问题 (#4, #5, #6, #7, #8)](https://github.com/cuic19053-hue/awesome-student-ai-skills/pull/9) |
+| **对应 PR** | [PR #9: fix: 综合修复并验收 5 项审计问题 (#4, #5, #6, #7, #8)](https://github.com/cuic19053-hue/stardust-agent/pull/9) |
 | **合并状态** | **MERGED**（已完成代码 Review 并自动合并入 `main` 分支） |
 | **关闭 Issue** | #4, #5, #6, #7, #8（共 5 项已全部联动关闭） |
 
@@ -20,11 +20,11 @@
 
 | Issue | 严重级别 | 缺陷类型 | 影响模块 | 修复与验收状态 |
 | :--- | :---: | :--- | :--- | :---: |
-| **[#4](https://github.com/cuic19053-hue/awesome-student-ai-skills/issues/4)** | **P0 (阻断)** | Windows GBK 编码下 31 个 `build.py` 抛出 `UnicodeEncodeError` 崩溃 | `subskills/*/build.py` (35个脚本) | **已修复 / 100% 验收通过** |
-| **[#5](https://github.com/cuic19053-hue/awesome-student-ai-skills/issues/5)** | **P0 (合规)** | 奖助学金金额与分档规则滞后，不符合财教〔2024〕181号国家新规 | `national-scholarship`, `motivation-scholarship`, `grant-application`, `index.json` | **已修复 / 100% 验收通过** |
-| **[#6](https://github.com/cuic19053-hue/awesome-student-ai-skills/issues/6)** | **P1 (核心)** | 根路由推荐命令 `--query` 报错，交互决策树遗漏 3 个赛道 | `utils/dispatcher.py` | **已修复 / 100% 验收通过** |
-| **[#7](https://github.com/cuic19053-hue/awesome-student-ai-skills/issues/7)** | **P1 (核心)** | `figgen` 渲染 DAG 流程图并行节点宽度固定，导致重叠并裁切 | `utils/figgen.py`, `tests/test_figgen.py` | **已修复 / 100% 验收通过** |
-| **[#8](https://github.com/cuic19053-hue/awesome-student-ai-skills/issues/8)** | **P2 (规范)** | 35 个子技能命名含下划线、顶层含非规范字段，无法通过参考校验 | `subskills/*` 目录与 `SKILL.md` frontmatter, `skills-ref` 门禁 | **已修复 / 100% 验收通过** |
+| **[#4](https://github.com/cuic19053-hue/stardust-agent/issues/4)** | **P0 (阻断)** | Windows GBK 编码下 31 个 `build.py` 抛出 `UnicodeEncodeError` 崩溃 | `subskills/*/build.py` (35个脚本) | **已修复 / 100% 验收通过** |
+| **[#5](https://github.com/cuic19053-hue/stardust-agent/issues/5)** | **P0 (合规)** | 奖助学金金额与分档规则滞后，不符合财教〔2024〕181号国家新规 | `national-scholarship`, `motivation-scholarship`, `grant-application`, `index.json` | **已修复 / 100% 验收通过** |
+| **[#6](https://github.com/cuic19053-hue/stardust-agent/issues/6)** | **P1 (核心)** | 根路由推荐命令 `--query` 报错，交互决策树遗漏 3 个赛道 | `utils/dispatcher.py` | **已修复 / 100% 验收通过** |
+| **[#7](https://github.com/cuic19053-hue/stardust-agent/issues/7)** | **P1 (核心)** | `figgen` 渲染 DAG 流程图并行节点宽度固定，导致重叠并裁切 | `utils/figgen.py`, `tests/test_figgen.py` | **已修复 / 100% 验收通过** |
+| **[#8](https://github.com/cuic19053-hue/stardust-agent/issues/8)** | **P2 (规范)** | 35 个子技能命名含下划线、顶层含非规范字段，无法通过参考校验 | `subskills/*` 目录与 `SKILL.md` frontmatter, `skills-ref` 门禁 | **已修复 / 100% 验收通过** |
 
 ---
 
@@ -116,7 +116,7 @@
 
 ```bash
 # 1. pytest 全量测试（包含新增的 GBK 编码测试、政策 181 校验、figgen DAG 并行测试、skills-ref 规范校验）
-/Users/mac/.zcode/venvs/awesome-student-ai-skills/bin/pytest -v
+/Users/mac/.zcode/venvs/stardust-agent/bin/pytest -v
 ```
 
 **测试执行输出**：
