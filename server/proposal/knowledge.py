@@ -26,7 +26,7 @@ FIXTURE = ROOT / "server/evals/fixtures/innovation_research/seu_2026/rules.json"
 OFFICIAL_MANIFEST = ROOT / "server/knowledge/official_sources.json"
 EXAMPLE_MANIFEST = ROOT / "server/knowledge/example_sources.json"
 EXAMPLE_ROOT = ROOT / "server/knowledge/approved_examples"
-REPO_URL = "https://github.com/cuic19053-hue/awesome-student-ai-skills/blob/main/"
+REPO_URL = "https://github.com/cuic19053-hue/stardust-agent/blob/main/"
 
 
 def _sha(data: bytes) -> str:

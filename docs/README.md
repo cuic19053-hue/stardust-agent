@@ -1,6 +1,6 @@
 # 文档与设计规范中心
 
-本目录归档 awesome-student-ai-skills 的系统架构设计、Prompt 体系、模板及历史报告。
+本目录归档 stardust-agent 的系统架构设计、Prompt 体系、模板及历史报告。
 
 ## 目录索引
 

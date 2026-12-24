@@ -1,7 +1,7 @@
 # PDF 输出共享模块使用说明
 
 > 模块路径：`utils/pdf_export.py`
-> 适用范围：awesome-student-ai-skills 全部 22+ 子 skill
+> 适用范围：stardust-agent 全部 22+ 子 skill
 > 版本：1.0.0（T36 引入）
 
 ## 1. 设计目标
@@ -120,7 +120,7 @@ set_pdf_metadata(
     author="张三",
     subject="2024001 / 计算机学院",
     keywords="国家奖学金,2025",
-    creator="awesome-student-ai-skills skill",
+    creator="stardust-agent skill",
 )
 ```
 

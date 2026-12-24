@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-awesome-student-ai-skills · Model Context Protocol (MCP) Server
+stardust-agent · Model Context Protocol (MCP) Server
 ==============================================================
+
+Compatibility entry point. New integrations should use `server/mcp_server.py`
+for the current proposal-workbench tools. This file remains available for
+clients that still import the original root module.
 
 将 35 个高校学生申报材料 AI Skills（大创、挑战杯、互联网+、国奖、保研等）
 封装为标准 MCP 工具，供 Codex、Claude Code、Cursor 等 AI Agent 客户端调用。
@@ -54,7 +58,7 @@ if str(UTILS_DIR) not in sys.path:
 
 from utils.dispatcher import Dispatcher
 
-server = ServerClass("awesome-student-ai-skills")
+server = ServerClass("stardust-agent")
 _dispatcher = Dispatcher()
 
 

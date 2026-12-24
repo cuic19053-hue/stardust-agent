@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-docx_common.py — awesome-student-ai-skills 共享组件库
+docx_common.py — stardust-agent 共享组件库
 ====================================================
 
 为 22+ 个子 skill 的 build.py 提供统一的 docx 生成基础能力，

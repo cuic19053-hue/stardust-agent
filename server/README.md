@@ -1,6 +1,6 @@
 # 大学生申报材料 Agent（本机测试版）
 
-这是 Skills 仓库上的本地优先网页 Agent。工作台目录包含仓库中的 35 个 Skill，支持自然语言自动路由和手动选赛道；对话、资料确认、逐章编辑、校验与 Word 草稿导出复用同一套工作流。模型默认使用 Ollama，也可在“模型配置”中选择用户自备的 OpenAI Chat Completions 兼容 API。
+这是 Stardust Agent 的本地优先网页工作台。工作台目录包含仓库中的 35 个 Skill，支持自然语言自动路由和手动选赛道；对话、资料确认、逐章编辑、校验与 Word 草稿导出复用同一套工作流。模型默认使用 Ollama，也可在“模型配置”中选择用户自备的 OpenAI Chat Completions 兼容 API。各赛道的实际支持边界见[赛道支持矩阵](../docs/SUPPORT_MATRIX.md)。
 
 ## 对话草稿保存与导出
 

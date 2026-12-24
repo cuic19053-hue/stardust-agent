@@ -15,7 +15,7 @@ metadata:
   - 大学奖学金申请书
   - 学校奖学金
   version: '1.0'
-  author: awesome-student-ai-skills
+  author: stardust-agent
   output: docx
 ---
 

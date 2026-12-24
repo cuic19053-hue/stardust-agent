@@ -3,7 +3,7 @@ name: selected-graduate
 description: "生成「选调生」报名与推荐材料 docx。用于应届生报考各省选调生（定向/非定向）需提交报名表、个人陈述与组织推荐材料时。侧重政治面貌、学生干部经历、基层服务意愿与在校表现。（EN: selected graduate cadre application）"
 metadata:
   version: 1.0.0
-  category: awesome-student-ai-skills/subskills
+  category: stardust-agent/subskills
   subcategory: 毕业去向类 / 公职方向
   target: 选调生申请书 docx 生成器
   triggers:

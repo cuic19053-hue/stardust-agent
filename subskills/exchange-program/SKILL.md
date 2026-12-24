@@ -3,7 +3,7 @@ name: exchange-program
 description: "生成「校际交换/公派留学」申请材料 docx。用于申请校际交换生、联合培养或短期访学项目时。四维度结构（学术匹配/语言能力/跨文化适应/职业规划），三档字数。与 CSC 公派不同：本项面向校际协议项目，非国家留学基金委资助。（EN: exchange program application）"
 metadata:
   version: 1.0.0
-  category: awesome-student-ai-skills/subskills
+  category: stardust-agent/subskills
   subcategory: 交流类
   target: 交流项目申请书 docx 生成器
   triggers:

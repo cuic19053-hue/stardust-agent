@@ -1,9 +1,9 @@
 ---
-name: awesome-student-ai-skills
+name: stardust-agent
 description: "35 个大学生竞赛与立项 AI Skill 集合 | 覆盖大创/挑战杯/互联网+/国家级项目/答辩模拟等 | 零门槛即用 | Agent Skills 标准"
 ---
 
-# awesome-student-ai-skills（路由 v2.0）
+# stardust-agent（路由 v2.0）
 
 本 skill 是 **路由入口**，不直接生成申报书。它的职责是：识别用户要写哪一类申报书，然后分流到对应的 35 个子 skill 之一。
 
