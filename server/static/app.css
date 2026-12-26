@@ -3043,6 +3043,8 @@ button[type="submit"]:active,
 .recharge-dialog {
   width: 90%;
   max-width: 600px;
+  max-height: min(90vh, 820px);
+  overflow-y: auto;
   background: #ffffff;
   border: 1px solid var(--border-light);
   border-radius: var(--radius-lg);
@@ -3059,6 +3061,68 @@ button[type="submit"]:active,
   border-radius: var(--radius-md);
   padding: 16px 20px;
   margin: 16px 0 20px;
+}
+.purchase-options {
+  margin: 0 0 22px;
+}
+.purchase-options-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.purchase-options-head h3 {
+  margin: 0;
+  color: var(--text-heading);
+  font-size: 14px;
+}
+.purchase-options-head span {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.purchase-option-list {
+  border-top: 1px solid var(--border-light);
+}
+.purchase-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 15px 0;
+  border-bottom: 1px solid var(--border-light);
+}
+.purchase-option-copy h4 {
+  margin: 0 0 5px;
+  color: var(--text-heading);
+  font-size: 14px;
+}
+.purchase-option-copy p {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.purchase-option-action {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 12px;
+}
+.purchase-option-action strong {
+  color: var(--text-heading);
+  font-size: 16px;
+  white-space: nowrap;
+}
+.purchase-status {
+  margin: 10px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+@media (max-width: 480px) {
+  .purchase-option { align-items: flex-start; flex-direction: column; gap: 10px; }
+  .purchase-option-action { width: 100%; justify-content: space-between; }
 }
 .balance-meta {
   display: flex;

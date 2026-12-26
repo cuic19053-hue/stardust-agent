@@ -5,13 +5,16 @@ import urllib.request
 from pathlib import Path
 
 import httpx
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 
 import material_worker
 
 
-def test_cloud_worker_relays_openai_body_and_settles_only_after_response(monkeypatch):
+@pytest.mark.parametrize("relay_model, expected", [(None, "deepseek-v4-flash"),
+                                                   ("deepseek-v4.1-flash", "deepseek-v4.1-flash")])
+def test_cloud_worker_relays_openai_body_and_settles_only_after_response(monkeypatch, relay_model, expected):
     queue = material_worker.CloudQueue.__new__(material_worker.CloudQueue)
     queue.secret = "private-worker-capability"
     job = {"id": "a" * 32, "lease": "b" * 32}
@@ -20,9 +23,12 @@ def test_cloud_worker_relays_openai_body_and_settles_only_after_response(monkeyp
     def fake_request(path, job_arg, body, *, timeout):
         calls.append((path, job_arg, body, timeout))
         if path.endswith("/model"):
+            headers = {"X-Material-Usage-Request-ID": "o2x1_" + "c" * 32}
+            if relay_model:
+                headers["X-Material-Usage-Model"] = relay_model
             return httpx.Response(
                 200,
-                headers={"X-Material-Usage-Request-ID": "o2x1_" + "c" * 32},
+                headers=headers,
                 json={"choices": [{"message": {"role": "assistant", "content": "ok"}}]},
             )
         return httpx.Response(200, json={"settled": True})
@@ -43,7 +49,7 @@ def test_cloud_worker_relays_openai_body_and_settles_only_after_response(monkeyp
     assert calls[1][0] == "/api/material/internal/settle"
     assert calls[1][2] == {
         "request_id": "o2x1_" + "c" * 32,
-        "model": "deepseek-v4-flash",
+        "model": expected,
     }
 
 

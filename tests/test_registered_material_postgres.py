@@ -243,3 +243,46 @@ def test_material_meter_upgrade_preserves_inflight_hold_and_worker_lifecycle(pre
     request = "o2x1_" + uuid.uuid4().hex
     assert worker(run, "reserve", legacy, request_id=request, **model)["status"] == "reserved"
     assert worker(run, "refund", legacy, request_id=request, reason="provider_failed")["status"] == "refunded"
+
+
+def test_flash_v41_migration_preserves_old_holds_and_scoped_permissions(previous_release):
+    run = previous_release
+    for name in ("20261113090000_workbench_model_interactions.sql",
+                 "20261122083113_restore_worker_interaction_capability.sql"):
+        run((MIGRATIONS / name).read_text())
+    run(SCOPE)
+    for suffix in ("workbench_backend_capability", "workbench_free_chats_policy",
+                   "workbench_nonblocking_reconciliation", "workbench_direct_fallback", "java_user_meter_capability"):
+        run(next(MIGRATIONS.glob("*_" + suffix + ".sql")).read_text())
+    run((MIGRATIONS / "20261205023500_java_material_worker_meter.sql").read_text())
+    run(f"select workbench_grant_payment_credits('{UID}','flash-fixture',1000000)")
+    run("""update projects set state_json='{"skill_id":"challenge-cup","outline_confirmed":true}',
+           outline_json='[{"id":"abstract"}]' where id='p'""")
+    hardened_call(run, "submit", new_task(run, "challenge-cup", "flash-upgrade"))
+    job = worker(run, "claim")
+    def meter(action, request, *, ok=True, **extra):
+        data = json.dumps({"id": job["id"], "lease": job["lease"], "request_id": request, **extra})
+        output = run(f"set role anon; select public.material_java_worker_meter('worker-test-secret','{JAVA}',"
+                     f"'{action}','{data}')", ok=ok)
+        return json.loads(output) if output else None
+    old = "o2x1_" + uuid.uuid4().hex
+    assert meter("reserve", old, model="deepseek-v4-flash", api_key_id=17)["status"] == "reserved"
+    new = "o2x1_" + uuid.uuid4().hex
+    meter("reserve", new, model="deepseek-v4.1-flash", api_key_id=17, ok=False)
+    acl_before = run("select proacl::text from pg_proc where oid='material_private.java_worker_meter(text,text,text,jsonb)'::regprocedure")
+    definition = run("select pg_get_functiondef('material_private.java_worker_meter(text,text,text,jsonb)'::regprocedure)")
+    drifted = definition.replace("and model='deepseek-v4-flash') or", "and model='unexpected') or")
+    assert drifted != definition
+    run(drifted)
+    migration = next(MIGRATIONS.glob("*_add_flash_v41_metering.sql")).read_text()
+    run(migration, ok=False)
+    assert "deepseek-v4.1-flash" not in run("select prosrc from pg_proc where oid='material_private.worker_rpc(text,text,jsonb)'::regprocedure")
+    run(definition)
+    run(migration)
+    assert run("select proacl::text from pg_proc where oid='material_private.java_worker_meter(text,text,text,jsonb)'::regprocedure") == acl_before
+    assert meter("settle", old, amount=1234, provider_id="old_receipt")["status"] == "settled"
+    assert meter("reserve", new, model="deepseek-v4.1-flash", api_key_id=17)["status"] == "reserved"
+    run(f"set role anon; select material_private.record_model_interaction('worker-test-secret','{job['id']}',"
+        f"'{job['lease']}','{new}','deepseek-v4.1-flash','input','','started',null)")
+    meter("reserve", "o2x1_" + uuid.uuid4().hex, model="gpt-image-2", api_key_id=17, ok=False)
+    assert meter("settle", new, amount=1234, provider_id="new_receipt")["status"] == "settled"

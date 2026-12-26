@@ -45,7 +45,7 @@ class CloudUserMeter {
             }
             case "reserve" -> {
                 fields(args, "proof", "request_id", "api_key_id", "model", "reserved_micro_cny");
-                String model = match(args, "model", "deepseek-v4-flash|gpt-image-2");
+                String model = match(args, "model", "deepseek-v4(?:\\.1)?-flash|gpt-image-2");
                 long hold = model.equals("gpt-image-2") ? 2_000_000 : 200_000;
                 require(number(args, "reserved_micro_cny", 1) == hold);
                 params.put("p_user_id", owner).put("p_model", model).put("p_reserved_micro_cny", hold)

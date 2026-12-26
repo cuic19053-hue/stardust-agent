@@ -176,6 +176,9 @@ class MaterialWorkerMeterStore:
             "settle", request_id=request_id, amount=amount, provider_id=provider_id
         )
 
+    def get_workbench_usage_event(self, request_id):
+        return None
+
     def refund_workbench_usage(self, request_id, reason="provider_error"):
         return self.bridge.worker_rpc("refund", request_id=request_id, reason=reason)
 

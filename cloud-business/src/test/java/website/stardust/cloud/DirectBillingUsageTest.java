@@ -94,6 +94,17 @@ class DirectBillingUsageTest {
         assertThat(receipts.inspect(id,9).path("status").asText()).isEqualTo("incomplete_scan");
     }
 
+    @Test void newFlashModelKeepsTheExistingVerifiedTariff() {
+        var row = json.createObjectNode().put("input_tokens",10000).put("output_tokens",10000)
+            .put("cache_read_tokens",0).put("input_cost",".02").put("output_cost",".08")
+            .put("cache_read_cost","0").put("total_cost",".10");
+        assertThat(DirectBillingReceipts.charge(row,"deepseek-v4.1-flash","o2x1_"))
+            .isEqualTo(DirectBillingReceipts.charge(row,"deepseek-v4-flash","o2x1_"));
+        row.put("total_cost",".99");
+        assertThatThrownBy(() -> DirectBillingReceipts.charge(row,"deepseek-v4.1-flash","o2x1_"))
+            .isInstanceOf(IllegalArgumentException.class);
+    }
+
     @Test void schedulerChecksCapabilityAndDatabaseFenceBeforeClaiming() throws Exception {
         mvc.perform(post("/api/admin/reconcile-usage").header("x-billing-scheduler-signature","invalid"))
                 .andExpect(status().isForbidden());

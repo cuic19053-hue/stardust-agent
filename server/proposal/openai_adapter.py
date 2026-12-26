@@ -58,7 +58,7 @@ def build_request(payload: dict[str, Any], *, default_model: str, stream: bool,
     model = str(payload.get("model") or default_model)
     body: dict[str, Any] = {"model": model, "messages": convert_messages(payload.get("messages", [])),
                             "stream": stream}
-    if platform_transport and model == "deepseek-v4-flash":
+    if platform_transport and model in {"deepseek-v4-flash", "deepseek-v4.1-flash"}:
         body["thinking"] = {"type": "disabled"}
     if payload.get("tools"):
         body["tools"] = payload["tools"]

@@ -72,7 +72,7 @@ class DirectBillingReceipts {
         if (!row.path("api_key_id").isIntegralNumber() || !row.get("api_key_id").canConvertToLong()
                 || row.get("api_key_id").longValue() != key) return status("ownership_mismatch");
         String model = row.path("model").asText("");
-        if (!Set.of("deepseek-v4-flash", "gpt-image-2").contains(model)) return status("unsupported_model");
+        if (!Set.of("deepseek-v4-flash", "deepseek-v4.1-flash", "gpt-image-2").contains(model)) return status("unsupported_model");
         ObjectNode result = instance.objectNode().put("model", model);
         ObjectNode sample = result.putObject("numeric_usage");
         for (String field : FIELDS) {
@@ -112,7 +112,7 @@ class DirectBillingReceipts {
                         || row.has("cache_read_tokens") && count(row,"cache_read_tokens") != 0) throw new IllegalArgumentException();
                 micro = BigDecimal.valueOf(input).multiply(BigDecimal.valueOf(5))
                         .add(BigDecimal.valueOf(output).multiply(BigDecimal.valueOf(30))).multiply(new BigDecimal("6.705025"));
-            } else if ("deepseek-v4-flash".equals(model)) {
+            } else if ("deepseek-v4-flash".equals(model) || "deepseek-v4.1-flash".equals(model)) {
                 micro = flash(row, input, output, count(row,"cache_read_tokens"));
             } else throw new IllegalArgumentException();
             micro = micro.multiply(request.startsWith("o2x1_") ? BigDecimal.valueOf(2) : new BigDecimal("0.9"));

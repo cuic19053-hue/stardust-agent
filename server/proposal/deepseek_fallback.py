@@ -15,7 +15,7 @@ PRIMARY_TIMEOUT = 22
 
 
 def configured_key(model, platform):
-    if platform and model == "deepseek-v4-flash":
+    if platform and model in {"deepseek-v4-flash", "deepseek-v4.1-flash"}:
         return os.environ.get("DEEPSEEK_REVIEW_FALLBACK_KEY", "").strip()
     return ""
 

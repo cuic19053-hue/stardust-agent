@@ -112,14 +112,15 @@ def test_official_image_standard_token_prices_and_fixed_fx():
         official_v1_charge(row, "gpt-image-2")
 
 
-def test_official_deepseek_off_peak_and_tariff_validation():
+@pytest.mark.parametrize("model", ["deepseek-v4-flash", "deepseek-v4.1-flash"])
+def test_official_deepseek_off_peak_and_tariff_validation(model):
     row = {"input_tokens": 10000, "output_tokens": 10000, "cache_read_tokens": 10000,
            "input_cost": ".01", "output_cost": ".04", "cache_read_cost": ".0002",
            "total_cost": ".0502"}
-    assert official_v1_charge(row, "deepseek-v4-flash") == 45180
+    assert official_v1_charge(row, model) == 45180
     row["total_cost"] = ".1"
     with pytest.raises(ValueError, match="tariff"):
-        official_v1_charge(row, "deepseek-v4-flash")
+        official_v1_charge(row, model)
 
 
 @pytest.mark.parametrize("value", [None, -1, 1.5, True, "1000"])

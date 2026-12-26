@@ -1898,6 +1898,14 @@ class Store:
             ).fetchall()
             return [dict(row) for row in rows]
 
+    def get_workbench_usage_event(self, request_id: str) -> dict[str, Any] | None:
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT request_id,model,reserved_micro_cny FROM workbench_usage_events WHERE request_id = ?",
+                (request_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
     def refund_workbench_usage(self, request_id: str, reason: str = "provider_error") -> dict[str, Any]:
         now = utc_now()
         with self.connect() as db:

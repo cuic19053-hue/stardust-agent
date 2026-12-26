@@ -356,6 +356,7 @@ def test_image_gateway_errors_distinguish_uncertain_outcome_from_rejection(tmp_p
     store.grant_workbench_payment_credits("alice", "image-test-payment", 5000000)
     monkeypatch.setenv("WOPALLY_MODEL_BASE_URL", "https://api.wopally.cn/v1")
     monkeypatch.setenv("WOPALLY_WORKBENCH_API_KEY", "test-only")
+    monkeypatch.setenv("WOPALLY_WORKBENCH_API_KEY_ID", "692")
     def failure(request, **_kwargs):
         raise urllib.error.HTTPError(request.full_url, status, "failed", {}, io.BytesIO(b""))
     monkeypatch.setattr("proposal.workbench_images.wopally_urlopen", failure)
