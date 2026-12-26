@@ -241,6 +241,7 @@ class CloudReviewModel:
         meter = WorkbenchMeter(ReviewMeterStore(self.rpc), run["owner_id"],
                                int(os.environ["WOPALLY_WORKBENCH_API_KEY_ID"]), run["project_id"])
         meter.background_reconciliation = True
+        meter.flat_text_pricing = True
         # Bound settlement lookup without changing the site's billing policy.
         from .wopally_usage import WopallyUsage
         meter.usage = WopallyUsage(timeout=2, max_pages=1)

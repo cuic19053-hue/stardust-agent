@@ -128,7 +128,8 @@ def test_internal_proxy_is_closed_while_feature_flags_are_off(api, monkeypatch):
     assert response.status_code == 503
 
 
-def test_platform_model_proxy_preserves_confirmation_metering_and_no_secret_echo(api, monkeypatch):
+@pytest.mark.parametrize("model", ["deepseek-v4-flash", "deepseek-v4.1-flash"])
+def test_platform_model_proxy_preserves_confirmation_metering_and_no_secret_echo(api, monkeypatch, model):
     client, _, _ = api
     context = {
         "id": JOB_ID,
@@ -142,6 +143,7 @@ def test_platform_model_proxy_preserves_confirmation_metering_and_no_secret_echo
     monkeypatch.setenv("WOPALLY_MODEL_BASE_URL", "https://api.wopally.cn/v1")
     monkeypatch.setenv("WOPALLY_WORKBENCH_API_KEY", "test-only-provider-key")
     monkeypatch.setenv("WOPALLY_WORKBENCH_API_KEY_ID", "17")
+    monkeypatch.setenv("WORKBENCH_TEXT_MODEL", model)
     upstream_requests = []
 
     def fake_open(request, timeout=45):
@@ -167,10 +169,12 @@ def test_platform_model_proxy_preserves_confirmation_metering_and_no_secret_echo
     assert response.status_code == 200, response.text
     assert response.json()["choices"][0]["message"]["content"] == "已生成 sk-test1234567890123456"
     request_id = response.headers["x-material-usage-request-id"]
+    assert response.headers["x-material-usage-model"] == model
     assert request_id.startswith("o2x1_")
     assert upstream_requests[0].full_url == "https://api.wopally.cn/v1/chat/completions"
     assert upstream_requests[0].get_header("User-agent") == f"StardustWorkbench/{request_id}"
     assert json.loads(upstream_requests[0].data)["max_tokens"] == 2048
+    assert json.loads(upstream_requests[0].data)["model"] == model
     assert calls[0][0] == "reserve"
     records = [args for action, args in calls if action == 'record_model_interaction']
     assert [record['status'] for record in records] == ['started', 'completed']
@@ -378,6 +382,7 @@ def test_platform_image_proxy_uploads_using_job_scoped_signed_url(api, monkeypat
     monkeypatch.setattr(app, "SUPABASE_URL", "https://storage.example.supabase.co")
     monkeypatch.setattr(app, "_platform_bundle_ready", lambda **_: True)
     monkeypatch.setenv("WOPALLY_WORKBENCH_API_KEY_ID", "17")
+    monkeypatch.setenv("WOPALLY_WORKBENCH_API_KEY", "fixture-image-key")
     monkeypatch.setattr(app, "generate_image_deferred", lambda prompt, meter, **_: (
         b"\x89PNG\r\n\x1a\n" + b"generated-image",
         meter.reserve("gpt-image-2", 2_000_000),

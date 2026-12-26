@@ -5,6 +5,17 @@ import pytest
 
 import server.app  # Makes the proposal package importable.
 from proposal.openai_adapter import build_request, convert_messages
+from proposal.workbench_models import text_model
+
+
+def test_workbench_text_model_selection_is_allowlisted(monkeypatch):
+    monkeypatch.delenv("WORKBENCH_TEXT_MODEL", raising=False)
+    assert text_model() == "deepseek-v4-flash"
+    monkeypatch.setenv("WORKBENCH_TEXT_MODEL", "deepseek-v4.1-flash")
+    assert text_model() == "deepseek-v4.1-flash"
+    monkeypatch.setenv("WORKBENCH_TEXT_MODEL", "untrusted-model")
+    with pytest.raises(ValueError):
+        text_model()
 
 
 def test_missing_ids_still_match_two_same_name_tool_results():
@@ -38,11 +49,12 @@ def test_explicit_ids_and_out_of_order_results_are_preserved():
     assert [item["tool_call_id"] for item in result[1:]] == ["two", "one"]
 
 
-def test_streaming_and_nonstreaming_share_platform_request_options():
+@pytest.mark.parametrize("model", ["deepseek-v4-flash", "deepseek-v4.1-flash"])
+def test_streaming_and_nonstreaming_share_platform_request_options(model):
     payload = {"messages": [{"role": "user", "content": "开始"}],
                "tools": [{"type": "function", "function": {"name": "lookup"}}],
                "options": {"temperature": 0.2, "num_predict": 4096}}
-    kwargs = {"default_model": "deepseek-v4-flash", "platform_transport": True, "metered": False}
+    kwargs = {"default_model": model, "platform_transport": True, "metered": False}
     ordinary = build_request(payload, stream=False, **kwargs)
     streamed = build_request(payload, stream=True, **kwargs)
     assert {**ordinary, "stream": True} == streamed

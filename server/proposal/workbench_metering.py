@@ -10,6 +10,7 @@ from typing import Any
 
 from .wopally_usage import UsageUnavailable, WopallyUsage
 from .official_pricing import PRICE_VERSION, direct_flash_receipt
+from .flat_pricing import choose_chat_price_micro
 from . import observability as obs
 
 logger = logging.getLogger("proposal_agent.metering")
@@ -34,6 +35,11 @@ class WorkbenchMeter:
     # Each request records its price version in the ID so an old in-flight
     # request still settles at the price in effect when it was reserved.
     TEXT_HOLD_MICRO_CNY = 200_000
+    FLAT_TEXT_MODELS = {"deepseek-v4-flash", "deepseek-v4.1-flash"}
+
+    @staticmethod
+    def flat_text_enabled() -> bool:
+        return os.environ.get("WORKBENCH_FLAT_TEXT_PRICING", "").lower() == "true"
 
     def __init__(self, store: Any, user_id: str, api_key_id: int | None, project_id: str = ""):
         self.store = store
@@ -41,6 +47,7 @@ class WorkbenchMeter:
         self.api_key_id = api_key_id
         self.project_id = project_id
         self.record_interaction_text = True
+        self.flat_text_pricing = False
         self.background_reconciliation = (
             os.environ.get("BILLING_BACKGROUND_RECONCILIATION", "").lower() == "true"
         )
@@ -54,10 +61,14 @@ class WorkbenchMeter:
     def reserve(
         self, model: str, hold_micro_cny: int | None = None, *, input_text: str = ""
     ) -> str:
+        flat_text = self.flat_text_pricing and model in self.FLAT_TEXT_MODELS
+        if flat_text and hold_micro_cny is not None:
+            raise ValueError("固定文本计费不接受外部预留金额")
         request_id = f"{PRICE_VERSION}_{uuid.uuid4().hex}"
         self.store.reserve_workbench_usage(
             self.user_id, request_id, model,
-            hold_micro_cny or self.TEXT_HOLD_MICRO_CNY, self.api_key_id,
+            choose_chat_price_micro() if flat_text else hold_micro_cny or self.TEXT_HOLD_MICRO_CNY,
+            self.api_key_id,
         )
         if self.project_id and hasattr(self.store, "record_workbench_interaction"):
             try:
@@ -100,28 +111,41 @@ class WorkbenchMeter:
             except Exception:
                 logger.warning("Model interaction status could not be saved; request_id=%s", request_id)
 
-    def settle(self, request_id: str, model: str, *, alternate_key_id: int | None = None) -> dict[str, Any] | None:
-        found = None
-        attempts = 1 if self.background_reconciliation else 3
-        for attempt in range(attempts):
-            try:
-                found = self.usage.find(request_id, self.api_key_id, model)
-                if found is None and alternate_key_id is not None:
-                    found = self.usage.find(request_id, alternate_key_id, model)
-            except UsageUnavailable:
-                logger.warning("Provider usage delayed or unavailable; request_id=%s", request_id)
+    def settle(
+        self, request_id: str, model: str, *, alternate_key_id: int | None = None,
+        fixed_amount: bool = False,
+    ) -> dict[str, Any] | None:
+        if fixed_amount:
+            event = self.store.get_workbench_usage_event(request_id)
+            if not isinstance(event, dict) or event.get("model") != model:
+                obs.emit("billing.reconciliation_pending", stage="ledger_confirmation",
+                         status="pending", level="warning", usage_request_id=request_id,
+                         code="BILLING_LEDGER_UNAVAILABLE")
+                return None
+            amount = int(event["reserved_micro_cny"])
+            provider_id = ""
+        else:
+            found = None
+            attempts = 1 if self.background_reconciliation else 3
+            for attempt in range(attempts):
+                try:
+                    found = self.usage.find(request_id, self.api_key_id, model)
+                    if found is None and alternate_key_id is not None:
+                        found = self.usage.find(request_id, alternate_key_id, model)
+                except UsageUnavailable:
+                    logger.warning("Provider usage delayed or unavailable; request_id=%s", request_id)
+                    obs.emit("billing.reconciliation_pending", stage="provider_usage", status="pending",
+                             level="warning", usage_request_id=request_id, code="BILLING_RECONCILIATION_PENDING")
+                    return None  # Keep the hold until an authoritative record is recovered.
+                if found is not None:
+                    break
+                if attempt < attempts - 1:
+                    time.sleep(0.35)
+            if found is None:
                 obs.emit("billing.reconciliation_pending", stage="provider_usage", status="pending",
                          level="warning", usage_request_id=request_id, code="BILLING_RECONCILIATION_PENDING")
-                return None  # Keep the hold until an authoritative record is recovered.
-            if found is not None:
-                break
-            if attempt < attempts - 1:
-                time.sleep(0.35)
-        if found is None:
-            obs.emit("billing.reconciliation_pending", stage="provider_usage", status="pending",
-                     level="warning", usage_request_id=request_id, code="BILLING_RECONCILIATION_PENDING")
-            return None
-        amount, provider_id = found
+                return None
+            amount, provider_id = found
         try:
             result = self.store.settle_workbench_usage(request_id, amount, provider_id)
             if not isinstance(result, dict) or result.get("status") not in {"settled", "needs_review"}:

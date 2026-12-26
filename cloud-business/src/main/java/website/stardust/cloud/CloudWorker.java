@@ -116,7 +116,7 @@ class CloudWorker {
         fields(args, "id", "lease", "request_id", "model", "input_text", "output_text", "status", "error_code");
         ObjectNode params = scoped(capability(auth), args)
             .put("p_request_id", match(args, "request_id", USAGE_ID))
-            .put("p_model", match(args, "model", "deepseek-v4-flash|gpt-image-2"))
+            .put("p_model", match(args, "model", "deepseek-v4(?:\\.1)?-flash|gpt-image-2"))
             .put("p_input_text", text(args, "input_text", 0, 200000))
             .put("p_output_text", text(args, "output_text", 0, 200000))
             .put("p_status", match(args, "status", "started|completed|failed|unknown"));

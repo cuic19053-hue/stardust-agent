@@ -9,8 +9,38 @@ from server.proposal.billing_reconcile import run_once
 from server.proposal.official_pricing import direct_flash_receipt
 from server.proposal.storage import Store
 from server.proposal.workbench_metering import WorkbenchMeter
-from cloud_review_postgres_cases import BACKEND, WORKER, cloud_db, delivery, submit, worker
+from cloud_review_postgres_cases import BACKEND, WORKER, advance, cloud_db, delivery, submit, worker
 from test_material_postgres import UID, OTHER, ROOT, hardened_sql, hardened_submit, sql, worker as material_worker
+
+
+def test_new_review_model_migration_keeps_old_runs_and_acl(cloud_db):
+    db = cloud_db
+    old = submit(db, mode="model", key="old-review")
+    assert old["model"] == "deepseek-v4-flash"
+    signature = "review_private.user_api(text,jsonb,text)"
+    acl = db(f"select proacl::text from pg_proc where oid='{signature}'::regprocedure")
+    migration = next((ROOT / "supabase/migrations").glob("*_use_flash_v41_for_new_reviews.sql"))
+    db(migration.read_text())
+    assert db(f"select proacl::text from pg_proc where oid='{signature}'::regprocedure") == acl
+    assert db(f"select model from review_private.runs where id='{old['id']}'") == "deepseek-v4-flash"
+    new = submit(db, mode="model", key="new-review")
+    assert new["model"] == "deepseek-v4.1-flash"
+    from server.proposal.cloud_review import ReviewMeterStore
+    seen = []
+    def model_factory(rpc):
+        def call(run, _content, _schema):
+            selected = run["model"]
+            seen.append(selected)
+            meter = WorkbenchMeter(ReviewMeterStore(rpc), UID, 692, "p")
+            meter.usage.find = lambda *_: (1234, "synthetic_" + selected.replace(".", "_"))
+            request = meter.reserve(selected)
+            meter.complete_interaction(request, selected, '{"issues": []}')
+            meter.settle(request, selected)
+            return {"content": '{"issues": []}', "metrics": {"eval_count": 10}}
+        return call
+    assert advance(db, model_factory)["status"] == "completed"
+    assert seen == ["deepseek-v4-flash", "deepseek-v4.1-flash"]
+    assert db("select count(*) from workbench_usage_events where status='settled'") == "2"
 
 MODEL = "deepseek-v4-flash"
 OFFICIAL = {

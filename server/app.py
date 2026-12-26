@@ -76,7 +76,8 @@ from proposal.storage import (CreditRateLimitError, DocumentFileCleanupPending, 
                               ProjectFileCleanupPending, ProjectRemovedError, Store, prepare_project_folder)
 from proposal.supabase_store import DocumentRegistrationRejected, SupabaseStore, request_identity
 from proposal.workbench_metering import WorkbenchMeter
-from proposal.workbench_images import generate_image, generate_image_deferred, generate_custom_image
+from proposal.workbench_models import text_model
+from proposal.workbench_images import generate_image, generate_image_deferred, generate_custom_image, image_credentials
 from proposal.wopally_usage import UsageUnavailable, WopallyUsage
 from proposal.official_pricing import official_v1_charge, official_2x_charge
 from proposal.wopally_transport import wopally_urlopen
@@ -155,7 +156,7 @@ class MaterialWorkerSettleInput(BaseModel):
     job_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     lease: str = Field(pattern=r"^[a-f0-9]{32}$")
     request_id: str = Field(pattern=r"^o(?:2x1|90v1)_[a-f0-9]{32}$")
-    model: Literal["deepseek-v4-flash", "gpt-image-2"]
+    model: Literal["deepseek-v4-flash", "deepseek-v4.1-flash", "gpt-image-2"]
 
 
 class MaterialSwitchInput(BaseModel):
@@ -564,7 +565,7 @@ def _agent_for_config(
         return OllamaAgent(
             store, tools,
             base_url=os.environ["WOPALLY_MODEL_BASE_URL"].rstrip("/"),
-            model="deepseek-v4-flash",
+            model=text_model(),
             provider="openai_compatible",
             api_key=os.environ["WOPALLY_WORKBENCH_API_KEY"],
             meter=WorkbenchMeter(store, _current_user_id(request), key_id, project_id),
@@ -1299,7 +1300,13 @@ def get_user_balance(request: Request) -> dict[str, Any]:
             store.replay_direct_receipts(user_id)
         if _platform_bundle_ready() and not background_ready:
             for pending in store.pending_workbench_usage(user_id):
-                if pending.get("api_key_id") != int(os.environ["WOPALLY_WORKBENCH_API_KEY_ID"]):
+                allowed_key_ids = {int(os.environ["WOPALLY_WORKBENCH_API_KEY_ID"])}
+                if pending.get("model") == "gpt-image-2":
+                    try:
+                        allowed_key_ids.add(image_credentials()[1])
+                    except ModelUnavailable:
+                        pass
+                if pending.get("api_key_id") not in allowed_key_ids:
                     continue
                 try:
                     WorkbenchMeter(store, user_id, int(pending["api_key_id"])).settle(
@@ -2703,7 +2710,7 @@ def _chat_model_response(project_id, payload, request, fields, *, material_answe
             stream_candidate = OllamaAgent(
                 store, tools,
                 base_url=os.environ["WOPALLY_MODEL_BASE_URL"].rstrip("/"),
-                model="deepseek-v4-flash",
+                model=text_model(),
                 provider="openai_compatible",
                 api_key=os.environ["WOPALLY_WORKBENCH_API_KEY"],
                 meter=None,
@@ -2758,7 +2765,7 @@ def _chat_model_response(project_id, payload, request, fields, *, material_answe
             candidate = OllamaAgent(
                 store, tools,
                 base_url=os.environ["WOPALLY_MODEL_BASE_URL"].rstrip("/"),
-                model="deepseek-v4-flash",
+                model=text_model(),
                 provider="openai_compatible",
                 api_key=os.environ["WOPALLY_WORKBENCH_API_KEY"],
                 meter=None,
@@ -3093,10 +3100,8 @@ def _generate_image_bytes(project_id: str, payload: GenerateImageInput, request:
                 status_code=503,
                 detail="未配置自定义生图模型，且平台融合生图未开通。请在「模型配置」中配置生图 API（如硅基流动 FLUX / OpenAI DALL-E）。"
             )
-        meter = WorkbenchMeter(
-            store, _current_user_id(request), int(os.environ["WOPALLY_WORKBENCH_API_KEY_ID"]), project_id
-        )
         try:
+            meter = WorkbenchMeter(store, _current_user_id(request), image_credentials()[1], project_id)
             content = generate_image(payload.prompt.strip(), meter)
         except InsufficientCreditsError as exc:
             raise HTTPException(status_code=402, detail=str(exc)) from exc
@@ -3786,7 +3791,7 @@ def material_worker_model_proxy(payload: MaterialWorkerProxyInput, request: Requ
             raise HTTPException(503, "平台材料模型任务暂不可用，正在核对账务。")
         if not _platform_bundle_ready(require_ledger=False):
             raise HTTPException(503, "平台模型通道尚未就绪")
-        model = "deepseek-v4-flash"
+        model = text_model()
         base_url = os.environ["WOPALLY_MODEL_BASE_URL"].rstrip("/")
         api_key = os.environ["WOPALLY_WORKBENCH_API_KEY"]
         api_key_id = int(os.environ["WOPALLY_WORKBENCH_API_KEY_ID"])
@@ -3974,6 +3979,7 @@ def material_worker_model_proxy(payload: MaterialWorkerProxyInput, request: Requ
         # receiving the deliverable response; this keeps each Vercel request
         # comfortably inside the Hobby plan's execution window.
         headers["X-Material-Usage-Request-ID"] = request_id
+        headers["X-Material-Usage-Model"] = model
     return Response(raw, status_code=status, media_type="application/json", headers=headers)
 
 
@@ -3983,17 +3989,20 @@ def material_worker_settle_proxy(payload: MaterialWorkerSettleInput, request: Re
     job_payload = _worker_context_payload(context)
     if job_payload.get("platform") is not True:
         raise HTTPException(403, "此任务不使用平台额度")
-    if (payload.model == "deepseek-v4-flash" and context.get("kind") not in {"section", "outline", "plan"}
+    if (payload.model in {"deepseek-v4-flash", "deepseek-v4.1-flash"} and context.get("kind") not in {"section", "outline", "plan"}
         or payload.model == "gpt-image-2" and context.get("kind") != "figure"):
         raise HTTPException(403, "模型与任务类型不匹配")
     try:
         meter = WorkbenchMeter(
             MaterialWorkerMeterStore(bridge),
             context["owner_id"],
-            int(os.environ["WOPALLY_WORKBENCH_API_KEY_ID"]),
+            image_credentials()[1] if payload.model == "gpt-image-2" else int(os.environ["WOPALLY_WORKBENCH_API_KEY_ID"]),
             context["project_id"],
         )
-        if context.get("kind") == "section" and (standby_id := review_standby.configured_key_id()):
+        if payload.model == "gpt-image-2":
+            legacy_id = int(os.environ["WOPALLY_WORKBENCH_API_KEY_ID"])
+            result = meter.settle(payload.request_id, payload.model, alternate_key_id=legacy_id)
+        elif context.get("kind") == "section" and (standby_id := review_standby.configured_key_id()):
             result = meter.settle(payload.request_id, payload.model, alternate_key_id=standby_id)
         else:
             result = meter.settle(payload.request_id, payload.model)
@@ -4041,13 +4050,10 @@ def material_worker_image_proxy(payload: MaterialWorkerImageInput, request: Requ
             raise HTTPException(503, "平台材料模型任务暂不可用，正在核对账务。")
         if not _platform_bundle_ready(require_ledger=False):
             raise HTTPException(503, "平台图片通道尚未就绪")
-        meter = WorkbenchMeter(
-            MaterialWorkerMeterStore(bridge),
-            context["owner_id"],
-            int(os.environ["WOPALLY_WORKBENCH_API_KEY_ID"]),
-            context["project_id"],
-        )
         try:
+            meter = WorkbenchMeter(
+                MaterialWorkerMeterStore(bridge), context["owner_id"], image_credentials()[1], context["project_id"]
+            )
             image, request_id = generate_image_deferred(
                 payload.prompt, meter, request_timeout=35
             )

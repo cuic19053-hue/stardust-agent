@@ -121,7 +121,7 @@ def inspect_receipt(request_id: str, api_key_id: int, client=None, *, max_pages=
     if type(row.get("api_key_id")) is not int or row["api_key_id"] != api_key_id:
         return {"status": "ownership_mismatch"}
     model = row.get("model")
-    if model not in {"deepseek-v4-flash", "gpt-image-2"}:
+    if model not in {"deepseek-v4-flash", "deepseek-v4.1-flash", "gpt-image-2"}:
         return {"status": "unsupported_model"}
     # Whitelist numeric fields only. Never return the arbitrary provider object.
     sample = {}

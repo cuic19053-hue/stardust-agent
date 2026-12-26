@@ -37,6 +37,7 @@ from proposal.storage import Store
 from proposal.model_config_security import decrypt_config
 from proposal.observability import error_code
 from proposal.retrieval import ProjectRetriever
+from proposal.workbench_models import text_model
 
 log = logging.getLogger("material_worker")
 
@@ -208,7 +209,9 @@ class CloudQueue:
                 )
             usage_id = response.headers.get("X-Material-Usage-Request-ID")
             if usage_id:
-                model = str(request_body.get("model") or "")
+                # The relay selects the actual platform model. Older relays do
+                # not send this header, so retain the request-model fallback.
+                model = str(response.headers.get("X-Material-Usage-Model") or request_body.get("model") or "")
                 try:
                     self._internal_request(
                         "/api/material/internal/settle",
@@ -444,7 +447,7 @@ def execute(job, workspace, checkpoint, local_source=None, queue=None):
                 )
                 candidate = OllamaAgent(
                     store, tools, base_url=os.environ["WOPALLY_MODEL_BASE_URL"],
-                    model="deepseek-v4-flash", provider="openai_compatible",
+                    model=text_model(), provider="openai_compatible",
                     api_key=os.environ["WOPALLY_WORKBENCH_API_KEY"], meter=meter, platform_transport=True,
                 )
                 candidate.request_opener = api.wopally_urlopen

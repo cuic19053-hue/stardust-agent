@@ -50,6 +50,15 @@ def test_receipt_never_guesses_a_charge(rows, status):
     assert "actual_micro_cny" not in result
 
 
+def test_new_text_model_uses_the_same_verified_tariff():
+    old = inspect_receipt(RID, 692, UsageClient([receipt()]))
+    new = inspect_receipt(RID, 692, UsageClient([receipt(model="deepseek-v4.1-flash")]))
+    assert new["status"] == "confirmed"
+    assert new["actual_micro_cny"] == old["actual_micro_cny"]
+    bad = inspect_receipt(RID, 692, UsageClient([receipt(model="deepseek-v4.1-flash", total_cost=".99")]))
+    assert bad["status"] == "invalid_receipt_pricing"
+
+
 def test_diagnostics_endpoint_requires_separate_secret_and_never_writes(monkeypatch):
     client = TestClient(app_module.app)
     monkeypatch.setenv("BILLING_DIAGNOSTIC_TOKEN", "test-only-probe")

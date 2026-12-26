@@ -506,7 +506,11 @@ class OllamaAgent:
             if direct:
                 self.meter.settle_direct(usage_request_id, body)
             else:
-                self.meter.settle(usage_request_id, actual_model)
+                self.meter.settle(
+                    usage_request_id, actual_model,
+                    fixed_amount=(getattr(self.meter, "flat_text_pricing", False)
+                                  and actual_model in self.meter.FLAT_TEXT_MODELS),
+                )
 
         return {
             "message": {
@@ -768,7 +772,11 @@ class OllamaAgent:
         latency_ms = int((time.perf_counter() - start_t) * 1000)
         if usage_request_id:
             self.meter.complete_interaction(usage_request_id, actual_model, "".join(full_content))
-            self.meter.settle(usage_request_id, actual_model)
+            self.meter.settle(
+                usage_request_id, actual_model,
+                fixed_amount=(getattr(self.meter, "flat_text_pricing", False)
+                              and actual_model in self.meter.FLAT_TEXT_MODELS),
+            )
         yield {
             "type": "final",
             "message": {

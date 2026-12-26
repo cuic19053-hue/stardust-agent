@@ -12,6 +12,20 @@ from .workbench_metering import WorkbenchMeter
 from .wopally_transport import wopally_urlopen
 
 
+def image_credentials() -> tuple[str, int]:
+    """Select an image-specific credential and its matching accounting ID."""
+    key = os.environ.get("WOPALLY_IMAGE_API_KEY", "").strip()
+    key_id = os.environ.get("WOPALLY_IMAGE_API_KEY_ID", "").strip()
+    if bool(key) != bool(key_id):
+        raise ModelUnavailable("平台图片密钥配置不完整")
+    if not key:
+        key = os.environ.get("WOPALLY_WORKBENCH_API_KEY", "").strip()
+        key_id = os.environ.get("WOPALLY_WORKBENCH_API_KEY_ID", "").strip()
+    if not key or not key_id.isascii() or not key_id.isdigit() or int(key_id) <= 0:
+        raise ModelUnavailable("平台图片密钥配置无效")
+    return key, int(key_id)
+
+
 def generate_image(prompt: str, meter: WorkbenchMeter) -> bytes:
     """One bounded image request; only server-side credentials reach the relay."""
     image, request_id = generate_image_deferred(prompt, meter)
@@ -27,6 +41,9 @@ def generate_image_deferred(
     The cloud Worker proxy uses this form so image generation and usage-log
     reconciliation can run in separate bounded Vercel requests.
     """
+    api_key, key_id = image_credentials()
+    if meter.api_key_id != key_id:
+        raise ModelUnavailable("平台图片密钥与计费配置不匹配")
     # Auto quality can select high; reserve enough for the published 1024px
     # high-quality output plus text input at the fixed official-price FX.
     request_id = meter.reserve(
@@ -40,7 +57,7 @@ def generate_image_deferred(
         }, ensure_ascii=False).encode(),
         headers={
             "Content-Type": "application/json",
-            "Authorization": f"Bearer {os.environ['WOPALLY_WORKBENCH_API_KEY']}",
+            "Authorization": f"Bearer {api_key}",
             "User-Agent": f"StardustWorkbench/{request_id}",
         },
         method="POST",

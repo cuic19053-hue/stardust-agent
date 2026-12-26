@@ -1421,6 +1421,15 @@ class SupabaseStore:
             ("limit", str(max(1, min(limit, 20)))),
         ])
 
+    def get_workbench_usage_event(self, request_id: str) -> dict[str, Any] | None:
+        self._identity()
+        rows = self._rest("workbench_usage_events", params=[
+            ("select", "request_id,model,reserved_micro_cny"),
+            ("request_id", f"eq.{request_id}"),
+            ("limit", "1"),
+        ])
+        return rows[0] if rows else None
+
     def refund_workbench_usage(self, request_id: str, reason: str = "provider_error") -> dict[str, Any]:
         if cloud_business.enabled():
             return self._rpc_result(self._user_meter("refund", request_id=request_id, reason=reason))

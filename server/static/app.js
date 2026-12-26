@@ -7011,6 +7011,12 @@
     });
     $("#creditsBadgeBtn")?.addEventListener("click", openRechargeDialog);
     $("#closeRechargeBtn")?.addEventListener("click", () => $("#rechargeDialog")?.close());
+    $$('[data-planned-product]').forEach((button) => {
+      button.addEventListener("click", () => {
+        const status = $("#purchaseStatus");
+        if (status) status.textContent = `「${button.dataset.plannedProduct}」的支付宝支付尚未开通，请稍后再试。`;
+      });
+    });
     $("#chatRunsBtn")?.addEventListener("click", () => showChatRuns());
     $("#chatRunsRefresh")?.addEventListener("click", () => showChatRuns());
     $("#usageLogsBtn")?.addEventListener("click", openUsageDialog);

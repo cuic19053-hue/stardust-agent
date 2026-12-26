@@ -35,7 +35,7 @@ class CloudWorkerMeter {
         String[] signedFields = switch (action) {
             case "reserve" -> {
                 fields(args, "id", "lease", "request_id", "model", "api_key_id", "proof");
-                match(args, "model", "deepseek-v4-flash|gpt-image-2");
+                match(args, "model", "deepseek-v4(?:\\.1)?-flash|gpt-image-2");
                 require(request.startsWith("o2x1_"));
                 number(args, "api_key_id", 1);
                 yield new String[]{"model", "api_key_id"};
@@ -74,7 +74,7 @@ class CloudWorkerMeter {
             boolean text = Set.of("section", "outline", "plan").contains(context.path("kind").asText());
             if (action.equals("switch")) require(text);
             else require(image && "gpt-image-2".equals(args.path("model").asText()) ||
-                text && "deepseek-v4-flash".equals(args.path("model").asText()));
+                text && Set.of("deepseek-v4-flash", "deepseek-v4.1-flash").contains(args.path("model").asText()));
         }
         // The final mutation checks the lease, call budget and request membership while holding the row lock.
         JsonNode result;

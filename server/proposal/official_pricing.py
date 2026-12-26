@@ -36,7 +36,7 @@ def _calculate_official_cny(row: dict[str, Any], model: str) -> Decimal:
     """Validate reported usage and return official CNY cost before multiplier."""
     input_tokens = _count(row, "input_tokens")
     output_tokens = _count(row, "output_tokens")
-    if model == "deepseek-v4-flash":
+    if model in {"deepseek-v4-flash", "deepseek-v4.1-flash"}:
         cached = _count(row, "cache_read_tokens")
         observed = [_money(row, k) for k in
                     ("input_cost", "output_cost", "cache_read_cost", "total_cost")]
