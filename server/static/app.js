@@ -1408,11 +1408,13 @@
         showWelcomeView();
       }
     }
-    const location = new URL(window.location.href);
-    if (activeSession() && membershipCheckout() && location.searchParams.get("purchase") === "redeem") {
-      openRechargeDialog({ redeem: true });
-      location.searchParams.delete("purchase");
-      history.replaceState(history.state, "", location);
+    if (activeSession() && membershipCheckout()) {
+      const returnUrl = new URL(window.location.href);
+      if (returnUrl.searchParams.get("purchase") === "redeem") {
+        openRechargeDialog({ redeem: true });
+        returnUrl.searchParams.delete("purchase");
+        history.replaceState(history.state, "", returnUrl);
+      }
     }
   }
 
@@ -7425,6 +7427,8 @@
     const canRedeem = !membership && state.cardRedemptionEnabled;
     $("#legacyPurchaseControls").hidden = membership;
     $("#legacyPurchaseBalance").classList.toggle("hidden", membership);
+    $("#legacyPresetPricing")?.classList.toggle("hidden", membership);
+    $("#purchaseModelGuide")?.classList.toggle("hidden", !membership);
     renderFreeChatsIndicator();
     if (membership) $("#rechargeDialogTitle").textContent = "购买与兑换";
     $("#creditsBadgeBalance").classList.toggle("hidden", membership || !config.cloud_mode && !config.preset_enabled && !canRedeem && !pilot);
