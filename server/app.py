@@ -22,7 +22,7 @@ from typing import Any, Callable, Literal, TypeVar
 
 from cryptography.exceptions import InvalidTag
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 import mimetypes
 from pydantic import BaseModel, Field
@@ -383,6 +383,10 @@ async def validation_error(request: Request, exc: RequestValidationError):
 async def require_supabase_session(request: Request, call_next):
     from proposal.direct_engine import ai_policy_path, authorize
     from proposal.direct_billing_broker import billing_policy_path
+    if request.url.hostname == "stardust-agent.vercel.app":
+        if request.method in {"GET", "HEAD"}:
+            return RedirectResponse(request.url.replace(scheme="https", netloc="agent.stardust.website"))
+        return JSONResponse({"detail": "请在 agent.stardust.website 使用工作台。"}, status_code=410)
     rejection = authorize(request)
     if rejection is not None:
         return rejection

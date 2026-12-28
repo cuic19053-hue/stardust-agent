@@ -561,6 +561,15 @@ def test_pricing_copy_omits_official_discount_but_keeps_reservation_notice(clien
     assert "预留 20 积分" in page
 
 
+def test_legacy_vercel_alias_uses_the_canonical_workbench(client):
+    address = "https://stardust-agent.vercel.app"
+    page = client.get(address + "/?purchase=redeem", follow_redirects=False)
+    assert page.status_code == 307
+    assert page.headers["location"] == "https://agent.stardust.website/?purchase=redeem"
+    payment = client.post(address + "/api/pay/redeem", json={"code": "fixture"}, follow_redirects=False)
+    assert payment.status_code == 410
+
+
 def test_model_config_connection_test_never_echoes_api_key(client, monkeypatch):
     import app as server_app
 
