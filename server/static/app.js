@@ -505,14 +505,14 @@
     }
     renderPrivacyNotice();
     const status = $("#modelStatus");
+    status.classList.toggle("preset-model", state.llmConfig.provider === "preset");
     if (state.llmConfig.provider === "preset") {
-      status.textContent = "平台模型";
-      status.classList.remove("offline");
-      status.classList.add("remote-warning");
+      status.textContent = "DS + GPT Image 混合模型";
+      status.classList.remove("offline", "remote-warning");
       return;
     }
     if (state.llmConfig.provider === "openai_compatible") {
-      status.textContent = state.llmConfig.model ? "自定义模型" : "请配置模型";
+      status.textContent = state.llmConfig.model ? "使用自带 API" : "请配置模型";
       status.classList.remove("offline");
       status.classList.add("remote-warning");
       return;
@@ -797,9 +797,24 @@
 
   let purchaseBadgeSequence = 0;
   let purchaseViewSequence = 0;
+  let purchaseAccess = null;
 
   function membershipCheckout() {
     return state.authConfig?.membership_checkout_enabled === true;
+  }
+
+  function renderGenerationOffer() {
+    const owner = state.authSession?.user?.id;
+    const project = state.project;
+    const eligible = membershipCheckout() && state.authConfig?.preset_enabled && owner
+      && state.llmConfig.provider === "preset" && purchaseAccess?.owner === owner
+      && purchaseAccess?.id === project?.id && purchaseAccess.tier !== "shared_lifetime";
+    const projectLocked = Boolean(eligible && project?.id && project.state?.skill_id !== ""
+      && !purchaseAccess.covered && purchaseAccess.remaining === 0);
+    const trialUsed = Boolean(eligible && project?.state?.skill_id === "" && state.freeChatsRemaining <= 0);
+    $("#generationOffer").classList.toggle("hidden", !projectLocked && !trialUsed);
+    $("#draftGenerationOffer").classList.toggle("hidden", !projectLocked);
+    $("#generationOfferHint").textContent = trialUsed && !projectLocked ? "免费体验次数已用完" : "当前项目尚未解锁";
   }
 
   async function refreshPurchaseBadge() {
@@ -809,11 +824,13 @@
     const project = state.project?.id;
     const label = $("#purchaseBadgeLabel");
     const coverage = $("#projectPurchaseCoverage");
+    purchaseAccess = null;
+    renderGenerationOffer();
     label.textContent = "购买与兑换";
     coverage.hidden = true;
     if (!owner) return;
     try {
-      const suffix = project ? "?" + new URLSearchParams({ project_id: project }) : "";
+      const suffix = project ? "?project_id=" + encodeURIComponent(project) : "";
       const result = await api("/api/purchases/entitlements" + suffix);
       if (sequence !== purchaseBadgeSequence || owner !== state.authSession?.user?.id || project !== state.project?.id) return;
       const tier = result.membership_tier;
@@ -823,10 +840,14 @@
         five_projects: "五项目会员 · 剩 " + result.available_projects + " 个项目",
         shared_lifetime: "终身会员",
       }[tier] || "购买与兑换";
+      const remaining = Math.max(0, Number(result.available_projects) || 0);
+      purchaseAccess = { owner, id: project, tier, remaining, covered: result.project_covered === true };
       if (project) {
-        coverage.textContent = result.project_covered ? "当前项目已解锁" : "当前项目未解锁";
+        coverage.textContent = purchaseAccess.covered ? "当前项目已解锁"
+          : remaining > 0 ? "当前项目可使用套餐额度" : "当前项目未解锁";
         coverage.hidden = false;
       }
+      renderGenerationOffer();
     } catch {
       // Keep the generic entry available when entitlement state cannot be read.
     }
@@ -1006,7 +1027,7 @@
   function openRechargeDialog({ lockedProject = false, redeem = false } = {}) {
     closePurchaseWorkspace();
     const prompt = $("#purchaseProjectPrompt");
-    prompt.textContent = "当前项目尚未解锁。请选择套餐，或兑换已有卡密。";
+    prompt.textContent = "当前项目尚未解锁。购买兑换码并在本站兑换，即可解锁写作和配图。";
     prompt.hidden = !lockedProject;
     $("#jumpToPurchaseRedemption").hidden = !membershipCheckout();
     $("#singleProjectCardForm").hidden = state.authConfig?.direct_spring !== true;
@@ -1036,6 +1057,7 @@
     $("#purchaseTrialBanner").classList.toggle("hidden", membershipCheckout() && !canTry);
     $("#freeChatCountNum").textContent = String(remaining);
     $("#freeChatHint").classList.toggle("hidden", remaining <= 0 || state.llmConfig.provider !== "preset");
+    renderGenerationOffer();
   }
 
   function renderCreditTransactions(transactions) {
@@ -1259,7 +1281,7 @@
     top.className = "preset-card-top";
     const title = document.createElement("span");
     title.className = "preset-card-title";
-    title.textContent = "DeepSeek Flash 写作 + GPT Image 生图";
+    title.textContent = "DS + GPT Image 混合模型";
     const cost = document.createElement("span");
     cost.className = "preset-card-cost";
     cost.textContent = bundle?.available
@@ -1269,8 +1291,8 @@
     const description = document.createElement("div");
     description.className = "preset-card-desc";
     description.textContent = bundle?.available
-      ? (membershipCheckout() ? "已解锁项目包含写作和生图。" : "写作和生图共用账户积分。")
-      : "平台模型暂不可用，请稍后重试或使用自定义模型。";
+      ? (membershipCheckout() ? "DeepSeek 写作，GPT Image 配图。兑换后按项目使用。" : "写作和生图共用账户积分。")
+      : "平台模型暂不可用，请稍后重试或使用自带 API。";
     card.append(top, description);
     container.appendChild(card);
   }
@@ -1462,6 +1484,7 @@
 
     state.userCredits = null;
     purchaseBadgeSequence++;
+    purchaseAccess = null;
     $("#purchaseBadgeLabel").textContent = "购买与兑换";
     $("#projectPurchaseCoverage").hidden = true;
     state.freeChatsRemaining = 0;
@@ -1497,7 +1520,7 @@
     const modelIntro = $(".model-settings-intro");
     if (modelIntro) {
       modelIntro.textContent = config.preset_enabled
-        ? (config.membership_checkout_enabled ? "平台模型按项目权益使用，也可配置自己的 API Key。"
+        ? (config.membership_checkout_enabled ? "DS + GPT Image 混合模型按项目使用。也可配置自己的 API Key。"
           : "平台模型使用账户积分，也可使用自己的 API Key。")
         : "通过用户配置的 OpenAI 兼容 API 推理；模型服务费用由你与服务商直接结算。";
     }
@@ -6443,7 +6466,7 @@
           const openBtn = document.createElement("button");
           openBtn.type = "button";
           openBtn.className = "button button-secondary button-small";
-          openBtn.textContent = "输入卡密";
+          openBtn.textContent = membershipCheckout() ? "购买或兑换" : "输入卡密";
           openBtn.addEventListener("click", () => openRechargeDialog());
           ctaWrap.append(openBtn);
           appendMessage("assistant", `暂时无法完成：${error.message}`, ctaWrap);
@@ -6654,7 +6677,7 @@
         const openBtn = document.createElement("button");
         openBtn.type = "button";
         openBtn.className = "button button-secondary button-small";
-        openBtn.textContent = "输入卡密";
+        openBtn.textContent = membershipCheckout() ? "购买或兑换" : "输入卡密";
         openBtn.addEventListener("click", () => openRechargeDialog());
         ctaWrap.append(openBtn);
         appendMessage("assistant", `暂时无法完成：${error.message}`, ctaWrap);
@@ -7468,6 +7491,12 @@
       $("#customImageSeparateFields")?.classList.toggle("hidden", e.target.checked);
     });
     $("#creditsBadgeBtn")?.addEventListener("click", () => openRechargeDialog());
+    $("#chatGenerationOfferBtn")?.addEventListener("click", () => openRechargeDialog());
+    $("#draftGenerationOffer")?.addEventListener("click", () => openRechargeDialog({ lockedProject: true }));
+    $("#guidePurchaseOptions")?.addEventListener("click", () => {
+      $("#onboardingDialog").close();
+      openRechargeDialog();
+    });
     $("#jumpToPurchaseRedemption")?.addEventListener("click", focusPurchaseRedemption);
     $("#closeRechargeBtn")?.addEventListener("click", () => $("#rechargeDialog")?.close());
     $("#rechargeDialog").addEventListener("close", () => {
@@ -7638,6 +7667,8 @@
     state.cardRedemptionEnabled = !config.membership_checkout_enabled && Boolean(config.card_redemption_enabled);
     state.cardShopUrl = config.card_shop_url || "";
     const membership = config.membership_checkout_enabled === true;
+    $("#membershipGuide").hidden = !membership;
+    $("#legacyPresetGuide").hidden = membership || !config.preset_enabled;
     const canRedeem = !membership && state.cardRedemptionEnabled;
     $("#legacyPurchaseControls").hidden = membership;
     $("#legacyPurchaseBalance").classList.toggle("hidden", membership);

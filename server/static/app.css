@@ -817,6 +817,16 @@ body:has(.resize-handle.active) {
 .model-status.remote-warning .status-dot {
   background: var(--warning);
 }
+.model-status.preset-model {
+  color: var(--stardust-primary);
+}
+.model-status.preset-model::before {
+  content: "";
+  flex: 0 0 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--stardust-primary);
+}
 
 .model-settings-button, .toggle-chat-btn {
   border: 1px solid transparent;
@@ -3864,6 +3874,24 @@ body:has(.resize-handle.active) {
   font-size: 16px;
   white-space: nowrap;
 }
+.generation-offer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 6px 12px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.generation-offer .link-btn {
+  min-height: 32px;
+  padding-inline: 4px;
+}
+.generation-offer-draft {
+  align-self: flex-start;
+  margin-block: 0 10px;
+}
 .purchase-status {
   margin: 10px 0 0;
   color: var(--text-muted);
@@ -3888,6 +3916,7 @@ body:has(.resize-handle.active) {
 }
 @media (max-width: 480px) {
   .recharge-dialog { padding: 16px; }
+  .generation-offer .link-btn { min-height: 44px; }
   .purchase-options-head button,
   .purchase-option-action a,
   .recharge-dialog .redeem-row button { min-height: 44px; }
