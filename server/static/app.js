@@ -1242,12 +1242,14 @@
     title.textContent = "DeepSeek Flash 写作 + GPT Image 生图";
     const cost = document.createElement("span");
     cost.className = "preset-card-cost";
-    cost.textContent = bundle?.available ? "按实际用量计费" : "尚未开通";
+    cost.textContent = bundle?.available
+      ? (membershipCheckout() ? "按项目权益使用" : "按实际用量计费")
+      : "尚未开通";
     top.append(title, cost);
     const description = document.createElement("div");
     description.className = "preset-card-desc";
     description.textContent = bundle?.available
-      ? "写作和生图共用账户积分。"
+      ? (membershipCheckout() ? "已解锁项目包含写作和生图。" : "写作和生图共用账户积分。")
       : "平台模型暂不可用，请稍后重试或使用自定义模型。";
     card.append(top, description);
     container.appendChild(card);
@@ -1475,7 +1477,8 @@
     const modelIntro = $(".model-settings-intro");
     if (modelIntro) {
       modelIntro.textContent = config.preset_enabled
-        ? "平台模型使用账户积分，也可使用自己的 API Key。"
+        ? (config.membership_checkout_enabled ? "平台模型按项目权益使用，也可配置自己的 API Key。"
+          : "平台模型使用账户积分，也可使用自己的 API Key。")
         : "通过用户配置的 OpenAI 兼容 API 推理；模型服务费用由你与服务商直接结算。";
     }
     if (!window.supabase?.createClient) {
@@ -3860,7 +3863,8 @@
     const node = $("#intakeModelNote");
     if (!node) return;
     const config = state.llmConfig;
-    const model = config.provider === "preset" ? "DeepSeek V4 Flash（按工作台现有积分计费）"
+    const model = config.provider === "preset"
+      ? (membershipCheckout() ? "DeepSeek Flash（按项目权益使用）" : "DeepSeek V4 Flash（按工作台现有积分计费）")
       : (config.model || "尚未配置的模型") + (config.provider === "ollama" ? "（本机）" : "（自带 API）");
     node.textContent = "点击后，本项目中的学生发言将交给 " + model + " 提取。请逐项核对状态和原话。";
   }
@@ -5996,7 +6000,7 @@
           toast("复制失败，请手动选取上方文字", true);
         }
       });
-      appendMessage("assistant", "刚才的输入已保留在上方。请先查看对话及积分状态，再决定是否重新发送。", copy);
+      appendMessage("assistant", "刚才的输入已保留在上方。请先查看对话记录，再决定是否重新发送。", copy);
     }
   }
 
@@ -6258,7 +6262,7 @@
         pending.remove();
         if (!sameAccount()) return;
         if (typeof result.message !== "string" || !result.message.trim()) {
-          throw new Error("模型未返回可用正文，请勿连续重试；请先查看积分流水并联系管理员核对。");
+          throw new Error("模型未返回可用正文，请勿连续重试；请先查看本轮任务记录。");
         }
         acknowledgeReply();
         if (!chatProjectIsActive(projectId)) return;
@@ -6270,7 +6274,7 @@
           if (state.freeChatsRemaining > 0) {
             toast(`本轮为免费体验对话（剩余 ${state.freeChatsRemaining} 次免费对话）`);
           } else {
-            toast("本轮为最后一次免费体验对话，后续调用将使用积分");
+            toast(membershipCheckout() ? "体验次数已用完，可购买或兑换项目套餐。" : "本轮为最后一次免费体验对话，后续调用将使用积分");
           }
         } else if (result.free_chats_remaining !== undefined) {
           state.freeChatsRemaining = Number(result.free_chats_remaining || 0);
@@ -6330,8 +6334,8 @@
     let finalResult = null;
     let streamReader = null;
     let serverErrorEvent = false;
-    const uncertainReply = springMaterial ? "连接已中断，请刷新后查看或恢复本轮材料问答。" : "连接已中断，回复未完成，结果和计费状态尚未确认。请先刷新对话并查看积分流水，再决定是否重新发送；系统不会自动重复发送。";
-    const waitingTimeoutReply = springMaterial ? "模型尚未返回，请刷新后查看或恢复本轮材料问答。" : "等待时间过长，已停止等待；任务可能仍在处理，结果和计费状态尚未确认。请先刷新对话并查看积分流水，再决定是否重新发送；系统不会自动重复发送。";
+    const uncertainReply = springMaterial ? "连接已中断，请刷新后查看或恢复本轮材料问答。" : "连接已中断，回复未完成，结果和计费状态尚未确认。请先刷新并查看本轮对话，再决定是否重新发送；系统不会自动重复发送。";
+    const waitingTimeoutReply = springMaterial ? "模型尚未返回，请刷新后查看或恢复本轮材料问答。" : "等待时间过长，已停止等待；任务可能仍在处理，结果和计费状态尚未确认。请先刷新并查看本轮对话，再决定是否重新发送；系统不会自动重复发送。";
     const chatAbort = new AbortController();
     let chatTimedOut = false;
     let inactivityTimer;
@@ -6448,7 +6452,7 @@
       }
       const finalText = finalResult.message;
       if (!finalText.trim()) {
-        throw new Error("模型未返回可用正文，请勿连续重试；请先查看积分流水并联系管理员核对。");
+        throw new Error("模型未返回可用正文，请勿连续重试；请先查看本轮任务记录。");
       }
       acknowledgeReply();
       if (!chatProjectIsActive(projectId)) return;
@@ -6481,7 +6485,7 @@
         if (state.freeChatsRemaining > 0) {
           toast(`本轮为免费体验对话（剩余 ${state.freeChatsRemaining} 次免费对话）`);
         } else {
-          toast("本轮为最后一次免费体验对话，后续调用将使用积分");
+          toast(membershipCheckout() ? "体验次数已用完，可购买或兑换项目套餐。" : "本轮为最后一次免费体验对话，后续调用将使用积分");
         }
       } else if (finalResult?.free_chats_remaining !== undefined) {
         state.freeChatsRemaining = Number(finalResult.free_chats_remaining || 0);
