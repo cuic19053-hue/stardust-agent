@@ -148,7 +148,8 @@ class SupabaseStore:
     ) -> Any:
         from .direct_engine import engine_only
         if engine_only() and method != "GET" and (method != "POST" or table not in {
-                "rpc/rag_project_search", "rpc/rag_search_public_knowledge"}):
+                "rpc/rag_project_search", "rpc/rag_search_public_knowledge",
+                "rpc/workbench_membership_project_admission"}):
             raise PermissionError("引擎仅可查询资料，业务写入需通过 Spring。")
         url = f"{self.project_url}/rest/v1/{table}"
         query = self._query(params)
@@ -1101,6 +1102,8 @@ class SupabaseStore:
                                        token=identity["access_token"], timeout=timeout)
         except cloud_business.CloudBusinessError as exc:
             if action == "reserve" and exc.status == 402:
+                if fields.get("project_id") and os.getenv("MEMBERSHIP_CHECKOUT_ENABLED", "").lower() == "true":
+                    raise InsufficientCreditsError("当前项目尚未解锁，请购买套餐或兑换卡密。") from exc
                 raise InsufficientCreditsError("积分不足。请兑换卡密或切换自带 API Key。") from exc
             raise
 
@@ -1138,6 +1141,16 @@ class SupabaseStore:
             return 0
         res = self._service_rpc("workbench_refund_free_chat", {"p_user_id": user_id})
         return int(res) if res is not None else 0
+
+    def finish_membership_trial(self, operation_id: str) -> None:
+        self._user_meter("consume-trial", operation_id=operation_id, stage="done")
+
+    def membership_project_admission(self, project_id: str) -> bool:
+        res = self._rest("rpc/workbench_membership_project_admission", method="POST",
+                         payload={"p_project_id": project_id})
+        if type(res) is not bool:
+            raise RuntimeError("项目权益状态未确认。")
+        return res
 
     def get_workbench_credit_transactions(self, user_id: str, limit: int = 30) -> list[dict[str, Any]]:
         identity = self._identity()
@@ -1351,6 +1364,32 @@ class SupabaseStore:
                 },
             )
         )
+
+    def reserve_workbench_project_image(
+        self, user_id: str, project_id: str, request_id: str, api_key_id: int | None,
+    ) -> dict[str, Any]:
+        if str(user_id) != self._identity()["user_id"]:
+            raise PermissionError("用户身份不匹配。")
+        result = self._rpc_result(self._user_meter(
+            "reserve", request_id=request_id, model="gpt-image-2", api_key_id=api_key_id,
+            reserved_micro_cny=2_000_000, project_id=project_id,
+        ))
+        if result.get("status") != "reserved" or result.get("duplicate") is not False:
+            raise RuntimeError("项目配图预留未确认。")
+        return result
+
+    def reserve_workbench_project_text(
+        self, user_id: str, project_id: str, request_id: str, model: str, api_key_id: int | None,
+    ) -> dict[str, Any]:
+        if str(user_id) != self._identity()["user_id"]:
+            raise PermissionError("用户身份不匹配。")
+        result = self._rpc_result(self._user_meter(
+            "reserve", request_id=request_id, model=model, api_key_id=api_key_id,
+            reserved_micro_cny=200_000, project_id=project_id,
+        ))
+        if result.get("status") != "reserved" or result.get("duplicate") is not False:
+            raise RuntimeError("项目文本预留未确认。")
+        return result
 
     def settle_workbench_usage(
         self, request_id: str, actual_micro_cny: int, provider_request_id: str = ""

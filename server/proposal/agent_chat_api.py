@@ -18,11 +18,12 @@ def trial_operation(store, user_id):
         journal.trial_user_id = user_id
         if journal.cloud and cloud_business.enabled():
             idx, step = journal.begin("trial", {}, keyed_trial=True)
-            if step["cached"]:
-                return step["result"]
             # The fenced DB journal saves this allocation ID before the debit,
             # including when the debit commits but its HTTP reply is lost.
             operation_id = step.get("trial_operation_id")
+            journal.membership_trial_id = operation_id
+            if step["cached"]:
+                return step["result"]
             if not isinstance(operation_id, str) or not operation_id:
                 raise JournalConflict("试用扣次编号尚未确认。")
             remaining = store.consume_free_chat(user_id, operation_id)

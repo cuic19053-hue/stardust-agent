@@ -34,6 +34,7 @@ DIRECT_READERS = {
     "MATERIAL_SUBMIT_SECRET": {"DirectMaterialData", "DirectProjectFiles"},
     "WORKBENCH_BACKEND_SECRET": {"DirectMaterialReview", "DirectEngineResults", "DirectAgentRuns",
                                  "DirectBillingAdmin", "DirectBillingLedger", "DirectBillingSettings"},
+    "PURCHASE_BACKEND_SECRET": {"DirectPurchaseEntitlements"},
     "USER_CONFIG_ENCRYPTION_KEY": {"DirectAccountConfig"},
     "STARDUST_AI_ENGINE_URL": {"DirectEngine"},
     "WORKBENCH_REDEEM_ENCRYPTION_KEY": {"DirectBillingRedemption", "DirectBillingSettings"},

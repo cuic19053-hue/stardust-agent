@@ -3120,6 +3120,22 @@ button[type="submit"]:active,
   font-size: 12px;
   line-height: 1.5;
 }
+.purchase-workspace {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-light);
+}
+.purchase-workspace ul {
+  display: grid;
+  gap: 6px;
+  padding-left: 20px;
+}
+.purchase-workspace pre {
+  margin: 8px 0;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 @media (max-width: 480px) {
   .purchase-option { align-items: flex-start; flex-direction: column; gap: 10px; }
   .purchase-option-action { width: 100%; justify-content: space-between; }
@@ -3276,6 +3292,7 @@ button[type="submit"]:active,
 }
 .redeem-row input {
   flex: 1;
+  min-width: 0;
   padding: 8px 12px;
   border: 1px solid var(--border-light);
   border-radius: var(--radius-sm);

@@ -111,7 +111,8 @@ public class CloudIdentity extends OncePerRequestFilter {
         }
         return "POST".equals(method) && Set.of("/api/auth/login", "/api/auth/signup", "/api/route",
                 "/api/auth/proxy/token", "/api/auth/proxy/signup", "/api/auth/proxy/recover",
-                "/api/auth/proxy/verify", "/api/pay/notify", "/api/reviews/internal/tick", "/api/admin/configure-review-scheduler").contains(path);
+                "/api/auth/proxy/verify", "/api/pay/notify", "/api/pay/zhuankuai/paid",
+                "/api/pay/zhuankuai/delivery", "/api/reviews/internal/tick", "/api/admin/configure-review-scheduler").contains(path);
     }
 
     private boolean verifyUser(HttpServletRequest req, HttpServletResponse res) throws IOException {

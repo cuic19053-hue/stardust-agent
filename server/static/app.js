@@ -462,6 +462,9 @@
       const detail = typeof body === "object" ? body?.detail || body?.error : body;
       const error = new Error(detail || `请求失败 (${response.status})`);
       error.status = response.status;
+      if (membershipCheckout() && response.status === 402 && method === "POST") {
+        openRechargeDialog({ lockedProject: Boolean(state.project?.id) });
+      }
       if (typeof body?.code === "string") error.code = body.code;
       throw error;
     }
@@ -788,9 +791,227 @@
     }
   }
 
-  function openRechargeDialog() {
-    $("#rechargeDialog")?.showModal();
+  let purchaseBadgeSequence = 0;
+  let purchaseViewSequence = 0;
+
+  function membershipCheckout() {
+    return state.authConfig?.membership_checkout_enabled === true;
+  }
+
+  async function refreshPurchaseBadge() {
+    if (!membershipCheckout()) return;
+    const sequence = ++purchaseBadgeSequence;
+    const owner = state.authSession?.user?.id;
+    const project = state.project?.id;
+    const label = $("#purchaseBadgeLabel");
+    const coverage = $("#projectPurchaseCoverage");
+    label.textContent = "购买与兑换";
+    coverage.hidden = true;
+    if (!owner) return;
+    try {
+      const suffix = project ? "?" + new URLSearchParams({ project_id: project }) : "";
+      const result = await api("/api/purchases/entitlements" + suffix);
+      if (sequence !== purchaseBadgeSequence || owner !== state.authSession?.user?.id || project !== state.project?.id) return;
+      const tier = result.membership_tier;
+      label.textContent = {
+        trial: "体验用户",
+        complete_project: "单项目用户",
+        five_projects: "五项目会员 · 剩 " + result.available_projects + " 个项目",
+        shared_lifetime: "终身会员",
+      }[tier] || "购买与兑换";
+      if (project) {
+        coverage.textContent = result.project_covered ? "当前项目已解锁" : "当前项目未解锁";
+        coverage.hidden = false;
+      }
+    } catch {
+      // Keep the generic entry available when entitlement state cannot be read.
+    }
+  }
+  let purchaseWorkspaceOffset = 0;
+  let purchaseWorkspaceSelected = null;
+
+  function closePurchaseWorkspace() {
+    purchaseViewSequence++;
+    $("#purchaseWorkspace").hidden = true;
+    $("#purchaseWorkspaceBtn").setAttribute("aria-expanded", "false");
+    $("#purchaseWorkspaceList").replaceChildren();
+    $("#purchaseWorkspacePreviewText").textContent = "";
+    $("#purchaseWorkspacePreview").hidden = true;
+    purchaseWorkspaceSelected = null;
+  }
+
+  async function loadPurchaseDelivery() {
+    const summary = $("#purchaseDeliveryStatus");
+    const allowance = $("#purchaseProjectAllowance");
+    const workspace = $("#purchaseWorkspaceBtn");
+    allowance.hidden = true;
+    workspace.hidden = true;
+    summary.hidden = true;
+    const owner = state.authSession?.user?.id;
+    if (state.authConfig?.direct_spring !== true || !owner) return;
+    const seq = ++purchaseViewSequence;
+    const current = () => seq === purchaseViewSequence && owner === state.authSession?.user?.id;
+    summary.textContent = "正在查看购买权益…";
+    summary.hidden = false;
+    try {
+      const result = await api("/api/purchases/entitlements");
+      if (!current()) return;
+      summary.hidden = true;
+      if (result.five_projects_purchased) {
+        allowance.textContent = `还可用于 ${result.available_projects} 个新项目`;
+        allowance.hidden = false;
+      }
+      workspace.hidden = result.lifetime_purchased !== true;
+    } catch {
+      if (current()) summary.textContent = "暂时无法查看权益，请重新打开购买方案后重试。";
+    }
+  }
+
+  async function purchaseWorkspaceRequest(path, options, apply) {
+    const root = $("#purchaseWorkspace");
+    const message = $("#purchaseWorkspaceStatus");
+    const owner = state.authSession?.user?.id;
+    if (root.hidden || !owner) return;
+    const seq = ++purchaseViewSequence;
+    const current = () => seq === purchaseViewSequence && owner === state.authSession?.user?.id && !root.hidden;
+    try {
+      const data = await api("/api/purchases/workspace" + path, options);
+      if (current()) apply(data);
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401 || error.status === 403) {
+        closePurchaseWorkspace();
+        $("#purchaseWorkspaceBtn").hidden = true;
+        const summary = $("#purchaseDeliveryStatus");
+        summary.textContent = "当前账号无法进入共享工作区。";
+        summary.hidden = false;
+      } else {
+        message.textContent = error.message || "共享工作区操作未完成，请稍后再试。";
+      }
+    }
+  }
+
+  function loadPurchaseWorkspace(offset = 0) {
+    $("#purchaseWorkspaceStatus").textContent = "正在加载共享副本…";
+    $("#purchaseWorkspacePreview").hidden = true;
+    $("#purchaseWorkspacePreviewText").textContent = "";
+    purchaseWorkspaceSelected = null;
+    return purchaseWorkspaceRequest(`?offset=${offset}`, {}, ({ items }) => {
+      const list = $("#purchaseWorkspaceList");
+      list.replaceChildren();
+      purchaseWorkspaceOffset = offset;
+      $("#purchaseWorkspacePrev").hidden = offset === 0;
+      $("#purchaseWorkspaceNext").hidden = items.length <= 20;
+      $("#purchaseWorkspaceStatus").textContent = items.length ? "" : "当前没有共享副本。";
+      for (const project of items.slice(0, 20)) {
+        const row = document.createElement("li");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "button button-secondary";
+        button.textContent = project.title;
+        button.addEventListener("click", () => showPurchaseWorkspaceProject(project.project_id));
+        row.append(button);
+        list.append(row);
+      }
+    });
+  }
+
+  function showPurchaseWorkspaceProject(id) {
+    return purchaseWorkspaceRequest(`/${encodeURIComponent(id)}`, {}, (project) => {
+      purchaseWorkspaceSelected = id;
+      $("#purchaseWorkspaceStatus").textContent = "";
+      $("#purchaseWorkspacePreviewTitle").textContent = project.title;
+      $("#purchaseWorkspacePreviewText").textContent = Object.values(project.sections)
+        .filter(value => typeof value === "string").join("\n\n");
+      $("#purchaseWorkspaceWithdraw").hidden = !project.mine;
+      $("#purchaseWorkspacePreview").hidden = false;
+    });
+  }
+
+  async function redeemSingleProjectCard(event) {
+    event.preventDefault();
+    const input = $("#singleProjectCardCode");
+    const button = $("#singleProjectCardSubmit");
+    const feedback = $("#singleProjectCardFeedback");
+    const project = state.project;
+    const owner = state.authSession?.user?.id;
+    if (!owner || !project?.id || button.disabled) return;
+    if (!confirm(`将这张单项目卡绑定到「${project.title || "未命名项目"}」？兑换后无法改绑。`)) return;
+    button.disabled = true;
+    input.disabled = true;
+    feedback.textContent = "正在兑换…";
+    try {
+      const result = await api(`/api/projects/${encodeURIComponent(project.id)}/redeem-single-project-card`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: input.value.trim() }),
+      });
+      if (owner !== state.authSession?.user?.id || !$("#rechargeDialog").open) return;
+      input.value = "";
+      feedback.textContent = result.duplicate ? "这张卡已兑换到当前项目。" : "兑换成功，已解锁该项目的生成与配图。";
+      void refreshPurchaseBadge();
+    } catch (error) {
+      if (owner === state.authSession?.user?.id && $("#rechargeDialog").open) feedback.textContent = error.message;
+    } finally {
+      input.disabled = false;
+      button.disabled = !state.authSession?.user?.id || !state.project?.id;
+    }
+  }
+
+  async function redeemAccountPurchaseCard(event) {
+    event.preventDefault();
+    const input = $("#accountPurchaseCardCode");
+    const button = $("#accountPurchaseCardSubmit");
+    const feedback = $("#accountPurchaseCardFeedback");
+    const owner = state.authSession?.user?.id;
+    if (!owner || button.disabled || !confirm("兑换码将绑定到当前登录账号。确认兑换？")) return;
+    button.disabled = true;
+    input.disabled = true;
+    feedback.textContent = "正在兑换…";
+    const isCurrent = () => owner === state.authSession?.user?.id && $("#rechargeDialog").open;
+    try {
+      const receipt = await api("/api/purchases/redeem-account-card", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: input.value.trim() }),
+      });
+      if (!isCurrent()) return;
+      input.value = "";
+      feedback.textContent = receipt.duplicate ? "这张卡已兑换到当前账号。"
+        : receipt.product === "five_projects" ? "兑换成功，已增加 5 个项目额度。"
+        : "兑换成功，已解锁终身权益和共享工作区。";
+      void loadPurchaseDelivery();
+      void refreshPurchaseBadge();
+    } catch (error) {
+      if (isCurrent()) feedback.textContent = error.message;
+    } finally {
+      input.disabled = false;
+      button.disabled = !state.authSession?.user?.id;
+    }
+  }
+
+  function openRechargeDialog({ lockedProject = false, redeem = false } = {}) {
+    closePurchaseWorkspace();
+    const prompt = $("#purchaseProjectPrompt");
+    prompt.textContent = "当前项目尚未解锁。请选择套餐，或兑换已有卡密。";
+    prompt.hidden = !lockedProject;
+    $("#jumpToPurchaseRedemption").hidden = !membershipCheckout();
+    $("#singleProjectCardForm").hidden = state.authConfig?.direct_spring !== true;
+    $("#accountPurchaseCardForm").hidden = state.authConfig?.direct_spring !== true;
+    $("#accountPurchaseCardSubmit").disabled = !state.authSession?.user?.id || $("#accountPurchaseCardCode").disabled;
+    const canRedeemProject = Boolean(state.authSession?.user?.id && state.project?.id);
+    $("#singleProjectCardTarget").textContent = canRedeemProject
+      ? `兑换后绑定「${state.project.title || "未命名项目"}」，每张卡限一个项目。`
+      : "请先登录并打开要绑定的项目。";
+    $("#singleProjectCardSubmit").disabled = !canRedeemProject || $("#singleProjectCardCode").disabled;
+    if (!$("#rechargeDialog").open) $("#rechargeDialog").showModal();
+    if (redeem) {
+      const field = state.project?.id ? $("#singleProjectCardCode") : $("#accountPurchaseCardCode");
+      field.scrollIntoView({ block: "nearest" });
+      field.focus();
+    }
     void loadUserBalance();
+    void loadPurchaseDelivery();
   }
 
   function renderFreeChatsIndicator() {
@@ -1168,6 +1389,7 @@
     if (!activeSession()) return;
     await loadUserBalance();
     if (!activeSession()) return;
+    void refreshPurchaseBadge();
     let [, projects] = await Promise.all([checkHealth(), refreshProjects()]);
     if (projects === null && activeSession() && projectLoadRevision === initialNavigation) {
       projects = await refreshProjects();
@@ -1184,9 +1406,17 @@
         showWelcomeView();
       }
     }
+    const location = new URL(window.location.href);
+    if (activeSession() && membershipCheckout() && location.searchParams.get("purchase") === "redeem") {
+      openRechargeDialog({ redeem: true });
+      location.searchParams.delete("purchase");
+      history.replaceState(history.state, "", location);
+    }
   }
 
   function resetAccountWorkspace() {
+    $("#rechargeDialog")?.close();
+    closePurchaseWorkspace();
     invalidateProjectLoad();
     clearInterruptedChatMessages();
     clearExportArtifacts();
@@ -1205,6 +1435,9 @@
     showWelcomeView();
 
     state.userCredits = null;
+    purchaseBadgeSequence++;
+    $("#purchaseBadgeLabel").textContent = "购买与兑换";
+    $("#projectPurchaseCoverage").hidden = true;
     state.freeChatsRemaining = 0;
     state.balanceRequestSeq++;
     $("#userCreditsValue").textContent = "—";
@@ -1605,6 +1838,7 @@
         if (mobileLayout?.matches) showMobileWorkspaceView("chat");
       }
       state.project = project;
+      void refreshPurchaseBadge();
       syncWordExportButtons();
       try { localStorage.setItem(activeProjectKey, projectId); } catch {}
       state.documents = project.documents || [];
@@ -6143,6 +6377,9 @@
       }
 
       if (!response.ok) {
+        if (membershipCheckout() && response.status === 402 && chatProjectIsActive(projectId)) {
+          openRechargeDialog({ lockedProject: Boolean(state.project?.state?.skill_id) });
+        }
         let errText = "";
         try {
           const errJson = await response.json();
@@ -7009,13 +7246,36 @@
     $("#customImageReuseText")?.addEventListener("change", (e) => {
       $("#customImageSeparateFields")?.classList.toggle("hidden", e.target.checked);
     });
-    $("#creditsBadgeBtn")?.addEventListener("click", openRechargeDialog);
+    $("#creditsBadgeBtn")?.addEventListener("click", () => openRechargeDialog());
+    $("#jumpToPurchaseRedemption")?.addEventListener("click", () => openRechargeDialog({ redeem: true }));
     $("#closeRechargeBtn")?.addEventListener("click", () => $("#rechargeDialog")?.close());
-    $$('[data-planned-product]').forEach((button) => {
-      button.addEventListener("click", () => {
-        const status = $("#purchaseStatus");
-        if (status) status.textContent = `「${button.dataset.plannedProduct}」的支付宝支付尚未开通，请稍后再试。`;
-      });
+    $("#rechargeDialog").addEventListener("close", () => {
+      closePurchaseWorkspace();
+      $("#singleProjectCardCode").value = "";
+      $("#singleProjectCardFeedback").textContent = "";
+      $("#accountPurchaseCardCode").value = "";
+      $("#accountPurchaseCardFeedback").textContent = "";
+    });
+    $("#singleProjectCardForm").addEventListener("submit", redeemSingleProjectCard);
+    $("#accountPurchaseCardForm").addEventListener("submit", redeemAccountPurchaseCard);
+    $("#purchaseWorkspaceBtn").addEventListener("click", () => {
+      if (!$("#purchaseWorkspace").hidden) return closePurchaseWorkspace();
+      $("#purchaseWorkspace").hidden = false;
+      $("#purchaseWorkspaceBtn").setAttribute("aria-expanded", "true");
+      $("#purchaseWorkspacePublish").disabled = !state.project?.id;
+      void loadPurchaseWorkspace();
+    });
+    $("#purchaseWorkspacePrev").addEventListener("click", () => void loadPurchaseWorkspace(purchaseWorkspaceOffset - 20));
+    $("#purchaseWorkspaceNext").addEventListener("click", () => void loadPurchaseWorkspace(purchaseWorkspaceOffset + 20));
+    $("#purchaseWorkspacePublish").addEventListener("click", () => {
+      const projectId = state.project?.id;
+      if (!projectId || !confirm("将当前项目的标题和已保存正文发布给所有终身会员查看？请先移除个人信息和保密内容。")) return;
+      void purchaseWorkspaceRequest(`/${encodeURIComponent(projectId)}`, { method: "POST" }, () => void loadPurchaseWorkspace());
+    });
+    $("#purchaseWorkspaceWithdraw").addEventListener("click", () => {
+      if (!purchaseWorkspaceSelected) return;
+      void purchaseWorkspaceRequest(`/${encodeURIComponent(purchaseWorkspaceSelected)}`, { method: "DELETE" },
+        () => void loadPurchaseWorkspace(purchaseWorkspaceOffset));
     });
     $("#chatRunsBtn")?.addEventListener("click", () => showChatRuns());
     $("#chatRunsRefresh")?.addEventListener("click", () => showChatRuns());
@@ -7157,11 +7417,14 @@
     const pilot = new URLSearchParams(window.location.search).get("pilot") === "1";
     $("#pilotFingerprintBox").classList.toggle("hidden", !pilot);
     $("#workbenchImageControls")?.classList.toggle("hidden", !config.preset_enabled);
-    state.cardRedemptionEnabled = Boolean(config.card_redemption_enabled);
+    state.cardRedemptionEnabled = !config.membership_checkout_enabled && Boolean(config.card_redemption_enabled);
     state.cardShopUrl = config.card_shop_url || "";
-    const canRedeem = state.cardRedemptionEnabled;
-    $("#creditsBadgeBtn").classList.toggle("hidden", !config.cloud_mode && !config.preset_enabled && !canRedeem && !pilot);
-    $("#rechargeLabel").classList.toggle("hidden", !canRedeem);
+    const membership = config.membership_checkout_enabled === true;
+    const canRedeem = !membership && state.cardRedemptionEnabled;
+    $("#legacyPurchaseControls").hidden = membership;
+    $("#legacyPurchaseBalance").hidden = membership;
+    if (membership) $("#rechargeDialogTitle").textContent = "购买与兑换";
+    $("#creditsBadgeBalance").classList.toggle("hidden", membership || !config.cloud_mode && !config.preset_enabled && !canRedeem && !pilot);
     $("#redeemBox").classList.toggle("hidden", !canRedeem && !pilot);
     $("#submitRedeemBtn").classList.toggle("hidden", !canRedeem);
     $("#submitRedeemBtn").disabled = !canRedeem;

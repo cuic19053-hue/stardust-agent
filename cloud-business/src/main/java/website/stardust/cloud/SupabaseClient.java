@@ -123,6 +123,7 @@ public class SupabaseClient {
             return new ResponseStatusException(known == null ? HttpStatus.BAD_REQUEST : known,
                     switch (status) {
                         case 401 -> "登录已过期，请重新登录。";
+                        case 402 -> "当前项目尚未解锁，请购买套餐或兑换卡密。";
                         case 403 -> "无权执行此操作";
                         case 404 -> "未找到记录";
                         case 409 -> "记录已变化，请刷新后重试";

@@ -10,17 +10,21 @@ class PurchaseProduct:
     entitlement: str
     includes_images: bool
     unlimited_revisions: bool
-    shared_account: bool
+    shared_workspace: bool
 
 
 PRODUCTS = MappingProxyType({
     "complete_project": PurchaseProduct(
         code="complete_project", price_fen=990, entitlement="one_project",
-        includes_images=True, unlimited_revisions=True, shared_account=False,
+        includes_images=True, unlimited_revisions=True, shared_workspace=False,
+    ),
+    "five_projects": PurchaseProduct(
+        code="five_projects", price_fen=3990, entitlement="five_projects",
+        includes_images=True, unlimited_revisions=True, shared_workspace=False,
     ),
     "shared_lifetime": PurchaseProduct(
         code="shared_lifetime", price_fen=19990, entitlement="lifetime_unlimited",
-        includes_images=True, unlimited_revisions=True, shared_account=True,
+        includes_images=True, unlimited_revisions=True, shared_workspace=True,
     ),
 })
 

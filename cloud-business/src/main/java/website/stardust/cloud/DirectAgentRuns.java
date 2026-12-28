@@ -99,6 +99,7 @@ class DirectAgentRuns {
 
     @GetMapping("/api/reviews/capabilities")
     Map<String,Object> capabilities(@RequestHeader("Authorization") String auth) {
+        boolean membership = env.getProperty("MEMBERSHIP_CHECKOUT_ENABLED", Boolean.class, false);
         boolean ready = reviewsEnabled();
         if (ready) {
             try {
@@ -107,12 +108,13 @@ class DirectAgentRuns {
             } catch (ResponseStatusException ex) { ready=false; }
         }
         boolean ai = false;
-        if (ready) {
+        if (ready && !membership) {
             try { ai = engine.compute(null,"engine-capabilities",json.createObjectNode()).path("preset_enabled").asBoolean(); }
             catch (ResponseStatusException unavailable) { ai = false; }
         }
         return Map.of("enabled",ready,"execution","cloud_queue","ai_available",ai,
-                "ai_label","平台 AI 预审（长文分章分段，每次调用预留 2 积分，各次按实际用量结算）");
+                "ai_label",membership ? "规则检查可用，AI 分章预审暂未开放"
+                        : "平台 AI 预审（长文分章分段，每次调用预留 2 积分，各次按实际用量结算）");
     }
 
     private JsonNode review(String auth,String project,String action,ObjectNode args) {
@@ -167,6 +169,8 @@ class DirectAgentRuns {
         String mode = body.path("mode").asText("rules");
         CloudTasksInput.require(Set.of("rules","model").contains(mode)
                 && (!body.has("chapter_review") || body.get("chapter_review").isBoolean()));
+        if (mode.equals("model") && env.getProperty("MEMBERSHIP_CHECKOUT_ENABLED", Boolean.class, false))
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "规则检查可用，AI 分章预审暂未开放。");
         if (mode.equals("model") && !engine.compute(null,"engine-capabilities",json.createObjectNode()).path("preset_enabled").asBoolean())
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"平台 AI 预审暂不可用");
         ObjectNode args=json.createObjectNode().put("key",key).put("fingerprint",fp).put("mode",mode).put("origin","manual")

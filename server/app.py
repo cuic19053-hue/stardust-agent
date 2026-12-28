@@ -541,6 +541,10 @@ class Sub2PaymentNotification(BaseModel):
     status: Literal["paid"]
 
 
+def _membership_checkout_enabled() -> bool:
+    return CLOUD_MODE and os.getenv("MEMBERSHIP_CHECKOUT_ENABLED", "").lower() == "true"
+
+
 def _agent_for_config(
     config: LLMConfigInput | None, request: Request | None = None, project_id: str = ""
 ) -> OllamaAgent:
@@ -562,13 +566,18 @@ def _agent_for_config(
         if not _platform_bundle_ready():
             raise HTTPException(status_code=503, detail="工作台服务账户与实际用量结算尚未接通")
         key_id = int(os.environ["WOPALLY_WORKBENCH_API_KEY_ID"])
+        meter = WorkbenchMeter(store, _current_user_id(request), key_id, project_id)
+        if _membership_checkout_enabled():
+            if not project_id or not store.membership_project_admission(project_id):
+                raise HTTPException(402, "当前项目尚未解锁，请购买套餐或兑换卡密。")
+            meter.purchase_project_text = True
         return OllamaAgent(
             store, tools,
             base_url=os.environ["WOPALLY_MODEL_BASE_URL"].rstrip("/"),
             model=text_model(),
             provider="openai_compatible",
             api_key=os.environ["WOPALLY_WORKBENCH_API_KEY"],
-            meter=WorkbenchMeter(store, _current_user_id(request), key_id, project_id),
+            meter=meter,
             platform_transport=True,
         )
     if config.provider == "ollama":
@@ -1230,7 +1239,7 @@ def _metered_invoke(
         return result
     except InsufficientCreditsError as exc:
         observability.emit("model.execution", stage="invoke", status="failed", level="warning", code="INSUFFICIENT_CREDITS")
-        detail = "积分不足，请充值后继续，或使用自带 API Key。" if action == "chat" else str(exc)
+        detail = str(exc) if _membership_checkout_enabled() or action != "chat" else "积分不足，请充值后继续，或使用自带 API Key。"
         raise HTTPException(status_code=402, detail=detail) from exc
     except PendingUsageError as exc:
         observability.emit("model.execution", stage="invoke", status="pending", level="warning", code="BILLING_RECONCILIATION_PENDING")
@@ -1449,6 +1458,8 @@ def _already_credited_card(user_id: str) -> dict[str, Any]:
 
 @app.post("/api/pay/redeem")
 def redeem_recharge_code(payload: RedeemCodeInput, request: Request) -> dict[str, Any]:
+    if _membership_checkout_enabled():
+        raise HTTPException(410, "请前往购买与兑换，使用项目权益兑换码。")
     if "AGT1-" in payload.code.upper():
         try:
             voucher_code = extract_workbench_voucher_code(payload.code)
@@ -2390,6 +2401,15 @@ def chat(project_id: str, payload: ChatInput, request: Request) -> dict[str, Any
             raise HTTPException(422, "请携带本次材料问答的请求编号。")
         return durable_chat(store, project_id, payload, request,
                             lambda: _material_question_reply(project, question, payload, request, prefix=prefix))
+    if (_membership_checkout_enabled() and payload.llm_config is not None
+            and payload.llm_config.provider == "preset" and project["state"].get("skill_id") == ""):
+        from proposal.agent_chat_api import durable_chat
+        if not (payload.idempotency_key or payload.resume_turn_id):
+            raise HTTPException(422, "请携带本次试用对话的请求编号。")
+        if len(text.encode("utf-8")) > 3600:
+            raise HTTPException(422, "体验对话仅支持短文本，请缩短后重试。")
+        return durable_chat(store, project_id, payload, request,
+                            lambda: _membership_trial_reply(project_id, payload, request, text))
     state = dict(project["state"])
     fields: dict[str, Any] = {}
     recent_messages = store.messages(project_id, limit=8)
@@ -2665,6 +2685,68 @@ def _chat_stream_failure(exc: Exception) -> tuple[str, str, str]:
     return "OPERATION_FAILED", "error", "本轮对话处理失败，请先查看对话记录，再决定是否重试。"
 
 
+def _membership_trial_reply(project_id, payload, request, text):
+    from proposal.agent_chat_api import trial_operation
+    from proposal.agent_journal import active_journal
+    from proposal.material_questions import reply_events
+
+    journal = active_journal.get()
+    if not _platform_bundle_ready() or not journal or not journal.cloud or not cloud_business.enabled():
+        raise HTTPException(503, "体验对话暂不可用。")
+    remaining = trial_operation(store, _current_user_id(request))
+    if remaining < 0:
+        raise HTTPException(402, "体验额度暂不可用，可购买或兑换项目套餐。")
+    model = text_model()
+    candidate = OllamaAgent(
+        store, tools, base_url=os.environ["WOPALLY_MODEL_BASE_URL"].rstrip("/"), model=model,
+        provider="openai_compatible", api_key=os.environ["WOPALLY_WORKBENCH_API_KEY"],
+        platform_transport=True,
+    )
+    candidate.request_opener = wopally_urlopen  # No secondary provider or retry for a trial.
+    inputs = {"model": model, "stream": False, "options": {"num_predict": 512}, "messages": [
+        {"role": "system", "content": "你是 Stardust Agent。简短回答本轮问题，涉及申报细则时提示核验官方通知。"},
+        {"role": "user", "content": text},
+    ]}
+    try:
+        index, operation = journal.begin("model", {"trial": inputs})
+        if operation["cached"]:
+            message = operation["result"]["message"]
+        else:
+            try:
+                response = candidate._post("/api/chat", inputs, timeout=35)
+            except ModelRequestRejected:
+                journal.reject_model(index)
+                raise
+            message = response["message"]["content"].strip()
+            if not message:
+                raise ModelUnavailable("体验模型未返回文本。")
+            journal.record(index, {"message": message})
+            try:
+                candidate._record_usage(project_id, "membership_trial", response)
+            except (ValueError, RuntimeError):
+                logger.warning("Unable to record trial token usage")
+    except ModelUnavailable as exc:
+        raise HTTPException(503, _chat_model_notice(exc)) from None
+    finally:
+        operation_id = getattr(journal, "membership_trial_id", None)
+        if operation_id:
+            try:
+                store.finish_membership_trial(operation_id)
+            except (ValueError, RuntimeError):
+                logger.warning("Unable to close trial admission receipt")
+    result = {"message": message, "tool_calls": [], "model": model, "setup_updated": False,
+              "free_chat": True, "free_chats_remaining": remaining}
+    if not (payload.stream or request.headers.get("accept") == "text/event-stream"
+            or request.query_params.get("stream") == "true"):
+        return result
+
+    def frames():
+        for event in reply_events(result):
+            yield f"event: {event['type']}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(frames(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+
 def _chat_model_response(project_id, payload, request, fields, *, material_answer=None):
     from proposal.agent_chat_api import trial_operation, refund_legacy_trial
     from proposal.agent_journal import active_journal
@@ -2675,7 +2757,7 @@ def _chat_model_response(project_id, payload, request, fields, *, material_answe
     remaining_free = -1
     wallet = None
 
-    if cfg is not None and cfg.provider == "preset":
+    if cfg is not None and cfg.provider == "preset" and not _membership_checkout_enabled():
         wallet = store.get_workbench_credit_balance(user_id)
         journal = active_journal.get()
         has_trial = wallet.get("trial_eligible") and wallet["free_chat_count"] > 0
@@ -2789,7 +2871,7 @@ def _chat_model_response(project_id, payload, request, fields, *, material_answe
     except InsufficientCreditsError as exc:
         raise HTTPException(
             status_code=402,
-            detail="积分不足，请充值后继续，或使用自带 API Key。"
+            detail=str(exc) if _membership_checkout_enabled() else "积分不足，请充值后继续，或使用自带 API Key。"
         ) from exc
     except ModelUnavailable as exc:
         if is_free:
@@ -3061,7 +3143,9 @@ def propose_diagram(project_id: str, payload: DiagramProposalInput, request: Req
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
-def _generate_image_bytes(project_id: str, payload: GenerateImageInput, request: Request):
+def _generate_image_bytes(
+    project_id: str, payload: GenerateImageInput, request: Request, *, purchase_project: bool = False,
+):
     cfg = payload.llm_config
     use_custom_image = bool(
         cfg and cfg.provider == "openai_compatible" and (
@@ -3102,6 +3186,7 @@ def _generate_image_bytes(project_id: str, payload: GenerateImageInput, request:
             )
         try:
             meter = WorkbenchMeter(store, _current_user_id(request), image_credentials()[1], project_id)
+            meter.purchase_project_images = purchase_project and cloud_business.enabled()
             content = generate_image(payload.prompt.strip(), meter)
         except InsufficientCreditsError as exc:
             raise HTTPException(status_code=402, detail=str(exc)) from exc
@@ -3126,7 +3211,7 @@ class EngineProjectImage(BaseModel):
 
 @app.post("/internal/direct/project-image")
 def direct_project_image(payload: EngineProjectImage, request: Request):
-    content = _generate_image_bytes(payload.project_id, payload.request, request)
+    content = _generate_image_bytes(payload.project_id, payload.request, request, purchase_project=True)
     return {"mime": _image_mime(content), "content_base64": base64.b64encode(content).decode("ascii")}
 
 

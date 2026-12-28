@@ -47,6 +47,8 @@ class WorkbenchMeter:
         self.api_key_id = api_key_id
         self.project_id = project_id
         self.record_interaction_text = True
+        self.purchase_project_images = False
+        self.purchase_project_text = False
         self.flat_text_pricing = False
         self.background_reconciliation = (
             os.environ.get("BILLING_BACKGROUND_RECONCILIATION", "").lower() == "true"
@@ -65,11 +67,22 @@ class WorkbenchMeter:
         if flat_text and hold_micro_cny is not None:
             raise ValueError("固定文本计费不接受外部预留金额")
         request_id = f"{PRICE_VERSION}_{uuid.uuid4().hex}"
-        self.store.reserve_workbench_usage(
-            self.user_id, request_id, model,
-            choose_chat_price_micro() if flat_text else hold_micro_cny or self.TEXT_HOLD_MICRO_CNY,
-            self.api_key_id,
-        )
+        if self.purchase_project_images:
+            if model != "gpt-image-2" or hold_micro_cny != 2_000_000 or not self.project_id:
+                raise ValueError("项目权益只允许预留项目配图")
+            self.store.reserve_workbench_project_image(
+                self.user_id, self.project_id, request_id, self.api_key_id,
+            )
+        elif self.purchase_project_text:
+            self.store.reserve_workbench_project_text(
+                self.user_id, self.project_id, request_id, model, self.api_key_id,
+            )
+        else:
+            self.store.reserve_workbench_usage(
+                self.user_id, request_id, model,
+                choose_chat_price_micro() if flat_text else hold_micro_cny or self.TEXT_HOLD_MICRO_CNY,
+                self.api_key_id,
+            )
         if self.project_id and hasattr(self.store, "record_workbench_interaction"):
             try:
                 self.store.record_workbench_interaction(
