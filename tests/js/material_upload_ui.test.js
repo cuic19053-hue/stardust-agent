@@ -120,7 +120,7 @@ function harness(sharedSession = new Map()) {
       clearDocumentPreview, fetchDocumentBlob, uploadFiles,
       uploadFilesToCloud, cloudUploadIntent, uploadResumable, setUploadKind, oversizedUploadError,
       renderPrivacyNotice, showModelStatus, updateTemplateQuickActions,
-      syncAuthControls, initializeCloudAuth, submitAuthForm, handleRedeemCode, focusPurchaseRedemption,
+      syncAuthControls, initializeCloudAuth, submitAuthForm, handleRedeemCode, focusPurchaseRedemption, refreshPurchaseBadge,
       readPublicCache, writePublicCache, sameOriginAuthFetch, storeLlmConfig, loadCloudModelConfig, saveSelectedLlmConfig,
       sendChat, syncChatControls, clearInterruptedChatMessages, loadProject, refreshProjects, closeDeletedProject, startApplication, deleteCurrentProject, startGeneralChat, selectConversationSkill, configureSkillWorkspace, renderFacts, recordFactInput, saveFacts, renderSections, restoreOutlineEditor, renderOutline, generateOutline, recommendOutline, saveOutline, validate, restoreInterruptedChatMessage, updateRecoveredChatInput, startBatchGeneration, cancelBatchGeneration,
       exportDoc, fetchExportBlob, flushDraftEdits, showChatDrafts, clearExportArtifacts, focusDraftSection, handleTabNavigation,
@@ -162,6 +162,24 @@ test("the purchase shortcut focuses a redemption form the customer can use", () 
   h.element("#singleProjectCardSubmit").disabled = true;
   h.ui.focusPurchaseRedemption();
   assert.deepEqual(actions, ["focus account", "scroll account", "focus project", "scroll project", "focus account", "scroll account"]);
+});
+
+test("generation purchase links follow project coverage and available credits", async () => {
+  const h = harness();
+  h.ui.state.authConfig = { membership_checkout_enabled: true, preset_enabled: true };
+  h.ui.state.authSession = { user: { id: "buyer" } };
+  h.ui.state.llmConfig = { provider: "preset" };
+  h.ui.state.project = { id: "project-id", state: { skill_id: "innovation-research" } };
+  let entitlement = { membership_tier: "trial", project_covered: false, available_projects: 0 };
+  h.ui.setApi(async () => entitlement);
+  await h.ui.refreshPurchaseBadge();
+  assert.equal(h.element("#generationOffer").classList.contains("hidden"), false);
+  assert.equal(h.element("#draftGenerationOffer").classList.contains("hidden"), false);
+
+  entitlement = { membership_tier: "five_projects", project_covered: false, available_projects: 2 };
+  await h.ui.refreshPurchaseBadge();
+  assert.equal(h.element("#draftGenerationOffer").classList.contains("hidden"), true);
+  assert.equal(h.element("#projectPurchaseCoverage").textContent, "当前项目可使用套餐额度");
 });
 
 test("a review issue opens the chapter panel and focuses an editor in a folded preview", () => {

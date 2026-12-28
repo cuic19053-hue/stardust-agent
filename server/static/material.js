@@ -809,10 +809,15 @@
   async function submit(kind, target, paid, extra = {}, { onSending, onAccepted, checking = false } = {}) {
     const scope = captureWorkspace();
     if (workerStatus() === false) throw new Error("材料后台暂未启用，请刷新项目后继续。");
+    const billingNote = host.state.authConfig?.membership_checkout_enabled
+      ? (host.state.llmConfig?.provider === "preset"
+        ? "平台生成使用项目权益，五项目包首次使用时会为当前项目分配一个名额。"
+        : "你当前使用自带 API，费用由对应服务商收取。")
+      : "平台模型优先使用项目权益，五项目包首次使用平台生成会绑定该项目。无权益时按积分结算，自带 API 由服务商收费。";
     if (paid && !confirm((checking ? "暂未查到上次任务。继续会沿用原编号，只有任务尚未登记才会创建。\n" : "") +
         (kind === "section" ? "本章沿用现有撰写与评审流程，最多六次模型请求。" :
         kind === "figure" ? "本次生成一张图片。" : "本次调用一次文字模型拟定候选方案。") +
-        "平台模型优先使用项目权益，五项目包首次使用平台生成会绑定该项目。无权益时按积分结算，自定义模型由服务商收费。是否确认？")) return null;
+        billingNote + "是否确认？")) return null;
     const body = {
       revision: data?.context.revision ?? host.state.project.material_revision,
       kind, target, idempotency_key: extra.idempotency_key || crypto.randomUUID().replaceAll("-", ""),
