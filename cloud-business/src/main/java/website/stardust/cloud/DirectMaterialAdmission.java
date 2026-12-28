@@ -25,6 +25,7 @@ class DirectMaterialAdmission {
     private final boolean workerReady;
     private final boolean platformReady;
     private final String environment;
+    @Value("${MEMBERSHIP_CHECKOUT_ENABLED:false}") private boolean membershipCheckout;
 
     DirectMaterialAdmission(DirectMaterialData data, DirectMaterialStorage storage, DirectEngine engine, CloudTasks tasks,
             @Value("${MATERIAL_WORKER_READY:false}") boolean workerReady,
@@ -103,7 +104,10 @@ class DirectMaterialAdmission {
             String provider = config.path("provider").asText("preset");
             require(Set.of("preset", "openai_compatible").contains(provider));
             platform = provider.equals("preset");
-            if (platform) unavailableUnless(platformReady, "平台材料模型任务暂不可用");
+            if (platform) {
+                unavailableUnless(platformReady, "平台材料模型任务暂不可用");
+                if (membershipCheckout) data.requireMembership(auth, pid);
+            }
         }
         String id = DirectProjectStore.newId();
         String savedSnapshot = null;

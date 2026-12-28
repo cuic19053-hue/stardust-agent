@@ -116,6 +116,12 @@ class DirectWorkbench {
             caps = json.createObjectNode();
         }
         billing.publicRedemptionSettings(settings, engine.brokerEnabled() ? caps : null);
+        boolean membership = env.getProperty("MEMBERSHIP_CHECKOUT_ENABLED", Boolean.class, false);
+        settings.put("membership_checkout_enabled", membership);
+        if (membership) {
+            settings.put("card_redemption_enabled", false).put("voucher_redemption_enabled", false);
+            settings.put("card_shop_url", "");
+        }
         for (String capability : new String[]{"preset_enabled","private_embedding_configured"})
             settings.put(capability,caps.path(capability).booleanValue());
         return settings;

@@ -83,8 +83,8 @@
           <div id="modelStatus" class="model-status">
             <span class="status-dot"></span> 正在检查模型状态…
           </div>
-          <button type="button" id="creditsBadgeBtn" class="credits-badge-btn" title="查看积分余额与充值">
-            积分 <span id="userCreditsValue">—</span><span id="rechargeLabel" class="hidden">· 充值</span>
+          <button type="button" id="creditsBadgeBtn" class="credits-badge-btn" aria-haspopup="dialog" aria-controls="rechargeDialog">
+            <span id="purchaseBadgeLabel">购买方案</span><span id="creditsBadgeBalance"> · 积分 <span id="userCreditsValue">—</span></span>
           </button>
           <button type="button" id="contactDevBtn" class="model-settings-button" title="售后咨询与进群交流">
             联系与反馈
@@ -241,6 +241,7 @@
             <div class="eyebrow"><span class="sparkle">✦</span> <span id="projectSkillName">申报材料工作区</span></div>
             <div class="project-title-row">
               <h1 id="projectHeading" title="点击可修改课题名称"></h1>
+              <p id="projectPurchaseCoverage" class="muted" role="status" hidden></p>
               <button type="button" id="renameProjectBtn" class="rename-title-btn" title="修改项目名称">✏️</button>
             </div>
             <div id="projectMeta" class="project-meta"></div>
@@ -502,7 +503,8 @@
               </div>
               <div id="workbenchImageControls" class="diagram-controls hidden">
                 <input id="workbenchImagePrompt" maxlength="2000" placeholder="描述需要生成的项目配图">
-                <button id="generateWorkbenchImageBtn" class="button button-secondary button-small">生成配图（预留20积分）</button>
+                <button id="generateWorkbenchImageBtn" class="button button-secondary button-small">生成配图</button>
+                <small class="muted">项目权益包含配图。生成前会检查当前项目的权益。</small>
                 <p id="workbenchImageStatus" role="status" class="muted" hidden></p>
               </div>
               <div id="diagramGallery" class="diagram-gallery"></div>
@@ -668,7 +670,7 @@
         <input type="radio" name="llmProvider" value="preset" id="providerPreset" checked>
         <span>
           <strong>平台模型</strong>
-          <small>无需配置 API Key，按实际用量扣除积分。</small>
+          <small>使用平台配置，按当前项目权益放行。</small>
         </span>
       </label>
       <label class="model-provider-option">
@@ -682,14 +684,14 @@
         <input type="radio" name="llmProvider" value="openai_compatible" id="providerCustom">
         <span>
           <strong>自定义 API (BYOK)</strong>
-          <small>自带 API Key，兼容 DeepSeek / OpenAI / Qwen / Claude，不消耗平台积分。</small>
+          <small>自带 API Key，兼容 DeepSeek / OpenAI / Qwen / Claude，费用由所选模型服务结算。</small>
         </span>
       </label>
     </div>
     <div id="presetModelFields" class="model-config-fields">
       <div id="presetModelCards" class="preset-model-cards"></div>
-      <small>无需手动选模型；调用前预留积分，成功后按实际用量结算。当前剩余：<strong id="presetDialogCredits">--</strong> 点。</small>
-      <small>文字预留 2 积分，生图预留 20 积分，核对用量后退回差额。图片费用使用固定换算汇率 $1＝¥6.705025（2026-10-14 参考汇率，并非实时汇率）。</small>
+      <small id="purchaseModelGuide" class="hidden">平台提供预设模型，按当前项目权益放行。</small>
+      <small id="legacyPresetPricing">文字预留 2 积分，生图预留 20 积分，按实际用量结算。当前剩余 <strong id="presetDialogCredits">—</strong> 点。</small>
     </div>
     <div id="localModelFields" class="model-config-fields">
       <label class="field">
@@ -748,15 +750,15 @@
   </dialog>
 
   <!-- 积分中心与收银台弹窗 -->
-  <dialog id="rechargeDialog" class="recharge-dialog">
+  <dialog id="rechargeDialog" class="recharge-dialog" aria-labelledby="rechargeDialogTitle">
     <div class="model-settings-head">
       <div>
-        <h2>积分中心与充值</h2>
+        <h2 id="rechargeDialogTitle">购买方案与积分</h2>
       </div>
       <button type="button" id="closeRechargeBtn" class="icon-button" aria-label="关闭">×</button>
     </div>
-    <div class="recharge-balance-banner">
-      <div class="balance-meta">
+    <div id="purchaseTrialBanner" class="recharge-balance-banner">
+      <div id="legacyPurchaseBalance" class="balance-meta">
         <span class="balance-label">当前账户剩余积分</span>
         <span class="balance-val"><strong id="rechargeModalCredits">—</strong> <small>点</small></span>
       </div>
@@ -765,8 +767,9 @@
     <section class="purchase-options" aria-labelledby="purchaseOptionsTitle">
       <div class="purchase-options-head">
         <h3 id="purchaseOptionsTitle">选择使用方案</h3>
-        <span>支付宝支付接入中</span>
+        <span>砖块儿收款</span>
       </div>
+      <p id="purchaseProjectPrompt" class="purchase-status" role="status" hidden></p>
       <div class="purchase-option-list">
         <article class="purchase-option">
           <div class="purchase-option-copy">
@@ -775,22 +778,73 @@
           </div>
           <div class="purchase-option-action">
             <strong>¥9.90</strong>
-            <button type="button" class="button button-secondary" data-planned-product="单项目材料">立即购买</button>
+            <a class="button button-secondary" href="https://zhuankuai.com/o/bread/u5gPOyZQ" target="_blank" rel="noopener">去砖块儿购买</a>
           </div>
         </article>
         <article class="purchase-option">
           <div class="purchase-option-copy">
-            <h4>终身会员</h4>
-            <p>一次购买，不限生成次数。会员共用公共账号，项目和材料对其他会员可见。</p>
+            <h4>5 个项目</h4>
+            <p>含 5 个项目的文字与配图，每个项目可反复修改、重新生成。折合 ¥7.98／项目。</p>
+            <p id="purchaseProjectAllowance" role="status" hidden></p>
+          </div>
+          <div class="purchase-option-action">
+            <strong>¥39.90</strong>
+            <a class="button button-secondary" href="https://zhuankuai.com/o/bread/uNLUlU2Qg" target="_blank" rel="noopener">去砖块儿购买</a>
+          </div>
+        </article>
+        <article class="purchase-option">
+          <div class="purchase-option-copy">
+            <h4>终身买断</h4>
+            <p>一次购买，不限生成次数。使用自己的账号进入共享工作区，查看会员主动分享的正文副本。</p>
           </div>
           <div class="purchase-option-action">
             <strong>¥199.90</strong>
-            <button type="button" class="button button-secondary" data-planned-product="终身会员">立即购买</button>
+            <a class="button button-secondary" href="https://zhuankuai.com/o/bread/u8U19I5T7" target="_blank" rel="noopener">去砖块儿购买</a>
           </div>
         </article>
       </div>
-      <p id="purchaseStatus" class="purchase-status" role="status" aria-live="polite">支付宝支付尚未开通，暂时无法购买。</p>
+      <p class="purchase-status">在砖块儿付款后，从订单详情复制兑换码，回到此处兑换。</p>
+      <button type="button" id="jumpToPurchaseRedemption" class="link-btn" hidden>我有兑换码</button>
+      <form id="singleProjectCardForm" class="redeem-box" hidden>
+        <label class="redeem-title" for="singleProjectCardCode">兑换单项目卡</label>
+        <p id="singleProjectCardTarget" class="balance-sub"></p>
+        <div class="redeem-row">
+          <input id="singleProjectCardCode" type="text" placeholder="粘贴单项目兑换码" maxlength="48"
+                 autocomplete="off" autocapitalize="off" spellcheck="false" required
+                 aria-describedby="singleProjectCardTarget">
+          <button type="submit" id="singleProjectCardSubmit" class="button button-secondary">兑换到当前项目</button>
+        </div>
+        <output id="singleProjectCardFeedback" class="balance-sub" aria-live="polite"></output>
+      </form>
+      <form id="accountPurchaseCardForm" class="redeem-box" hidden>
+        <label class="redeem-title" for="accountPurchaseCardCode">兑换五项目包或终身卡</label>
+        <p id="accountPurchaseCardTarget" class="balance-sub">兑换后，权益会发放到当前登录账号。</p>
+        <div class="redeem-row">
+          <input id="accountPurchaseCardCode" type="text" placeholder="粘贴五项目包或终身卡兑换码" maxlength="48"
+                 autocomplete="off" autocapitalize="off" spellcheck="false" required
+                 aria-describedby="accountPurchaseCardTarget">
+          <button type="submit" id="accountPurchaseCardSubmit" class="button button-secondary">兑换到当前账号</button>
+        </div>
+        <output id="accountPurchaseCardFeedback" class="balance-sub" aria-live="polite"></output>
+      </form>
+      <p id="purchaseDeliveryStatus" class="purchase-status" role="status" hidden></p>
+      <button type="button" id="purchaseWorkspaceBtn" class="button button-secondary" aria-controls="purchaseWorkspace" aria-expanded="false" hidden>进入共享工作区</button>
+      <section id="purchaseWorkspace" class="purchase-workspace" aria-labelledby="purchaseWorkspaceTitle" hidden>
+        <h3 id="purchaseWorkspaceTitle">共享工作区</h3>
+        <p>发布当前项目的已保存正文副本，其他终身会员可查看。</p>
+        <button type="button" id="purchaseWorkspacePublish" class="button button-secondary">发布当前项目副本</button>
+        <p id="purchaseWorkspaceStatus" role="status"></p>
+        <ul id="purchaseWorkspaceList"></ul>
+        <button type="button" id="purchaseWorkspacePrev" class="button button-secondary" hidden>上一页</button>
+        <button type="button" id="purchaseWorkspaceNext" class="button button-secondary" hidden>下一页</button>
+        <div id="purchaseWorkspacePreview" hidden>
+          <h4 id="purchaseWorkspacePreviewTitle"></h4>
+          <pre id="purchaseWorkspacePreviewText"></pre>
+          <button type="button" id="purchaseWorkspaceWithdraw" class="button button-secondary" hidden>撤下我的副本</button>
+        </div>
+      </section>
     </section>
+    <div id="legacyPurchaseControls">
     <div id="cardShopUnavailable" class="balance-sub">暂时无法购买卡密。</div>
     <div id="rechargeSteps" class="recharge-steps hidden">
       <strong>使用流程</strong>
@@ -825,6 +879,7 @@
     </div>
     <div class="recharge-footer-note">
       <span id="redeemNote" class="hidden">仅支持未使用的余额码。请妥善保管卡密。</span>遇到充值问题？<button type="button" id="rechargeContactDevBtn" class="link-btn">联系售后/开发者微信</button>
+    </div>
     </div>
   </dialog>
 
@@ -943,7 +998,7 @@
           <div class="onboarding-card-body">
             <p>打开「模型配置」查看可用的模型和计费方式。</p>
             <ul>
-              <li id="presetGuide">使用平台模型时，免费对话次数用完后按实际用量扣除积分。点击「积分」查看余额和流水。</li>
+              <li id="presetGuide">通用对话可限额试用。正文撰写和配图使用项目权益。</li>
               <li id="localGuide">使用本地模型时，请先在本机启动 Ollama。</li>
               <li>使用自己的 API Key 时，费用由模型服务商收取。云端版会加密保存你提交的密钥，方便跨设备使用。</li>
             </ul>
@@ -1068,7 +1123,7 @@
             <span class="contact-channel-badge badge-support">售后咨询</span>
             <strong>卡密充值 & 账号问题</strong>
           </div>
-          <p>卡密购买兑换疑问、积分流水核对、功能建议与体验反馈（添加请备注：<b>售后</b>）</p>
+          <p>卡密购买兑换疑问、订单核对、功能建议与体验反馈（添加请备注：<b>售后</b>）</p>
         </div>
 
         <div class="contact-channel-item">

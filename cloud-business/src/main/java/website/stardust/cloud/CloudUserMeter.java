@@ -36,21 +36,34 @@ class CloudUserMeter {
                    @RequestBody ObjectNode args) {
         String owner = CloudIdentity.userId();
         ObjectNode params = JsonNodeFactory.instance.objectNode().put("p_server_secret", capability);
+        boolean finishTrial = action.equals("consume-trial") && args.has("stage");
         String rpc = switch (action) {
             case "consume-trial", "refund-trial" -> {
+                if (finishTrial) {
+                    fields(args, "proof", "operation_id", "stage");
+                    match(args, "stage", "done");
+                    params.put("p_operation_id", match(args, "operation_id", "[a-f0-9]{32}"));
+                    yield "workbench_membership_finish_trial";
+                }
                 fields(args, "proof", "operation_id");
                 params.put("p_operation_id", match(args, "operation_id", "[a-f0-9]{32}"))
                         .put("p_refund", action.equals("refund-trial"));
                 yield "workbench_java_trial";
             }
             case "reserve" -> {
-                fields(args, "proof", "request_id", "api_key_id", "model", "reserved_micro_cny");
+                fields(args, "proof", "request_id", "api_key_id", "model", "reserved_micro_cny", "project_id");
                 String model = match(args, "model", "deepseek-v4(?:\\.1)?-flash|gpt-image-2");
                 long hold = model.equals("gpt-image-2") ? 2_000_000 : 200_000;
                 require(number(args, "reserved_micro_cny", 1) == hold);
-                params.put("p_user_id", owner).put("p_model", model).put("p_reserved_micro_cny", hold)
-                        .put("p_api_key_id", number(args, "api_key_id", 1))
+                params.put("p_api_key_id", number(args, "api_key_id", 1))
                         .put("p_request_id", match(args, "request_id", "o2x1_[a-f0-9]{32}"));
+                if (args.has("project_id")) {
+                    params.put("p_project_id", match(args, "project_id", "[a-f0-9]{32}"));
+                    if (model.equals("gpt-image-2")) yield "workbench_reserve_project_image";
+                    params.put("p_model", model);
+                    yield "workbench_reserve_project_text";
+                }
+                params.put("p_user_id", owner).put("p_model", model).put("p_reserved_micro_cny", hold);
                 yield "workbench_backend_reserve_usage";
             }
             case "settle" -> {
@@ -88,7 +101,8 @@ class CloudUserMeter {
         if (result == null) throw SupabaseClient.unavailable();
         if (action.equals("settle") && result.isArray() && result.size() == 1) result = result.get(0);
         boolean confirmed = switch (action) {
-            case "consume-trial", "refund-trial" -> result.isIntegralNumber() && result.canConvertToInt()
+            case "consume-trial", "refund-trial" -> finishTrial ? result.isBoolean()
+                    : result.isIntegralNumber() && result.canConvertToInt()
                     && result.intValue() >= (action.equals("consume-trial") ? -1 : 0) && result.intValue() <= 3;
             case "switch" -> result.isBoolean();
             case "reserve" -> {

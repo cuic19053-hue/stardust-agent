@@ -31,6 +31,8 @@ class DirectBillingRedemption {
     private final DirectBillingProvider provider;
     private final CloudAccounts accounts;
     private final SecureRandom random = new SecureRandom();
+    @org.springframework.beans.factory.annotation.Value("${MEMBERSHIP_CHECKOUT_ENABLED:false}")
+    private boolean membershipCheckout;
 
     DirectBillingRedemption(DirectBillingSettings settings, DirectBillingLedger ledger, DirectBillingProvider provider, CloudAccounts accounts, DirectBillingBroker broker) {
         this.broker = broker;
@@ -42,6 +44,8 @@ class DirectBillingRedemption {
 
     @PostMapping("/api/pay/redeem")
     ResponseEntity<ObjectNode> redeem(@RequestHeader("Authorization") String authorization, @RequestBody ObjectNode body, HttpServletRequest request) {
+        if (membershipCheckout)
+            throw new ResponseStatusException(HttpStatus.GONE, "请在购买与兑换页面使用项目兑换卡。");
         String jwt = CloudIdentity.token(authorization), owner = CloudIdentity.userId();
         String input = DirectAccountAuth.field(body, "code", 1, 512);
         boolean paired = input.toUpperCase(Locale.ROOT).contains("AGT1-");

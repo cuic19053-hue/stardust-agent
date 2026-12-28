@@ -47,6 +47,23 @@ class CloudUserMeterTest {
         verify(db, times(1)).rpc(any(), any(), any());
     }
 
+    @Test void signedImageReservationUsesOnlyTheAttestedProject() throws Exception {
+        String project = "b".repeat(32);
+        ObjectNode args = json.createObjectNode().put("request_id", REQUEST).put("model", "gpt-image-2")
+                .put("api_key_id", 17).put("reserved_micro_cny", 2_000_000).put("project_id", project)
+                .put("proof", "107096fab2b4fbe06403c1c68ee1ac0626673a4e8ab87dc10e7b4ecda3dad1ee");
+        ObjectNode expected = json.createObjectNode().put("p_request_id", REQUEST).put("p_api_key_id", 17L)
+                .put("p_project_id", project).put("p_server_secret", CAPABILITY);
+        var receipt = json.createObjectNode().put("status", "reserved").put("duplicate", false)
+                .put("purchase_covered", true);
+        when(db.rpc("session", "workbench_reserve_project_image", expected)).thenReturn(receipt);
+        send(PRIMARY, "reserve", args).andExpect(status().isOk()).andExpect(content().json(receipt.toString()));
+        send(PRIMARY, "reserve", args.deepCopy().put("project_id", "c".repeat(32))).andExpect(status().isForbidden());
+        send(PRIMARY, "reserve", args.deepCopy().put("model", "deepseek-v4-flash")
+                .put("reserved_micro_cny", 200_000)).andExpect(status().isForbidden());
+        verify(db, times(1)).rpc(any(), any(), any());
+    }
+
     @Test void settlementRequiresTheCompleteLegacyOrReviewReceipt() throws Exception {
         ObjectNode args = json.createObjectNode().put("request_id", REQUEST).put("actual_micro_cny", 2500)
                 .put("provider_request_id", "deepseek_fixture")

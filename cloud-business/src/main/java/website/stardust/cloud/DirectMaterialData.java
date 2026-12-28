@@ -59,6 +59,10 @@ class DirectMaterialData {
         return project;
     }
 
+    void requireMembership(String auth, String pid) {
+        DirectPurchaseEntitlements.requireProjectCoverage(db, auth, pid);
+    }
+
     JsonNode find(String auth, String pid, String key, String skill) {
         var args = JSON.objectNode().put("p_action", "find");
         args.set("p_args", ids(pid).put("idempotency", key).put("skill_id", skill));
