@@ -1017,8 +1017,10 @@
   function renderFreeChatsIndicator() {
     const remaining = Number(state.freeChatsRemaining || 0);
     const balance = $("#freeChatsBalance");
+    const canTry = remaining > 0 && state.authConfig?.preset_enabled;
     balance.textContent = `免费对话剩余 ${remaining} 次`;
-    balance.classList.toggle("hidden", remaining <= 0 || !state.authConfig?.preset_enabled);
+    balance.classList.toggle("hidden", !canTry);
+    $("#purchaseTrialBanner").classList.toggle("hidden", membershipCheckout() && !canTry);
     $("#freeChatCountNum").textContent = String(remaining);
     $("#freeChatHint").classList.toggle("hidden", remaining <= 0 || state.llmConfig.provider !== "preset");
   }
@@ -7422,7 +7424,8 @@
     const membership = config.membership_checkout_enabled === true;
     const canRedeem = !membership && state.cardRedemptionEnabled;
     $("#legacyPurchaseControls").hidden = membership;
-    $("#legacyPurchaseBalance").hidden = membership;
+    $("#legacyPurchaseBalance").classList.toggle("hidden", membership);
+    renderFreeChatsIndicator();
     if (membership) $("#rechargeDialogTitle").textContent = "购买与兑换";
     $("#creditsBadgeBalance").classList.toggle("hidden", membership || !config.cloud_mode && !config.preset_enabled && !canRedeem && !pilot);
     $("#redeemBox").classList.toggle("hidden", !canRedeem && !pilot);
