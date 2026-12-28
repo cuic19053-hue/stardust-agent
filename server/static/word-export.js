@@ -89,17 +89,11 @@
       if (exportInProgress) return;
       const projectId = state.project?.id;
       const retry = pendingDownload && pendingDownload.projectId === projectId;
-      const label = retry ? "重试下载 Word" : attemptFor(projectId) ? "检查 Word 导出结果" : "";
-      const [btn, topBtn, headingBtn] = exportButtons();
-      for (const button of [btn, topBtn, headingBtn]) {
+      const label = retry ? "重试下载 Word" : attemptFor(projectId) ? "检查 Word 导出结果" : "导出 Word 草稿";
+      for (const button of exportButtons()) {
         if (!button) continue;
         button.disabled = false;
-        if (label) button.textContent = label;
-      }
-      if (!label) {
-        if (btn) btn.innerHTML = '生成并下载 Word 申报书 <span>↓</span>';
-        if (topBtn) topBtn.innerHTML = '<span>📥 导出草稿</span>';
-        if (headingBtn) headingBtn.textContent = "📥 导出 Word";
+        button.textContent = label;
       }
     }
 

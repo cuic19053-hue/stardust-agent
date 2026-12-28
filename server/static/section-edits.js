@@ -246,6 +246,7 @@
 
     return {
       open, record, detachEditors, removeProject, clear, flushDraftEdits, confirmGeneratedSection, applyGeneratedSection,
+      statsFor: key => sectionEdits.get(key)?.display?.stats,
       isAttached: (key, editor) => sectionEdits.get(key)?.display?.editor === editor,
       hasUnsaved, archivedLocalDraft,
       hasLocalContent: (id, sid) => Boolean(sectionEdits.get(`${id}\0${sid}`)?.content.trim()),

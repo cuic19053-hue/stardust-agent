@@ -120,7 +120,7 @@ function harness(sharedSession = new Map()) {
       clearDocumentPreview, fetchDocumentBlob, uploadFiles,
       uploadFilesToCloud, cloudUploadIntent, uploadResumable, setUploadKind, oversizedUploadError,
       renderPrivacyNotice, showModelStatus, updateTemplateQuickActions,
-      syncAuthControls, initializeCloudAuth, submitAuthForm, handleRedeemCode,
+      syncAuthControls, initializeCloudAuth, submitAuthForm, handleRedeemCode, focusPurchaseRedemption,
       readPublicCache, writePublicCache, sameOriginAuthFetch, storeLlmConfig, loadCloudModelConfig, saveSelectedLlmConfig,
       sendChat, syncChatControls, clearInterruptedChatMessages, loadProject, refreshProjects, closeDeletedProject, startApplication, deleteCurrentProject, startGeneralChat, selectConversationSkill, configureSkillWorkspace, renderFacts, recordFactInput, saveFacts, renderSections, restoreOutlineEditor, renderOutline, generateOutline, recommendOutline, saveOutline, validate, restoreInterruptedChatMessage, updateRecoveredChatInput, startBatchGeneration, cancelBatchGeneration,
       exportDoc, fetchExportBlob, flushDraftEdits, showChatDrafts, clearExportArtifacts, focusDraftSection, handleTabNavigation,
@@ -147,6 +147,22 @@ const doc = {
   kind: "source",
   confirmed: false,
 };
+
+test("the purchase shortcut focuses a redemption form the customer can use", () => {
+  const h = harness();
+  const actions = [];
+  for (const [type, label] of [["singleProject", "project"], ["accountPurchase", "account"]]) {
+    const input = h.element(`#${type}CardCode`);
+    input.form = { scrollIntoView: () => actions.push(`scroll ${label}`) };
+    input.focus = () => actions.push(`focus ${label}`);
+  }
+  h.ui.focusPurchaseRedemption();
+  h.ui.state.project = { id: "project-id" };
+  h.ui.focusPurchaseRedemption();
+  h.element("#singleProjectCardSubmit").disabled = true;
+  h.ui.focusPurchaseRedemption();
+  assert.deepEqual(actions, ["focus account", "scroll account", "focus project", "scroll project", "focus account", "scroll account"]);
+});
 
 test("a review issue opens the chapter panel and focuses an editor in a folded preview", () => {
   const h = harness();
@@ -534,7 +550,7 @@ test("personal award workspaces use student-specific fields and guidance", () =>
     const labels = h.element("#factsSummary").children.map(child => child.children[0]?.textContent);
     assert.ok(labels.includes("所在学院"));
     assert.ok(!labels.includes("预算") && !labels.includes("项目名称") && !labels.includes("负责人照片"));
-    assert.equal(h.element("#panel-materials .panel-heading h2").textContent, "个人参考材料与知识库");
+    assert.equal(h.element("#panel-materials .panel-heading h2").textContent, "个人材料");
     assert.equal(h.element("#sources-panel .panel-heading h2").textContent, "学校通知与申报依据");
     const prompts = h.element("#chatTools").children.map(child => child.textContent);
     assert.equal(prompts.some(text => text.includes("家庭")), id === "grant-application");
@@ -542,7 +558,7 @@ test("personal award workspaces use student-specific fields and guidance", () =>
     if (id === "graduate-recommendation") assert.ok(prompts.some(text => text.includes("个人陈述")));
   }
   h.ui.configureSkillWorkspace({ state: { skill_id: "innovation-research", skill_category: "research" } });
-  assert.equal(h.element("#panel-materials .panel-heading h2").textContent, "项目参考材料与知识库");
+  assert.equal(h.element("#panel-materials .panel-heading h2").textContent, "项目材料");
   assert.equal(h.element("#sources-panel .panel-heading h2").textContent, "学术文献检索与官方立项依据");
 });
 
@@ -670,7 +686,7 @@ test("batch recovery resumes only the pending chapter and leaves prior and later
   assert.equal(h.ui.state.project.sections.done, "已经生成");
   assert.equal(h.ui.state.project.sections.pending, "找回第二章");
   assert.equal(h.ui.state.project.sections.later, undefined);
-  assert.equal(h.element("#batchGenerateSectionsBtn").textContent, "⚡ 批量生成所有章节");
+  assert.equal(h.element("#batchGenerateSectionsBtn").textContent, "批量生成所有章节");
 });
 
 test("cancelling batch generation while the route is loading sends neither kind of generation request", async () => {
@@ -753,7 +769,7 @@ test("Word export retries a failed download without generating a second document
   assert.equal(exports, 1);
   assert.equal(attempts, 2);
   assert.equal(h.created.length, 1);
-  assert.equal(h.element("#headingExportBtn").textContent, "📥 导出 Word");
+  assert.equal(h.element("#headingExportBtn").textContent, "导出 Word 草稿");
 });
 
 test("a lost Word export receipt survives a reload and downloads the original file", async () => {
@@ -796,7 +812,7 @@ test("a lost Word export receipt survives a reload and downloads the original fi
   assert.equal(reloaded.requests[0].options.headers.Authorization, "Bearer new-jwt");
   assert.equal(reloaded.created.length, 1);
   assert.match(reloaded.element("#exportResult").children[0].textContent, /学校模板待核对/);
-  assert.equal(reloaded.element("#headingExportBtn").textContent, "📥 导出 Word");
+  assert.equal(reloaded.element("#headingExportBtn").textContent, "导出 Word 草稿");
   assert.ok(![...first.session.keys()].some(key => key.startsWith("stardust-word-export-v1:")));
 });
 
@@ -814,15 +830,15 @@ test("an uncertain Word export remains scoped and a new edit invalidates it", as
   });
   await h.ui.exportDoc();
   await h.ui.loadProject(second.id, { refreshList: false });
-  assert.equal(h.element("#headingExportBtn").textContent, "📥 导出 Word");
+  assert.equal(h.element("#headingExportBtn").textContent, "导出 Word 草稿");
   h.ui.state.authSession.user = { id: "student-two" };
   await h.ui.loadProject(first.id, { refreshList: false });
-  assert.equal(h.element("#headingExportBtn").textContent, "📥 导出 Word");
+  assert.equal(h.element("#headingExportBtn").textContent, "导出 Word 草稿");
   h.ui.state.authSession.user = { id: "student-one" };
   await h.ui.loadProject(first.id, { refreshList: false });
   assert.equal(h.element("#headingExportBtn").textContent, "检查 Word 导出结果");
   h.ui.clearExportArtifacts();
-  assert.equal(h.element("#headingExportBtn").textContent, "📥 导出 Word");
+  assert.equal(h.element("#headingExportBtn").textContent, "导出 Word 草稿");
   assert.ok(![...h.session.keys()].some(key => key.startsWith("stardust-word-export-v1:")));
 });
 
@@ -870,7 +886,7 @@ test("a missing background export receipt can be recovered after refresh", async
   assert.equal(submissions, 1);
   assert.equal(checks.length, 2);
   assert.equal(refreshed.created.length, 1);
-  assert.equal(refreshed.element("#headingExportBtn").textContent, "📥 导出 Word");
+  assert.equal(refreshed.element("#headingExportBtn").textContent, "导出 Word 草稿");
 });
 
 test("a stalled Word download times out and releases the toolbar for retry", async () => {
@@ -915,7 +931,7 @@ test("a different server export invalidates the download receipt", async () => {
   await h.ui.exportDoc();
   assert.equal(h.created.length, 0);
   assert.match(h.element("#toast").textContent, /重新导出/);
-  assert.equal(h.element("#headingExportBtn").textContent, "📥 导出 Word");
+  assert.equal(h.element("#headingExportBtn").textContent, "导出 Word 草稿");
   await h.ui.exportDoc();
   assert.equal(exports, 2);
   assert.equal(h.created.length, 1);
