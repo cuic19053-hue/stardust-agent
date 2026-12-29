@@ -72,7 +72,10 @@ class CloudWorkerMeter {
             boolean image = "figure".equals(context.path("kind").asText()) &&
                 "gpt".equals(payload.path("spec").path("renderer").asText());
             boolean text = Set.of("section", "outline", "plan").contains(context.path("kind").asText());
-            if (action.equals("switch")) require(text);
+            if (action.equals("switch")) {
+                boolean bailianImage = image && args.path("api_key_id").asLong() == 2100000001L;
+                require(text || bailianImage);
+            }
             else require(image && "gpt-image-2".equals(args.path("model").asText()) ||
                 text && Set.of("deepseek-v4-flash", "deepseek-v4.1-flash").contains(args.path("model").asText()));
         }

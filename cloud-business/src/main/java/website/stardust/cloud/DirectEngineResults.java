@@ -109,7 +109,7 @@ class DirectEngineResults {
     private static void validateReceipt(ObjectNode body) {
         require(body.path("review_only").isBoolean());
         match(body, "request_id", CloudWorker.USAGE_ID);
-        match(body, "provider_id", "deepseek_[A-Za-z0-9_-]{1,100}");
+        match(body, "provider_id", "(deepseek|bailian)_[A-Za-z0-9_-]{1,100}");
         number(body, "amount", 0);
     }
 
@@ -117,7 +117,7 @@ class DirectEngineResults {
         require(body.path("review_only").isBoolean());
         ObjectNode params = obj().put("p_backend", backendSecret()).put("p_owner", owner).put("p_kind", kind)
                 .put("p_job", job).put("p_worker", worker).put("p_request", match(body, "request_id", CloudWorker.USAGE_ID))
-                .put("p_amount", number(body, "amount", 0)).put("p_provider", match(body, "provider_id", "deepseek_[A-Za-z0-9_-]{1,100}"))
+                .put("p_amount", number(body, "amount", 0)).put("p_provider", match(body, "provider_id", "(deepseek|bailian)_[A-Za-z0-9_-]{1,100}"))
                 .put("p_review_only", body.get("review_only").booleanValue());
         return db.rpc(token, "workbench_capture_direct_receipt", params);
     }

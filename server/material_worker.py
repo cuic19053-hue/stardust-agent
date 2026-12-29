@@ -38,6 +38,7 @@ from proposal.model_config_security import decrypt_config
 from proposal.observability import error_code
 from proposal.retrieval import ProjectRetriever
 from proposal.workbench_models import text_model
+from proposal import bailian
 
 log = logging.getLogger("material_worker")
 
@@ -443,14 +444,11 @@ def execute(job, workspace, checkpoint, local_source=None, queue=None):
                 from proposal.workbench_metering import WorkbenchMeter
                 meter_store = local_source
                 meter = WorkbenchMeter(
-                    meter_store, payload["owner_id"], int(os.environ["WOPALLY_WORKBENCH_API_KEY_ID"])
+                    meter_store, payload["owner_id"], bailian.platform_text_key_id()
                 )
-                candidate = OllamaAgent(
-                    store, tools, base_url=os.environ["WOPALLY_MODEL_BASE_URL"],
-                    model=text_model(), provider="openai_compatible",
-                    api_key=os.environ["WOPALLY_WORKBENCH_API_KEY"], meter=meter, platform_transport=True,
-                )
-                candidate.request_opener = api.wopally_urlopen
+                candidate = OllamaAgent(store, tools, model=text_model(), meter=meter, **bailian.platform_text_options())
+                if not bailian.enabled():
+                    candidate.request_opener = api.wopally_urlopen
             else:
                 previous = api.store, api.tools, api.agent
                 api.store, api.tools, api.agent = store, tools, OllamaAgent(store, tools)

@@ -77,6 +77,7 @@ from proposal.storage import (CreditRateLimitError, DocumentFileCleanupPending, 
 from proposal.supabase_store import DocumentRegistrationRejected, SupabaseStore, request_identity
 from proposal.workbench_metering import WorkbenchMeter
 from proposal.workbench_models import text_model
+from proposal import bailian
 from proposal.workbench_images import generate_image, generate_image_deferred, generate_custom_image, image_credentials
 from proposal.wopally_usage import UsageUnavailable, WopallyUsage
 from proposal.official_pricing import official_v1_charge, official_2x_charge
@@ -569,21 +570,13 @@ def _agent_for_config(
     if config.provider == "preset":
         if not _platform_bundle_ready():
             raise HTTPException(status_code=503, detail="工作台服务账户与实际用量结算尚未接通")
-        key_id = int(os.environ["WOPALLY_WORKBENCH_API_KEY_ID"])
+        key_id = bailian.platform_text_key_id()
         meter = WorkbenchMeter(store, _current_user_id(request), key_id, project_id)
         if _membership_checkout_enabled():
             if not project_id or not store.membership_project_admission(project_id):
                 raise HTTPException(402, "当前项目尚未解锁，请购买套餐或兑换卡密。")
             meter.purchase_project_text = True
-        return OllamaAgent(
-            store, tools,
-            base_url=os.environ["WOPALLY_MODEL_BASE_URL"].rstrip("/"),
-            model=text_model(),
-            provider="openai_compatible",
-            api_key=os.environ["WOPALLY_WORKBENCH_API_KEY"],
-            meter=meter,
-            platform_transport=True,
-        )
+        return OllamaAgent(store, tools, model=text_model(), meter=meter, **bailian.platform_text_options())
     if config.provider == "ollama":
         if CLOUD_MODE:
             raise HTTPException(
@@ -1167,6 +1160,18 @@ def _card_redemption_enabled() -> bool:
 def _platform_bundle_ready(*, require_ledger: bool = True) -> bool:
     from proposal.direct_engine import has_business_service
     # Explicit operator gate: a credential alone never opens paid inference.
+    if bailian.enabled():
+        try:
+            bailian.platform_client()
+        except ValueError:
+            return False
+        return (
+            _membership_checkout_enabled()
+            and has_business_service()
+            and os.environ.get("WORKBENCH_MODEL_BUNDLE_READY", "").lower() == "true"
+            and os.environ.get("WORKBENCH_MODEL_BUNDLE_PAUSED", "true").lower() == "false"
+            and os.environ.get("BILLING_BACKGROUND_RECONCILIATION", "").lower() == "true"
+        )
     url = urllib.parse.urlparse(os.environ.get("WOPALLY_MODEL_BASE_URL", ""))
     key_id = os.environ.get("WOPALLY_WORKBENCH_API_KEY_ID", "")
     return (
@@ -1292,8 +1297,8 @@ def get_preset_models() -> dict[str, Any]:
         return {"models": [], "plans": []}
     return {
         "models": [{
-            "id": "workbench-bundle", "name": "DeepSeek Flash + GPT Image",
-            "available": True, "description": "写作与生图按任务自动路由，按实际用量结算积分",
+            "id": "workbench-bundle", "name": "平台写作与配图",
+            "available": True, "description": "按任务提供材料写作和配图",
         }],
         "plans": [],
     }
@@ -1311,7 +1316,7 @@ def get_user_balance(request: Request) -> dict[str, Any]:
         )
         if not CLOUD_MODE:
             store.replay_direct_receipts(user_id)
-        if _platform_bundle_ready() and not background_ready:
+        if _platform_bundle_ready() and not bailian.enabled() and not background_ready:
             for pending in store.pending_workbench_usage(user_id):
                 allowed_key_ids = {int(os.environ["WOPALLY_WORKBENCH_API_KEY_ID"])}
                 if pending.get("model") == "gpt-image-2":
@@ -2701,12 +2706,9 @@ def _membership_trial_reply(project_id, payload, request, text):
     if remaining < 0:
         raise HTTPException(402, "体验额度暂不可用，可购买或兑换项目套餐。")
     model = text_model()
-    candidate = OllamaAgent(
-        store, tools, base_url=os.environ["WOPALLY_MODEL_BASE_URL"].rstrip("/"), model=model,
-        provider="openai_compatible", api_key=os.environ["WOPALLY_WORKBENCH_API_KEY"],
-        platform_transport=True,
-    )
-    candidate.request_opener = wopally_urlopen  # No secondary provider or retry for a trial.
+    candidate = OllamaAgent(store, tools, model=model, **bailian.platform_text_options())
+    if not bailian.enabled():
+        candidate.request_opener = wopally_urlopen  # No secondary provider or retry for a trial.
     inputs = {"model": model, "stream": False, "options": {"num_predict": 512}, "messages": [
         {"role": "system", "content": "你是 Stardust Agent。简短回答本轮问题，涉及申报细则时提示核验官方通知。"},
         {"role": "user", "content": text},
@@ -2793,15 +2795,7 @@ def _chat_model_response(project_id, payload, request, fields, *, material_answe
             .get("free_chat_count", 0)
         )
         if is_free:
-            stream_candidate = OllamaAgent(
-                store, tools,
-                base_url=os.environ["WOPALLY_MODEL_BASE_URL"].rstrip("/"),
-                model=text_model(),
-                provider="openai_compatible",
-                api_key=os.environ["WOPALLY_WORKBENCH_API_KEY"],
-                meter=None,
-                platform_transport=True,
-            )
+            stream_candidate = OllamaAgent(store, tools, model=text_model(), **bailian.platform_text_options())
         else:
             stream_candidate = (
                 _agent_for_config(payload.llm_config, request, project_id)
@@ -2848,15 +2842,7 @@ def _chat_model_response(project_id, payload, request, fields, *, material_answe
 
     try:
         if is_free:
-            candidate = OllamaAgent(
-                store, tools,
-                base_url=os.environ["WOPALLY_MODEL_BASE_URL"].rstrip("/"),
-                model=text_model(),
-                provider="openai_compatible",
-                api_key=os.environ["WOPALLY_WORKBENCH_API_KEY"],
-                meter=None,
-                platform_transport=True,
-            )
+            candidate = OllamaAgent(store, tools, model=text_model(), **bailian.platform_text_options())
             observability.emit("model.execution", stage="invoke", status="started", metadata={"billable": False})
             result = material_answer(candidate) if material_answer else candidate.chat(project_id, text)
             observability.emit("model.execution", stage="result_returned", metadata={"billable": False})
@@ -3875,15 +3861,18 @@ def material_worker_model_proxy(payload: MaterialWorkerProxyInput, request: Requ
     acceptance_data = None
     meter = None
     request_id = ""
+    bailian_client = None
     if platform:
         if not platform_material_jobs_ready():
             raise HTTPException(503, "平台材料模型任务暂不可用，正在核对账务。")
         if not _platform_bundle_ready(require_ledger=False):
             raise HTTPException(503, "平台模型通道尚未就绪")
         model = text_model()
-        base_url = os.environ["WOPALLY_MODEL_BASE_URL"].rstrip("/")
-        api_key = os.environ["WOPALLY_WORKBENCH_API_KEY"]
-        api_key_id = int(os.environ["WOPALLY_WORKBENCH_API_KEY_ID"])
+        text_options = bailian.platform_text_options()
+        bailian_client = text_options["bailian_client"]
+        base_url = text_options["base_url"].rstrip("/")
+        api_key = text_options["api_key"]
+        api_key_id = bailian.platform_text_key_id()
         body["model"] = model
         body["thinking"] = {"type": "disabled"}
         try:
@@ -3896,7 +3885,7 @@ def material_worker_model_proxy(payload: MaterialWorkerProxyInput, request: Requ
         meter = WorkbenchMeter(
             MaterialWorkerMeterStore(bridge), context["owner_id"], api_key_id, context["project_id"]
         )
-        opener = wopally_urlopen
+        opener = safe_urlopen if bailian_client else wopally_urlopen
     else:
         ciphertext = job_payload.get("config_ciphertext")
         if not ciphertext:
@@ -3935,9 +3924,13 @@ def material_worker_model_proxy(payload: MaterialWorkerProxyInput, request: Requ
         },
         method="POST",
     )
+    if bailian_client:
+        upstream = bailian_client.chat_request(body)
     if meter:
         try:
             request_id = meter.reserve(model)
+            if bailian_client and not meter.store.switch_workbench_to_direct(meter.user_id, request_id, api_key_id):
+                raise HTTPException(409, "用量预留未确认，本次模型请求未发送。")
             upstream.add_header("User-Agent", f"StardustWorkbench/{request_id}")
         except MaterialWorkerBridgeError as exc:
             if exc.status_code == 402:
@@ -3947,7 +3940,7 @@ def material_worker_model_proxy(payload: MaterialWorkerProxyInput, request: Requ
             raise HTTPException(409, "无法预留本次工作台模型额度，请检查余额或稍后重试") from None
     observability.emit("model.worker_relay", stage="invoke", status="started", usage_request_id=request_id)
     direct = False
-    direct_key = deepseek_fallback.configured_key(model, platform)
+    direct_key = deepseek_fallback.configured_key(model, platform and not bailian_client)
 
     def read_response(response, read_deadline):
         with response, _watch_stream_deadline(response, read_deadline):
@@ -3971,7 +3964,7 @@ def material_worker_model_proxy(payload: MaterialWorkerProxyInput, request: Requ
             else:
                 standby_id = review_standby.configured_key_id()
                 standby_key = os.environ.get("WOPALLY_REVIEW_STANDBY_KEY")
-                if not (meter and isinstance(primary_error, urllib.error.HTTPError) and primary_error.code == 503
+                if not (meter and not bailian_client and isinstance(primary_error, urllib.error.HTTPError) and primary_error.code == 503
                         and standby_id and standby_key and review_standby.is_section_review(context, body)
                         and review_standby.confirmed_routing_rejection(request_id, api_key_id, model)):
                     raise
@@ -4055,7 +4048,15 @@ def material_worker_model_proxy(payload: MaterialWorkerProxyInput, request: Requ
             meter.record_unusable_response(request_id, model, decoded if direct and isinstance(decoded, dict) else None)
         raise HTTPException(502, "模型未返回可用正文，请稍后重试") from None
 
-    if direct:
+    if bailian_client:
+        try:
+            charge = bailian.text_charge(decoded)
+        except (KeyError, TypeError, ValueError):
+            observability.emit("billing.reconciliation_pending", stage="direct_receipt", status="pending",
+                               level="warning", usage_request_id=request_id, code="DIRECT_USAGE_UNCONFIRMED")
+        else:
+            meter.settle_verified_receipt(request_id, *charge)
+    elif direct:
         meter.settle_direct(request_id, decoded)
     observability.record_model_usage(decoded, request_id)
     observability.emit("model.worker_relay", stage="upstream_validated", usage_request_id=request_id)
@@ -4063,7 +4064,7 @@ def material_worker_model_proxy(payload: MaterialWorkerProxyInput, request: Requ
         content = message.get("content")
         meter.complete_interaction(request_id, model, content if isinstance(content, str) else "")
     headers = {"Cache-Control": "private, no-store"}
-    if meter and request_id and not direct:
+    if meter and request_id and not direct and not bailian_client:
         # The Worker immediately calls the separate settlement endpoint after
         # receiving the deliverable response; this keeps each Vercel request
         # comfortably inside the Hobby plan's execution window.

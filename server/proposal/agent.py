@@ -22,6 +22,8 @@ from anyio.from_thread import start_blocking_portal
 
 from .storage import Store
 from .openai_adapter import build_request, tool_call_id
+from .bailian import BailianClient, text_charge as bailian_text_charge
+from .material_network import safe_urlopen
 from .tools import ProposalTools
 from .wopally_transport import RelayConnectionNotEstablished, wopally_urlopen
 from .materials import requirement_prompt
@@ -226,6 +228,7 @@ class OllamaAgent:
         api_key: str = "",
         meter: Any = None,
         platform_transport: bool = False,
+        bailian_client: BailianClient | None = None,
     ):
         self.store = store
         self.tools = tools
@@ -234,9 +237,10 @@ class OllamaAgent:
         self.provider = provider
         self.api_key = api_key
         self.meter = meter
+        self.bailian_client = bailian_client
         # Network routing is independent of billing: free platform chats still
         # need the configured origin/TLS transport. BYOK stays on its own route.
-        self.platform_transport = platform_transport or meter is not None
+        self.platform_transport = platform_transport or meter is not None or bailian_client is not None
         # Vercel candidates are constructed per HTTP action. Reserve time for
         # final response/ledger handling before the function's 60s hard limit.
         self._execution_deadline = (
@@ -365,7 +369,49 @@ class OllamaAgent:
 
     def _platform_fallback_key(self, model):
         return deepseek_fallback.configured_key(
-            model, self.platform_transport and getattr(self, "request_opener", None) is None)
+            model, self.platform_transport and self.bailian_client is None and getattr(self, "request_opener", None) is None)
+
+    def _completion_request(self, body, url, request_id):
+        if self.bailian_client is not None:
+            request = self.bailian_client.chat_request(body)
+            if request_id:
+                try:
+                    marked = self.meter.store.switch_workbench_to_direct(
+                        self.meter.user_id, request_id, self.meter.api_key_id,
+                    )
+                except (OSError, RuntimeError, ValueError, PermissionError):
+                    marked = False
+                if not marked:
+                    raise ModelRequestRejected("用量预留未确认，本次模型请求未发送。")
+            return request
+        return urllib.request.Request(
+            url,
+            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.api_key}",
+                **({"User-Agent": f"StardustWorkbench/{request_id}"} if request_id else {}),
+            },
+            method="POST",
+        )
+
+    def _open_completion(self, request, timeout):
+        opener = getattr(self, "request_opener", None)
+        if opener is None:
+            if self.bailian_client is not None:
+                opener = safe_urlopen
+            else:
+                opener = wopally_urlopen if self.platform_transport else urllib.request.urlopen
+        return opener(request, timeout=timeout)
+
+    def _settle_bailian(self, request_id, response):
+        try:
+            amount, receipt = bailian_text_charge(response)
+        except (KeyError, TypeError, ValueError):
+            obs.emit("billing.reconciliation_pending", stage="direct_receipt", status="pending",
+                     level="warning", usage_request_id=request_id, code="DIRECT_USAGE_UNCONFIRMED")
+            return
+        self.meter.settle_verified_receipt(request_id, amount, receipt)
 
     def _official_completion(self, body, key, request_id, deadline, start_t):
         try:
@@ -409,23 +455,11 @@ class OllamaAgent:
         deadline = self._execution_deadline or (time.monotonic() + timeout)
 
         usage_request_id = self.meter.reserve(actual_model, input_text=_last_user_text(request_body.get("messages", []))) if self.meter is not None else ""
-        request = urllib.request.Request(
-            url,
-            data=json.dumps(request_body, ensure_ascii=False).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self.api_key}",
-                **({"User-Agent": f"StardustWorkbench/{usage_request_id}"} if usage_request_id else {}),
-            },
-            method="POST",
-        )
+        request = self._completion_request(request_body, url, usage_request_id)
         body = None
         attempts = 1 if self.platform_transport or getattr(self, "single_attempt", False) else 3
         for attempt in range(attempts):
             try:
-                opener = getattr(self, "request_opener", None)
-                if opener is None:
-                    opener = wopally_urlopen if self.platform_transport else urllib.request.urlopen
                 try:
                     upstream_timeout = self._provider_timeout(timeout)
                 except ModelUnavailable:
@@ -433,7 +467,7 @@ class OllamaAgent:
                         self.meter.refund(usage_request_id)  # No upstream POST has been sent.
                     raise
                 read_deadline = deadline if fallback_key else self._execution_deadline
-                with opener(request, timeout=upstream_timeout) as response, _watch_stream_deadline(response, read_deadline):
+                with self._open_completion(request, upstream_timeout) as response, _watch_stream_deadline(response, read_deadline):
                     raw = response.read()
                     if not raw and fallback_key:
                         raise EOFError("empty relay response")
@@ -503,7 +537,9 @@ class OllamaAgent:
         latency_ms = int((time.perf_counter() - start_t) * 1000)
         if usage_request_id:
             self.meter.complete_interaction(usage_request_id, actual_model, content)
-            if direct:
+            if self.bailian_client is not None:
+                self._settle_bailian(usage_request_id, body)
+            elif direct:
                 self.meter.settle_direct(usage_request_id, body)
             else:
                 self.meter.settle(
@@ -619,34 +655,23 @@ class OllamaAgent:
         deadline = self._execution_deadline or (time.monotonic() + timeout)
 
         usage_request_id = self.meter.reserve(actual_model, input_text=_last_user_text(request_body.get("messages", []))) if self.meter is not None else ""
-        request = urllib.request.Request(
-            url,
-            data=json.dumps(request_body, ensure_ascii=False).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self.api_key}",
-                **({"User-Agent": f"StardustWorkbench/{usage_request_id}"} if usage_request_id else {}),
-            },
-            method="POST",
-        )
+        request = self._completion_request(request_body, url, usage_request_id)
         full_content: list[str] = []
         tool_calls_dict: dict[int, dict[str, Any]] = {}
         usage_info: dict[str, Any] = {}
+        usage_receipt: dict[str, Any] = {}
         stream_complete = False
         finish_reason = None
         attempts = 1 if self.platform_transport or getattr(self, "single_attempt", False) else 3
         for attempt in range(attempts):
             try:
-                opener = getattr(self, "request_opener", None)
-                if opener is None:
-                    opener = wopally_urlopen if self.platform_transport else urllib.request.urlopen
                 try:
                     upstream_timeout = self._provider_timeout(timeout)
                 except ModelUnavailable:
                     if usage_request_id:
                         self.meter.refund(usage_request_id)  # No upstream POST has been sent.
                     raise
-                with opener(request, timeout=upstream_timeout) as response, _watch_stream_deadline(response, self._execution_deadline):
+                with self._open_completion(request, upstream_timeout) as response, _watch_stream_deadline(response, self._execution_deadline):
                     lines = iter(response)
                     while True:
                         # urllib's socket timeout is set only on connect. As
@@ -689,6 +714,7 @@ class OllamaAgent:
                             raise ModelUnavailable("模型流式输出异常，本次回复未完成。")
                         if isinstance(data.get("usage"), dict):
                             usage_info = data["usage"]
+                            usage_receipt = {"id": data.get("id"), "model": data.get("model"), "usage": usage_info}
                         choices = data.get("choices") or []
                         if not choices:
                             continue
@@ -772,11 +798,14 @@ class OllamaAgent:
         latency_ms = int((time.perf_counter() - start_t) * 1000)
         if usage_request_id:
             self.meter.complete_interaction(usage_request_id, actual_model, "".join(full_content))
-            self.meter.settle(
-                usage_request_id, actual_model,
-                fixed_amount=(getattr(self.meter, "flat_text_pricing", False)
-                              and actual_model in self.meter.FLAT_TEXT_MODELS),
-            )
+            if self.bailian_client is not None:
+                self._settle_bailian(usage_request_id, usage_receipt)
+            else:
+                self.meter.settle(
+                    usage_request_id, actual_model,
+                    fixed_amount=(getattr(self.meter, "flat_text_pricing", False)
+                                  and actual_model in self.meter.FLAT_TEXT_MODELS),
+                )
         yield {
             "type": "final",
             "message": {

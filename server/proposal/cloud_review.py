@@ -17,6 +17,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver, CheckpointTuple, WRIT
 from langsmith import tracing_context
 
 from .agent import OllamaAgent
+from . import bailian
 from .review_graph import build_review_graph
 from .review_runs import ReviewConflict, ReviewNeedsReview
 from .storage import InsufficientCreditsError
@@ -239,15 +240,14 @@ class CloudReviewModel:
     def __call__(self, run, content, schema):
         from .review_prompt import prompt_for
         meter = WorkbenchMeter(ReviewMeterStore(self.rpc), run["owner_id"],
-                               int(os.environ["WOPALLY_WORKBENCH_API_KEY_ID"]), run["project_id"])
+                               bailian.platform_text_key_id(), run["project_id"])
         meter.background_reconciliation = True
-        meter.flat_text_pricing = True
-        # Bound settlement lookup without changing the site's billing policy.
-        from .wopally_usage import WopallyUsage
-        meter.usage = WopallyUsage(timeout=2, max_pages=1)
-        candidate = OllamaAgent(None, None, base_url=os.environ["WOPALLY_MODEL_BASE_URL"],
-            model=run["model"], provider="openai_compatible", api_key=os.environ["WOPALLY_WORKBENCH_API_KEY"],
-            meter=meter, platform_transport=True)
+        if not bailian.enabled():
+            meter.flat_text_pricing = True
+            # Bound settlement lookup without changing the site's billing policy.
+            from .wopally_usage import WopallyUsage
+            meter.usage = WopallyUsage(timeout=2, max_pages=1)
+        candidate = OllamaAgent(None, None, model=run["model"], meter=meter, **bailian.platform_text_options())
         # Leave the rest of the 60s function for ledger and checkpoint writes.
         candidate._execution_deadline = time.monotonic() + 45
         try:
