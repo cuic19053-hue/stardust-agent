@@ -2,6 +2,33 @@
   "use strict";
 
   function create({ state, api }) {
+    let tusLoading;
+
+    function loadTusUpload() {
+      if (window.tus?.Upload) return Promise.resolve(window.tus.Upload);
+      tusLoading ??= new Promise((resolve, reject) => {
+        const script = document.createElement("script");
+        const failed = () => {
+          clearTimeout(timer);
+          script.remove();
+          reject(new Error("断点续传组件加载失败，请重新选择同一文件重试。"));
+        };
+        const timer = setTimeout(failed, 15000);
+        script.src = "/static/vendor/tus-js-client-4.3.1.js";
+        script.onload = () => {
+          if (!window.tus?.Upload) return failed();
+          clearTimeout(timer);
+          resolve(window.tus.Upload);
+        };
+        script.onerror = failed;
+        document.head.append(script);
+      }).catch(error => {
+        tusLoading = null;
+        throw error;
+      });
+      return tusLoading;
+    }
+
     function uploadLimitMB() {
       const bytes = Number(state.authConfig?.max_upload_bytes);
       return Math.floor((bytes > 0 ? Math.min(bytes, 50_000_000) : 50_000_000) / 1_000_000);
@@ -175,15 +202,16 @@
     }
 
     async function uploadResumable(file, intent, contentType, endpoint, reportProgress = () => {}) {
-      if (!window.tus?.Upload) throw new Error("断点续传组件未加载，请刷新网页后重试。");
       const expectedUser = state.authSession.user.id;
       // Only accept our own dedicated route; never send a JWT to a supplied external URL.
       if (endpoint !== "/uploads/resumable") throw new Error("上传通道配置无效。");
+      reportProgress(`${file.name}：正在连接断点续传通道…`);
       const health = await fetch("/uploads/health", { cache: "no-store" });
       if (!health.ok || !(health.headers.get("content-type") || "").includes("application/json"))
         throw new Error("大文件通道暂不可用，请联系管理员检查 Worker 路由。");
+      const Upload = await loadTusUpload();
       await new Promise((resolve, reject) => {
-        const uploader = new window.tus.Upload(file, {
+        const uploader = new Upload(file, {
           endpoint,
           chunkSize: 6 * 1024 * 1024,
           retryDelays: [0, 1000, 3000, 5000, 10000],

@@ -101,7 +101,7 @@ class DirectWorkbench {
     }
 
     @GetMapping("/api/config")
-    ObjectNode config() {
+    ObjectNode config(@RequestParam(name="scope", defaultValue="") String scope) {
         var settings = json.createObjectNode().put("cloud_mode",true).put("direct_spring",true)
                 .put("spring_material_qa", engine.localMaterialQaEnabled())
                 .put("supabase_url",env.getRequiredProperty("SUPABASE_URL"))
@@ -109,6 +109,9 @@ class DirectWorkbench {
                 .put("turnstile_site_key",env.getProperty("TURNSTILE_SITE_KEY",""))
                 .put("payment_enabled",false).put("max_upload_bytes",50_000_000)
                 .put("storage_upload_endpoint","");
+        boolean membership = env.getProperty("MEMBERSHIP_CHECKOUT_ENABLED", Boolean.class, false);
+        settings.put("membership_checkout_enabled", membership);
+        if (scope.equals("auth")) return settings.put("auth_only", true);
         JsonNode caps;
         try {
             caps = engine.capabilities();
@@ -116,8 +119,6 @@ class DirectWorkbench {
             caps = json.createObjectNode();
         }
         billing.publicRedemptionSettings(settings, engine.brokerEnabled() ? caps : null);
-        boolean membership = env.getProperty("MEMBERSHIP_CHECKOUT_ENABLED", Boolean.class, false);
-        settings.put("membership_checkout_enabled", membership);
         if (membership) {
             settings.put("card_redemption_enabled", false).put("voucher_redemption_enabled", false);
             settings.put("card_shop_url", "");

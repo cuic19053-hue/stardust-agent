@@ -94,7 +94,7 @@
     }
     throw new Error(notice);
   }
-  function captureWorkspace() {
+  function captureWorkspace({ read = false } = {}) {
     const version = mountVersion;
     const project = host?.state.project;
     const owner = recoveryOwner();
@@ -102,7 +102,7 @@
     return {
       project,
       current: () => Boolean(project && project === host?.state.project && version === mountVersion
-        && owner === recoveryOwner() && (view?.active() ?? host.isProjectActive?.(project.id) !== false)),
+        && owner === recoveryOwner() && (read || (view?.active() ?? host.isProjectActive?.(project.id) !== false))),
     };
   }
 
@@ -416,11 +416,12 @@
 
   async function refresh() {
     if (!configured()) return;
-    const scope = captureWorkspace();
+    // The displayed panel can finish reading while a different project is opening.
+    const scope = captureWorkspace({ read: true });
     const sequence = ++refreshSequence;
     for (let attempt = 0; attempt < 2; attempt++) {
       if (!scope.current()) return;
-      const next = await request("");
+      const next = await waitFor(request(""), 15000, "连接超时，请刷新材料任务重试。");
       if (!scope.current() || !configured()) return;
       const revision = next?.context?.revision;
       if (!Number.isSafeInteger(revision) || revision < 0) throw new Error("暂未取得有效的材料版本。");
@@ -456,7 +457,7 @@
     host = config;
     mountVersion++;
     root = document.querySelector("#materialPilot");
-    const scope = captureWorkspace();
+    const scope = captureWorkspace({ read: true });
     const owner = recoveryOwner();
     if (projectId !== scope.project?.id || mountedOwner !== owner || !configured()) data = null;
     projectId = scope.project?.id ?? null;
@@ -469,21 +470,33 @@
 
     const ready = data && data.context.revision >= (scope.project.material_revision ?? 0);
     if (ready) draw();
-    else root.replaceChildren(el("p", "正在读取材料任务…"));
-    const previous = data;
-    const initialRefresh = refresh();
-    mountRefresh = initialRefresh;
-    try { await initialRefresh; } catch (e) {
-      if (!scope.current() || data !== previous) return;
-      if (ready) host.toast(e.message, true);
-      else {
-        root.replaceChildren(el("p", `材料链路暂不可用：${e.message}`));
-        action("刷新任务与关联提示", refresh, root);
+    await refreshMountedPanel();
+
+    async function refreshMountedPanel() {
+      if (!ready) showLoadFeedback("正在读取材料任务…", "loading");
+      const previous = data;
+      const request = refresh();
+      mountRefresh = request;
+      try { await request; } catch (e) {
+        if (!scope.current() || data !== previous) return;
+        if (ready) host.toast(e.message, true);
+        else {
+          showLoadFeedback(`材料链路暂不可用：${e.message}`, "error");
+          action("刷新任务与关联提示", refreshMountedPanel, root);
+        }
+      } finally {
+        if (mountRefresh === request) mountRefresh = null;
       }
-    } finally {
-      if (mountRefresh === initialRefresh) mountRefresh = null;
     }
   }
+
+  function showLoadFeedback(message, state) {
+    const feedback = el("p", message, "load-feedback");
+    feedback.setAttribute("role", "status");
+    feedback.setAttribute("data-state", state);
+    root.replaceChildren(feedback);
+  }
+
   function draw() {
     if (!data || !configured()) return;
     const focus = captureFormFocus();

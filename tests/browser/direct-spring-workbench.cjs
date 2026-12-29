@@ -162,6 +162,208 @@ async function openMaterialSearch(page) {
   if (!await search.evaluate(el => el.open)) await search.locator("summary").click();
 }
 
+test("project navigation renders the matching chat while account and material requests are slow", async t => {
+  const { page, calls, errors, project } = await setup(t, true);
+  project.messages = [{ role: "assistant", content: "第一个项目的历史消息" }];
+  const next = { ...project, id: "c".repeat(32), title: "第二个项目",
+    messages: [{ role: "assistant", content: "第二个项目的历史消息" }] };
+  const account = Promise.withResolvers();
+  const listing = Promise.withResolvers();
+  const detail = Promise.withResolvers();
+  const material = Promise.withResolvers();
+  const recoveredMaterial = Promise.withResolvers();
+  let detailFails = true;
+  let materialRequests = 0;
+  await page.route("**/api/{health,user/balance,user/llm-config}", async route => {
+    await account.promise;
+    await route.fallback();
+  });
+  await page.route("**/api/projects", async route => {
+    await listing.promise;
+    await route.fulfill({ json: { projects: [project, next] } });
+  });
+  await page.route(`**/api/projects/${next.id}`, async route => {
+    await detail.promise;
+    await route.fulfill(detailFails ? { status: 503, json: { detail: "项目详情暂不可用" } } : { json: next });
+  });
+  await page.route(`**/api/projects/${next.id}/material`, async route => {
+    if (++materialRequests === 1) {
+      await material.promise;
+      return route.fulfill({ status: 503, json: { detail: "材料任务暂不可用" } });
+    }
+    await recoveredMaterial.promise;
+    return route.fulfill({ json: { context: { revision: 1, requirements: { priority: [] } },
+      requirements: [], plans: [], jobs: [], worker_ready: true } });
+  });
+  try {
+    await page.goto(origin);
+    await page.locator("#authEmail").fill(user.email);
+    await page.locator("#authPassword").fill("fixture-only");
+    await page.locator("#authSubmitBtn").click();
+    await page.locator("#projectListStatusText[data-state='loading']").waitFor();
+    assert.equal(await page.locator("#projectList").getAttribute("aria-busy"), "true");
+    assert.equal(await page.locator(".project-list-placeholder[aria-hidden='true']").count(), 3);
+    listing.resolve();
+    await page.locator("#chatMessages").getByText("第一个项目的历史消息").waitFor();
+    assert.equal(await page.locator(".project-list-placeholder").count(), 0);
+    assert.match(await page.locator("#chatModelStatus").textContent(), /正在同步/);
+    assert.equal(await page.locator("#sendBtn").isDisabled(), true);
+    account.resolve();
+    await page.locator("#chatModelStatus").waitFor({ state: "hidden" });
+
+    const target = page.locator(`.project-item[data-id="${next.id}"]`);
+    await target.click();
+    await page.locator("#projectLoadStatusText").getByText("正在打开「第二个项目」…").waitFor();
+    assert.equal(await page.locator("#projectHeading").textContent(), project.title);
+    assert.equal(await page.locator(".project-item.active").getAttribute("data-id"), project.id);
+    assert.equal(await target.getAttribute("aria-busy"), "true");
+    assert.match(await page.locator("#chatMessages").textContent(), /第一个项目的历史消息/);
+
+    detail.resolve();
+    const retry = page.getByRole("button", { name: "重试打开项目" });
+    await retry.waitFor();
+    assert.equal(await page.locator(".project-item.active").getAttribute("data-id"), project.id);
+    assert.equal(await target.getAttribute("aria-busy"), "false");
+    assert.equal(await page.locator("#sendBtn").isEnabled(), true);
+    detailFails = false;
+    await retry.click();
+    await page.locator("#chatMessages").getByText("第二个项目的历史消息").waitFor();
+    assert.equal(await page.locator("#projectHeading").textContent(), next.title);
+    assert.equal(await target.getAttribute("aria-current"), "true");
+    assert.equal(await page.locator("#sendBtn").isEnabled(), true);
+    assert.match(await page.locator("#materialPilot [role='status'][data-state='loading']").textContent(), /正在读取材料任务/);
+    material.resolve();
+    await page.locator("#materialPilot").getByText(/材料链路暂不可用/).waitFor({ state: "attached" });
+    assert.equal(await page.locator("#sendBtn").isEnabled(), true);
+    await page.locator("#materialPilot").getByRole("button", { name: "刷新任务与关联提示" }).dispatchEvent("click");
+    await page.locator("#materialPilot [data-state='loading']").waitFor({ state: "attached" });
+    recoveredMaterial.resolve();
+    await page.locator("#materialPilot").getByText("材料工作流 · 信息、要求、配图与交付").waitFor({ state: "attached" });
+    assert.equal(calls.filter(call => call.p === "/api/user/balance").length, 1);
+    assert.deepEqual(errors, []);
+  } finally {
+    account.resolve();
+    listing.resolve();
+    detail.resolve();
+    material.resolve();
+    recoveredMaterial.resolve();
+  }
+});
+
+test("a failed project list has a visible retry on a narrow workbench", async t => {
+  const { page, errors } = await setup(t, true);
+  await page.setViewportSize({ width: 390, height: 844 });
+  let requests = 0;
+  await page.route("**/api/projects", route => ++requests <= 2
+    ? route.fulfill({ status: 503, json: { detail: "项目列表暂不可用" } }) : route.fallback());
+  await page.goto(origin);
+  await page.locator("#authEmail").fill(user.email);
+  await page.locator("#authPassword").fill("fixture-only");
+  await page.locator("#authSubmitBtn").click();
+  const retry = page.locator("#mobileRetryProjectListBtn");
+  await retry.waitFor();
+  assert.equal(await page.locator("#projectCountBadge").textContent(), "—");
+  assert.equal(await page.locator("#mobileProjectListStatusText").textContent(), "项目列表加载失败。");
+  await retry.click();
+  await page.waitForFunction(() => document.querySelector("#crumbProject").textContent === "测试申请");
+  assert.equal(await retry.isHidden(), true);
+  assert.equal(await page.locator("#projectCountBadge").textContent(), "1");
+  assert.deepEqual(errors, []);
+});
+
+test("the startup screen remains visible through a slow stylesheet and recovers from failed assets", async t => {
+  const { page, errors } = await setup(t, true);
+  const styles = Promise.withResolvers();
+  const script = Promise.withResolvers();
+  let failScript = true;
+  let failStyles = false;
+  await page.route("**/static/app.css*", async route => {
+    await styles.promise;
+    if (failStyles) await route.fulfill({ status: 503 });
+    else await route.fallback();
+  });
+  await page.route("**/static/app.js*", async route => {
+    await script.promise;
+    if (failScript) await route.fulfill({ status: 503 });
+    else await route.fallback();
+  });
+  try {
+    await page.goto(origin, { waitUntil: "commit" });
+    await page.locator("#startupStatus").getByText("正在打开工作台…").waitFor();
+    assert.equal(await page.locator("#authGate").isHidden(), true);
+    assert.equal(await page.locator("#appShell").isHidden(), true);
+
+    script.resolve();
+    await page.locator("#startupStatus").getByText(/组件加载失败/).waitFor();
+    assert.equal(await page.locator("#reloadWorkbench").isVisible(), true);
+    failScript = false;
+    failStyles = true;
+    styles.resolve();
+    await page.locator("#reloadWorkbench").click();
+    await page.locator("#startupStatus").getByText(/样式加载失败/).waitFor();
+
+    failStyles = false;
+    await page.locator("#reloadWorkbench").click();
+    await page.locator("#authGate").waitFor();
+    assert.equal(await page.locator("#startupScreen").isHidden(), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    styles.resolve();
+    script.resolve();
+  }
+});
+
+test("the login form waits for connection and works while engine capabilities are still loading", async t => {
+  const { page, errors } = await setup(t, true);
+  const authConfig = Promise.withResolvers();
+  const capabilities = Promise.withResolvers();
+  await page.route(/\/api\/config(\?.*)?$/, async route => {
+    if (new URL(route.request().url()).searchParams.get("scope") === "auth") {
+      await authConfig.promise;
+      return route.fulfill({ json: { auth_only: true, direct_spring: true, cloud_mode: true,
+        supabase_url: "https://fixture.supabase.invalid", supabase_publishable_key: "sb_publishable_fixture" } });
+    }
+    await capabilities.promise;
+    return route.fulfill({ json: { preset_enabled: true } });
+  });
+  try {
+    await page.goto(origin, { waitUntil: "domcontentloaded" });
+    await page.locator("#startupStatus").waitFor();
+    assert.equal(await page.locator("#authForm").isHidden(), true);
+    assert.equal(await page.locator("#reloadWorkbench").isHidden(), true);
+    authConfig.resolve();
+    await page.locator("#authEmail").fill(user.email);
+    await page.locator("#authPassword").fill("fixture-only");
+    await page.getByRole("button", { name: "登录", exact: true }).click();
+    await page.waitForFunction(() => document.querySelector("#projectHeading").textContent === "测试申请");
+    assert.equal(await page.locator("#presetGuide").evaluate(el => el.hidden), true);
+    capabilities.resolve();
+    await page.waitForFunction(() => !document.querySelector("#presetGuide").hidden);
+    assert.deepEqual(errors, []);
+  } finally {
+    authConfig.resolve();
+    capabilities.resolve();
+  }
+});
+
+test("an unavailable startup connection keeps the mobile sign-in form hidden and offers reload", async t => {
+  const { page, errors } = await setup(t, true);
+  await page.setViewportSize({ width: 390, height: 844 });
+  let first = true;
+  await page.route(/\/api\/config(\?.*)?$/, route => {
+    if (!first) return route.fallback();
+    first = false;
+    return route.fulfill({ status: 503, json: { detail: "连接暂不可用" } });
+  });
+  await page.goto(origin);
+  await page.locator("#startupStatus").getByText(/暂时无法连接/).waitFor();
+  assert.equal(await page.locator("#authForm").isHidden(), true);
+  await page.getByRole("link", { name: "重新加载工作台" }).click();
+  await page.getByRole("button", { name: "登录", exact: true }).waitFor();
+  assert.equal(await page.locator("#startupScreen").isHidden(), true);
+  assert.deepEqual(errors, []);
+});
+
 for (const direct of [true, false]) {
   test(direct ? "direct Spring browser contract with SDK storage and a Word job" : "legacy cloud SDK session contract", async t => {
     const { page, calls, errors, getDoc } = await setup(t, direct);

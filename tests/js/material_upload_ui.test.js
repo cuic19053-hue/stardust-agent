@@ -2143,13 +2143,36 @@ test("a poisoned continuation URL cannot receive the user's JWT", async () => {
   assert.equal(sent, false);
 });
 
-test("vendored TUS client has a pinned checksum and loads before app.js", () => {
+test("vendored TUS client has a pinned checksum and stays off the startup path", () => {
   const vendor = resolve(__dirname, "../../server/static/vendor");
   const lock = JSON.parse(readFileSync(resolve(vendor, "tus-js-client.lock.json"), "utf8"));
   const sha = require("node:crypto").createHash("sha256").update(readFileSync(resolve(vendor, lock.bundle))).digest("hex");
   assert.equal(sha, lock.bundle_sha256);
   const html = readFileSync(resolve(__dirname, "../../server/static/index.html"), "utf8");
-  assert.ok(html.indexOf(lock.bundle) < html.indexOf('src="/static/app.js"'));
+  assert.ok(!html.includes(lock.bundle));
+});
+
+test("resumable upload retries a failed TUS script load in place", async () => {
+  const h = cloudHarness();
+  const tus = h.context.window.tus;
+  delete h.context.window.tus;
+  const scripts = [];
+  h.context.document.head = { append: script => scripts.push(script) };
+  const file = new File(["test"], "report.pdf");
+  const intent = await h.ui.cloudUploadIntent(file, "source", h.ui.state.project.id);
+  const startUpload = () => h.ui.uploadResumable(file, intent, "application/pdf", "/uploads/resumable");
+  const first = startUpload();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(scripts[0].src, "/static/vendor/tus-js-client-4.3.1.js");
+  scripts[0].onerror();
+  await assert.rejects(first, /重新选择同一文件重试/);
+  assert.equal(h.uploads.length, 0);
+  const retry = startUpload();
+  await new Promise(resolve => setImmediate(resolve));
+  h.context.window.tus = tus;
+  scripts[1].onload();
+  await retry;
+  assert.equal(h.uploads.length, 1);
 });
 
 test("PDF preview fetches with JWT and embeds a PDF blob, not a private endpoint", async () => {
@@ -2332,6 +2355,24 @@ test("initialization holds submit disabled until session recovery completes", as
   assert.equal(h.element("#authSubmitBtn").disabled, false);
   assert.equal(h.element("#authModeToggle").disabled, false);
   assert.equal(h.element("#retryAuthBtn").classList.contains("hidden"), true);
+});
+
+test("a stuck session check times out without displaying a disabled login form", async () => {
+  const h = harness();
+  let expire, finish;
+  h.context.setTimeout = callback => { expire = callback; return 1; };
+  h.context.window.supabase = { createClient: () => ({ auth: {
+    getSession: () => new Promise(resolve => { finish = resolve; }),
+    onAuthStateChange: () => assert.fail("an expired session check cannot attach listeners"),
+  } }) };
+  const initialization = h.ui.initializeCloudAuth({ cloud_mode: true });
+  assert.equal(h.element("#authForm").hidden, true);
+  expire();
+  await initialization;
+  assert.equal(h.element("#authForm").hidden, true);
+  assert.equal(h.element("#retryAuthBtn").classList.contains("hidden"), false);
+  finish({ data: { session: null } });
+  assert.equal(h.ui.state.authClient, null);
 });
 
 test("signup sends one request only after explicit submission and preserves email verification flow", async () => {

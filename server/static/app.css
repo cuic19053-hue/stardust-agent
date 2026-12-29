@@ -388,10 +388,100 @@ body *::-webkit-scrollbar-thumb:hover {
   font-size: 11.5px;
 }
 
+.project-item[aria-busy="true"] {
+  background: var(--bg-subtle);
+}
+
 .project-item mark {
   color: var(--stardust-primary-dark);
   background: #ffebd7;
   border-radius: 2px;
+}
+
+.project-list-placeholder {
+  display: grid;
+  align-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+}
+
+.project-list-placeholder::before,
+.project-list-placeholder::after {
+  content: "";
+  width: 64%;
+  height: 7px;
+  border-radius: var(--radius-full);
+  background: var(--bg-subtle-hover);
+}
+
+.project-list-placeholder::after {
+  width: 36%;
+  height: 5px;
+}
+
+.load-feedback {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.load-feedback[data-state="loading"]:not(:empty)::before {
+  content: "";
+  flex: 0 0 12px;
+  height: 12px;
+  border: 2px solid var(--border-active);
+  border-top-color: var(--stardust-primary-dark);
+  border-radius: 50%;
+}
+
+.load-feedback[data-state="error"] {
+  color: #991b1b;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .load-feedback[data-state="loading"]:not(:empty)::before {
+    animation: loading-turn 0.9s linear infinite;
+  }
+}
+
+@keyframes loading-turn {
+  to { transform: rotate(1turn); }
+}
+
+.project-list-status,
+.workbench-load-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.project-list-status > [role="status"]:not(:empty),
+.workbench-load-status > [role="status"]:not(:empty) {
+  padding-block: 6px;
+}
+
+.workbench-load-region {
+  position: sticky;
+  top: var(--topbar-height);
+  z-index: 11;
+  background: var(--bg-surface);
+}
+
+.workbench-load-status {
+  padding-inline: 16px;
+}
+
+.project-list-status > button[hidden],
+.workbench-load-status > button[hidden] {
+  display: none;
 }
 
 .project-item {
@@ -2910,6 +3000,16 @@ body:has(.resize-handle.active) {
   }
 }
 
+.chat-model-status {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.chat-model-status:not(:empty) {
+  padding: 4px 14px;
+}
+
 .chat-compose {
   container: composer / inline-size;
   flex: none;
@@ -3506,7 +3606,7 @@ p.model-purchase-price {
   .brand {
     padding: 0;
   }
-  .brand-sub, .side-label, #sidebarContactDevBtn, .project-list, .nav-resize-handle {
+  .brand-sub, .side-label, #sidebarContactDevBtn, .project-list, .project-list-status, .nav-resize-handle {
     display: none;
   }
   .app-shell > .sidebar .sidebar-search {
@@ -3634,8 +3734,11 @@ p.model-purchase-price {
 .turnstile-slot.hidden{display:none}
 .auth-card #authForm .button{width:100%;margin-top:5px}
 .auth-mode-toggle{display:block;margin:15px auto 0;border:0;background:none;color:var(--info);font-size:12px;cursor:pointer}
-.auth-feedback{min-height:20px;margin-top:12px;color:var(--danger);font-size:11px;text-align:center}
+.auth-card [hidden]{display:none}
+.auth-feedback{margin-top:12px;color:var(--text-muted);font-size:13px;line-height:1.6}
+.auth-feedback.error{color:#991b1b}
 .auth-feedback:empty{display:none}
+#retryAuthBtn{margin-top:16px}
 /* ==========================================================================
    Welcome Hero Prompt Card
    ========================================================================== */
@@ -5543,6 +5646,12 @@ p.model-purchase-price {
   display: none;
 }
 
+@media (max-width: 860px) {
+  .workbench-load-status.mobile-only {
+    display: flex;
+  }
+}
+
 .upload-file-actions {
   display: contents;
 }
@@ -5602,6 +5711,10 @@ p.model-purchase-price {
 
   #mobileMenuBtn, #mobileCameraBtn {
     display: inline-flex;
+  }
+
+  .workbench-load-status.mobile-only {
+    display: flex;
   }
 
   .icon-button, .breadcrumb-home, .button, .upload-tab,
@@ -5686,7 +5799,7 @@ p.model-purchase-price {
     display: none;
   }
 
-  .mobile-menu :is(.side-label, .project-list) {
+  .mobile-menu :is(.side-label, .project-list, .project-list-status) {
     display: flex;
   }
 

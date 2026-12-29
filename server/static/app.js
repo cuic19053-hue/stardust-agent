@@ -120,6 +120,7 @@
   let projectLoadRevision = 0;
   let projectListRevision = 0;
   let loadingProjectId = null;
+  let projectListStatus = "idle";
   const pendingProjectDeletes = new Set();
   // A sent message can finish after a disconnect. Keep it only in the current
   // tab, under its account and project, and never submit it automatically.
@@ -248,6 +249,7 @@
     projectUploads.clear();
     $("#toast")?.classList.add("hidden");
     projectListRevision++;
+    projectListStatus = "idle";
     state.projectsList = [];
     const search = $("#projectSearchInput");
     if (search) search.value = "";
@@ -293,6 +295,9 @@
   function invalidateProjectLoad() {
     projectLoadRevision++;
     loadingProjectId = null;
+    showProjectLoadStatus();
+    syncProjectSelection();
+    syncChatControls();
   }
 
   function chatProjectIsActive(projectId) {
@@ -678,18 +683,18 @@
     const account = state.authSession?.user?.id;
     if (!state.cloudMode || !account) return;
     const revision = ++modelConfigRevision;
-    state.modelConfigSyncStatus = "loading";
+    setModelConfigSyncStatus("loading");
     try {
-      const result = await api("/api/user/llm-config");
+      const result = await readWorkspace("/api/user/llm-config");
       if (revision !== modelConfigRevision || account !== state.authSession?.user?.id) return;
       storeLlmConfig(result.config || {
         provider: "preset", model: "workbench-bundle", base_url: "", api_key: "",
       });
-      state.modelConfigSyncStatus = "ready";
+      setModelConfigSyncStatus("ready");
       return true;
     } catch {
       if (revision === modelConfigRevision && account === state.authSession?.user?.id) {
-        state.modelConfigSyncStatus = "error";
+        setModelConfigSyncStatus("error");
         toast("云端模型配置读取失败，可在模型设置中点击“同步云端配置”重试。", true);
       }
     }
@@ -739,7 +744,7 @@
         syncModelSettingsForm();
       } else {
         storeLlmConfig(config);
-        state.modelConfigSyncStatus = "ready";
+        setModelConfigSyncStatus("ready");
       }
     } catch {
       $("#modelConfigFeedback").textContent = "保存失败，原配置未更改，请重试。";
@@ -763,7 +768,7 @@
       await api("/api/user/llm-config", { method: "DELETE" });
       if (revision !== modelConfigRevision || account !== state.authSession?.user?.id) return;
       storeLlmConfig({ provider: "preset", model: "workbench-bundle", api_key: "", base_url: "" });
-      state.modelConfigSyncStatus = "ready";
+      setModelConfigSyncStatus("ready");
       syncModelSettingsForm();
       toast("云端配置已删除；其他设备下次同步时生效。");
     } catch {
@@ -776,7 +781,7 @@
     const accountId = state.authSession?.user?.id || null;
     if (state.cloudMode && !accountId) return;
     try {
-      const data = await api("/api/user/balance");
+      const data = await readWorkspace("/api/user/balance");
       if (requestSeq !== state.balanceRequestSeq) return;
       if (state.cloudMode && (accountId !== state.authSession?.user?.id || data.user_id !== accountId)) return;
       state.userCredits = data.credits;
@@ -1390,12 +1395,17 @@
 
   function syncAuthControls() {
     const ready = state.authStatus === "ready" && Boolean(state.authClient?.auth);
+    $("#authForm").hidden = !ready;
+    $("#authIntro").hidden = !ready;
+    $("#authTitle").textContent = ready
+      ? state.authMode === "signup" ? "创建你的项目空间" : "登录你的项目空间"
+      : "连接登录服务";
     const submit = $("#authSubmitBtn");
     submit.disabled = !ready || state.authBusy;
     submit.textContent = state.authBusy
       ? state.authMode === "signup" ? "正在创建账号…" : "正在登录…"
-      : ready ? state.authMode === "signup" ? "创建账号" : "登录"
-      : state.authStatus === "loading" ? "正在加载登录组件…" : "登录服务暂不可用";
+      : state.authMode === "signup" ? "创建账号" : "登录";
+    $("#authModeToggle").hidden = !ready;
     $("#authModeToggle").disabled = !ready || state.authBusy;
     $("#retryAuthBtn").classList.toggle("hidden", state.authStatus !== "error");
   }
@@ -1407,10 +1417,12 @@
     $("#factUpdatePreview")?.replaceChildren();
     if ($("#previewFactUpdate")) $("#previewFactUpdate").hidden = true;
     state.appStarted = false;
-    $("#appShell").classList.add("hidden");
-    $("#authGate").classList.remove("hidden");
+    $("#appShell").hidden = true;
+    $("#authGate").hidden = false;
+    $("#startupScreen").hidden = true;
     $("#signOutBtn").classList.add("hidden");
     $("#authFeedback").textContent = message;
+    $("#authFeedback").className = state.authStatus === "error" ? "auth-feedback error" : "auth-feedback";
     syncAuthControls();
     updateTurnstileState();
   }
@@ -1419,35 +1431,17 @@
     if (state.appStarted) return;
     state.authSession = session;
     state.appStarted = true;
-    $("#authGate").classList.add("hidden");
-    $("#appShell").classList.remove("hidden");
+    $("#authGate").hidden = true;
+    $("#appShell").hidden = false;
+    $("#startupScreen").hidden = true;
     $("#signOutBtn").classList.toggle("hidden", !state.cloudMode);
-    const accountEpoch = chatRecoveryEpoch;
-    const initialNavigation = projectLoadRevision;
-    const activeSession = () => state.appStarted && chatRecoveryEpoch === accountEpoch
-      && session?.user?.id === state.authSession?.user?.id;
-    await loadCloudModelConfig();
-    if (!activeSession()) return;
-    await loadUserBalance();
-    if (!activeSession()) return;
+    const opening = loadWorkspaceProjects({ retryOnFailure: true });
+    void loadCloudModelConfig();
+    void loadUserBalance();
+    void checkHealth();
     void refreshPurchaseBadge();
-    let [, projects] = await Promise.all([checkHealth(), refreshProjects()]);
-    if (projects === null && activeSession() && projectLoadRevision === initialNavigation) {
-      projects = await refreshProjects();
-      if (projects === null && activeSession()) toast("项目列表暂时无法加载，请刷新后重试。", true);
-    }
-    if (!activeSession()) return;
-    if (projects && projectLoadRevision === initialNavigation) {
-      if (projects.length) {
-        let lastId;
-        try { lastId = localStorage.getItem(activeProjectKey); } catch {}
-        const target = projects.find(project => project.id === lastId) || projects[0];
-        await loadProject(target.id, { refreshList: false });
-      } else {
-        showWelcomeView();
-      }
-    }
-    if (activeSession() && membershipCheckout()) {
+    await opening;
+    if (state.appStarted && session?.user?.id === state.authSession?.user?.id && membershipCheckout()) {
       const returnUrl = new URL(window.location.href);
       if (returnUrl.searchParams.get("purchase") === "redeem") {
         openRechargeDialog({ redeem: true });
@@ -1455,6 +1449,19 @@
         history.replaceState(history.state, "", returnUrl);
       }
     }
+  }
+
+  async function loadWorkspaceProjects({ retryOnFailure = false } = {}) {
+    const accountEpoch = chatRecoveryEpoch;
+    const initialNavigation = projectLoadRevision;
+    const canRestore = () => state.appStarted && chatRecoveryEpoch === accountEpoch
+      && projectLoadRevision === initialNavigation && !state.project && !$("#welcome").classList.contains("hidden");
+    let projects = await refreshProjects();
+    if (projects === null && retryOnFailure && canRestore()) projects = await refreshProjects();
+    if (!projects?.length || !canRestore()) return;
+    let lastId;
+    try { lastId = localStorage.getItem(activeProjectKey); } catch {}
+    await openListedProject(projects.find(project => project.id === lastId) || projects[0]);
   }
 
   function resetAccountWorkspace() {
@@ -1512,13 +1519,6 @@
     try { sessionStorage.removeItem(llmConfigKey); } catch {}
     $("#localStorageLabel").classList.add("hidden");
     $("#cloudStorageLabel").classList.remove("hidden");
-    const modelIntro = $(".model-settings-intro");
-    if (modelIntro) {
-      modelIntro.textContent = config.preset_enabled
-        ? (config.membership_checkout_enabled ? "选择申报材料的写作与配图方式。"
-          : "平台模型使用账户积分，也可使用自己的 API Key。")
-        : "通过用户配置的 OpenAI 兼容 API 推理；模型服务费用由你与服务商直接结算。";
-    }
     if (!window.supabase?.createClient) {
       state.authClient = null;
       state.authStatus = "error";
@@ -1541,6 +1541,9 @@
     state.authSubscription?.unsubscribe();
     state.authSubscription = null;
     syncAuthControls();
+    $("#startupStatus").textContent = "正在检查登录状态…";
+    const connection = new AbortController();
+    let timer;
     let data;
     try {
       const direct = config.direct_spring === true;
@@ -1549,24 +1552,30 @@
       const auth = { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true };
       if (direct && config.supabase_url)
         auth.storageKey = `sb-${new URL(config.supabase_url).hostname.split(".")[0]}-auth-token`;
+      const authFetch = sameOriginAuthFetch(sdkOrigin, direct);
       const client = window.supabase.createClient(
         sdkOrigin,
         config.supabase_publishable_key,
         {
           auth,
-          global: { fetch: sameOriginAuthFetch(sdkOrigin, direct) },
+          global: { fetch: (input, options) => authFetch(input, { signal: connection.signal, ...options }) },
         }
       );
-      const result = await client.auth.getSession();
+      const result = await Promise.race([
+        client.auth.getSession(),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("登录状态检查超时。")), 10000); }),
+      ]);
       if (result.error) throw result.error;
       data = result.data;
       state.authClient = client;
       state.authStatus = "ready";
     } catch {
+      connection.abort();
       state.authStatus = "error";
       showAuthGate("无法初始化登录服务，请点击“重新连接登录服务”或稍后重试。");
       return;
     } finally {
+      clearTimeout(timer);
       state.authInitializing = false;
       syncAuthControls();
     }
@@ -1669,7 +1678,6 @@
       if (result.error) throw result.error;
       if (result.data?.session) {
         await startApplication(result.data.session);
-        await loadUserBalance();
       } else if (state.authMode === "signup" && result.data?.user?.id) {
         feedback.textContent = "账号已创建。请查收邮箱并完成验证后登录。";
         feedback.classList.add("success");
@@ -1712,7 +1720,7 @@
 
   function renderProjectList(projects, filterKeyword = "") {
     const list = $("#projectList");
-    const countBadge = $("#projectCountBadge");
+    renderProjectListStatus();
     list.replaceChildren();
 
     const query = filterKeyword.trim().toLowerCase();
@@ -1723,9 +1731,20 @@
           return title.includes(query) || skill.includes(query);
         })
       : projects;
-    if (countBadge) countBadge.textContent = filtered.length;
+    if (query && (projectListStatus === "ready" || projects.length)) {
+      $("#projectCountBadge").textContent = String(filtered.length);
+    }
 
     if (!filtered.length) {
+      if (projectListStatus === "loading" && !projects.length) {
+        for (let index = 0; index < 3; index++) {
+          const placeholder = document.createElement("div");
+          placeholder.className = "project-list-placeholder";
+          placeholder.setAttribute("aria-hidden", "true");
+          list.append(placeholder);
+        }
+      }
+      if (projectListStatus !== "ready" && !projects.length) return;
       const empty = document.createElement("div");
       empty.className = "project-list-empty";
       empty.textContent = query ? "未找到匹配的项目" : "暂无归档项目";
@@ -1735,7 +1754,8 @@
 
     for (const project of filtered) {
       const item = document.createElement("button");
-      item.className = `project-item ${(loadingProjectId || state.project?.id) === project.id ? "active" : ""}`;
+      item.type = "button";
+      item.className = "project-item";
 
       const body = document.createElement("div");
       body.className = "proj-body";
@@ -1765,34 +1785,82 @@
       item.title = `${project.title || "项目"} (${project.state?.skill_name || "申报材料"})`;
       item.append(body, delBtn);
       item.dataset.id = project.id;
-      item.addEventListener("click", () => {
-        $$(".project-item").forEach(el => el.classList.remove("active"));
-        item.classList.add("active");
-        loadProject(project.id);
-      });
+      item.addEventListener("click", () => void openListedProject(project));
       list.append(item);
     }
+    syncProjectSelection();
     syncProjectDeleteButtons();
+  }
+
+  function renderProjectListStatus() {
+    const loading = projectListStatus === "loading";
+    const failed = projectListStatus === "error";
+    const count = state.projectsList.length;
+    $("#projectCountBadge").textContent = count > 0 || projectListStatus === "ready" ? String(count) : "—";
+    $("#projectList").setAttribute("aria-busy", String(loading));
+    const message = failed ? "项目列表加载失败。" : loading && !count ? "正在加载项目列表…" : "";
+    setLoadFeedback("#projectListStatusText", message, projectListStatus);
+    setLoadFeedback("#mobileProjectListStatusText", message, projectListStatus);
+    $("#retryProjectListBtn").hidden = !failed;
+    $("#mobileRetryProjectListBtn").hidden = !failed;
+  }
+
+  function syncProjectSelection() {
+    const currentId = $("#workspace").classList.contains("hidden") ? null : state.project?.id;
+    for (const item of $$(".project-item")) {
+      const selected = item.dataset.id === currentId;
+      item.classList.toggle("active", selected);
+      item.setAttribute("aria-current", selected ? "true" : "false");
+      item.setAttribute("aria-busy", !selected && item.dataset.id === loadingProjectId ? "true" : "false");
+    }
+  }
+
+  function setLoadFeedback(selector, message, status) {
+    const feedback = $(selector);
+    if (feedback.textContent !== message) feedback.textContent = message;
+    feedback.dataset.state = status;
+  }
+
+  function showProjectLoadStatus(message = "", retry = null) {
+    const control = $("#retryOpenProjectBtn");
+    setLoadFeedback("#projectLoadStatusText", message, retry ? "error" : message ? "loading" : "idle");
+    control.hidden = !retry;
+    control.onclick = retry;
+  }
+
+  function openListedProject(project) {
+    if (loadingProjectId === project.id) return;
+    return loadProject(project.id, { refreshList: false, refreshBalance: false, title: project.title });
   }
 
   async function refreshProjects() {
     const revision = ++projectListRevision;
+    projectListStatus = "loading";
+    if (state.projectsList.length) renderProjectListStatus();
+    else renderProjectList([]);
     try {
-      const response = await api("/api/projects");
+      const response = await readWorkspace("/api/projects");
       if (revision !== projectListRevision) return;
       state.projectsList = response.projects || [];
+      projectListStatus = "ready";
       renderProjectList(state.projectsList, $("#projectSearchInput")?.value || "");
       return state.projectsList;
     } catch (e) {
       if (revision !== projectListRevision) return;
+      projectListStatus = "error";
+      if (state.projectsList.length) renderProjectListStatus();
+      else renderProjectList([]);
       console.warn("刷新项目列表失败", e);
       return null;
     }
   }
   async function checkHealth() {
+    const epoch = chatRecoveryEpoch;
     try {
-      showModelStatus(await api("/api/health"));
+      const health = await readWorkspace("/api/health");
+      if (epoch === chatRecoveryEpoch) showModelStatus(health);
     } catch {
+      if (epoch !== chatRecoveryEpoch) return;
       if (state.llmConfig.provider === "openai_compatible") showModelStatus(null);
       else {
         $("#modelStatus").textContent = "Agent 服务暂不可用";
@@ -1806,6 +1874,7 @@
     $("#welcome").classList.add("hidden");
     $("#createPanel").classList.add("hidden");
     $("#workspace").classList.remove("hidden");
+    syncProjectSelection();
     $("#crumbProject").textContent = state.project?.title || "项目";
     $("#toggleChatBtn").classList.remove("hidden");
     $("#quickExportTopBtn")?.classList.remove("hidden");
@@ -1818,7 +1887,7 @@
     $("#crumbProject").textContent = "欢迎";
     $("#toggleChatBtn").classList.add("hidden");
     $("#quickExportTopBtn")?.classList.add("hidden");
-    $$(".project-item").forEach(item => item.classList.remove("active"));
+    syncProjectSelection();
     if (mobileLayout?.matches) window.scrollTo(0, 0);
   }
 
@@ -1863,16 +1932,18 @@
     showWelcomeView();
   }
 
-  async function loadProject(projectId, { refreshList = true, snapshot = null } = {}) {
+  async function loadProject(projectId, { refreshList = true, refreshBalance = true, snapshot = null, title } = {}) {
     const revision = ++projectLoadRevision;
     loadingProjectId = projectId;
+    const label = title ? `「${title}」` : "工作空间";
+    showProjectLoadStatus(state.project?.id !== projectId ? `正在打开${label}…` : "");
+    syncProjectSelection();
     syncChatControls();
     try {
-      $$(".project-item").forEach(el => {
-        el.classList.toggle("active", el.dataset.id === projectId);
-      });
-      const project = snapshot || await api(`/api/projects/${projectId}`);
+      const project = snapshot || await readWorkspace(`/api/projects/${projectId}`);
       if (revision !== projectLoadRevision) return;
+      if (project?.id !== projectId) throw new Error("未取得对应的项目详情。");
+      showProjectLoadStatus();
       if (state.project?.id === projectId && project.material_revision < state.project.material_revision) return;
       if (state.project?.id !== projectId) {
         clearProjectResults();
@@ -1903,10 +1974,12 @@
       restoreOutlineEditor(project);
       state.diagrams = project.diagrams || [];
       showProject();
-      configureSkillWorkspace(project);
       $("#projectHeading").textContent = project.title;
       $("#projectSkillName").textContent = project.state?.skill_name || "申报材料工作区";
       $("#projectMeta").textContent = [project.level, project.discipline, project.school].filter(Boolean).join(" · ");
+      renderMessages();
+      restoreInterruptedChatMessage(projectId);
+      configureSkillWorkspace(project);
       renderTemplateStatus(project);
       renderDocuments();
       renderFacts();
@@ -1914,9 +1987,12 @@
       renderOutline();
       if (usesJavaChapters()) void discoverActiveChapters();
       renderSections({ keepFocused: Boolean(snapshot) });
-      if (window.MaterialPilot) await window.MaterialPilot.mount({ api, state, toast, reload: loadProject, flushEdits: flushDraftEdits, previewOutline: showOutlineFromTask, isProjectActive: chatProjectIsActive,
-        captureView: currentProjectView });
-      if (revision !== projectLoadRevision) return;
+      renderDiagrams();
+      updateTemplateQuickActions(project);
+      if (window.MaterialPilot) void window.MaterialPilot.mount({ api, state, toast, reload: loadProject, flushEdits: flushDraftEdits, previewOutline: showOutlineFromTask, isProjectActive: chatProjectIsActive,
+        captureView: currentProjectView }).catch(error => {
+          if (revision === projectLoadRevision) toast(error.message, true);
+        });
       window.AmendmentAgents?.mount({ api, state, flushEdits: flushDraftEdits, captureView: currentProjectView,
         openDocument: doc => void previewDocument(doc),
         focusMaterials: () => {
@@ -1941,18 +2017,21 @@
           document.getElementById("panel-materials")?.scrollIntoView({ behavior: "smooth" });
         },
         flushEdits: flushDraftEdits });
-      renderDiagrams();
-      renderMessages();
-      restoreInterruptedChatMessage(projectId);
-      updateTemplateQuickActions(project);
       if (refreshList) void refreshProjects();
-      if (state.llmConfig.provider === "preset") void loadUserBalance();
+      if (refreshBalance && state.llmConfig.provider === "preset") void loadUserBalance();
     } catch (error) {
-      if (revision === projectLoadRevision) toast(error.message, true);
+      if (revision === projectLoadRevision) {
+        if (state.project?.id !== projectId) {
+          showProjectLoadStatus(`打开${label}失败。`, () => void loadProject(projectId, { refreshList, refreshBalance, title }));
+        } else {
+          toast(error.message, true);
+        }
+      }
       return false;
     } finally {
       if (revision === projectLoadRevision) {
         loadingProjectId = null;
+        syncProjectSelection();
         syncChatControls();
       }
     }
@@ -2148,9 +2227,11 @@
   }
 
   function createPanel() {
+    invalidateProjectLoad();
     $("#welcome").classList.add("hidden");
     $("#workspace").classList.add("hidden");
     $("#createPanel").classList.remove("hidden");
+    syncProjectSelection();
     $("#crumbProject").textContent = "新建工作空间";
     // Show previously filled optional fields when returning to the form.
     $("#projectExtras").open = $$("#projectExtras input, #projectExtras select").some(field => field.value.trim());
@@ -2280,8 +2361,11 @@
       updateTemplateExplain();
       await refreshProjects();
       await loadProject(project.id);
-      if (payload.initial_request) {
-        await sendChat(null, payload.initial_request);
+      if (payload.initial_request && chatProjectIsActive(project.id)) {
+        if (state.cloudMode && state.modelConfigSyncStatus !== "ready") {
+          $("#chatInput").value = payload.initial_request;
+          autoResizeChatInput();
+        } else await sendChat(null, payload.initial_request);
       }
       toast(`已进入「${project.state?.skill_name || "申报材料"}」工作区。`);
       if (payload.has_template) {
@@ -4537,6 +4621,10 @@
     statusPill.textContent = saved ? "✓ 已保存" : "● 未保存";
   }
 
+  function readWorkspace(url, options = {}) {
+    return observeMaterialRequest(url, options, 15000, "连接超时，请重试。");
+  }
+
   async function observeMaterialRequest(url, options, timeoutMs, timeoutMessage) {
     // Timing out the browser's wait does not establish whether the server or
     // model finished. Never automatically resubmit a potentially paid request.
@@ -6153,10 +6241,19 @@
     }
   }
 
+  function setModelConfigSyncStatus(status) {
+    state.modelConfigSyncStatus = status;
+    syncChatControls();
+  }
+
   function syncChatControls() {
     const disabled = state.chatSending || !state.project || !chatProjectIsActive(state.project.id);
-    $("#sendBtn").disabled = disabled;
-    $("#askMaterialQuestion").disabled = disabled;
+    const modelStatus = state.cloudMode ? state.modelConfigSyncStatus : null;
+    const modelUnavailable = modelStatus === "loading" || modelStatus === "error";
+    setLoadFeedback("#chatModelStatus", modelStatus === "loading" ? "正在同步模型配置…"
+      : modelStatus === "error" ? "模型配置同步失败，可在模型配置中重试。" : "", modelStatus || "idle");
+    $("#sendBtn").disabled = disabled || modelUnavailable;
+    $("#askMaterialQuestion").disabled = disabled || modelUnavailable;
     const localQuestion = $("#askLocalMaterialQuestion");
     if (localQuestion) localQuestion.disabled = disabled;
     $$("#chatTools button").forEach(button => { button.disabled = disabled; });
@@ -6196,22 +6293,26 @@
 
   function renderMessages() {
     const root = $("#chatMessages");
-    root.replaceChildren();
     interruptedMessagesRendered.clear();
-    if (!(state.messages || []).length) {
-      appendMessage(
-        "assistant",
-        state.project?.state?.template_preference === "not_asked"
-          ? `开始准备「${state.project?.state?.skill_name || "申报材料"}」前，想先确认你是否有学校或单位下发的模板？`
-          : `你好！我是 **Stardust Agent** 申报材料助手，将按「${state.project?.state?.skill_name || "当前赛道"}」要求协助你。你可以先描述目标，或上传已有材料。`
-      );
-      return;
-    }
-    for (const message of state.messages || []) appendMessage(message.role, message.content);
+    const messages = state.messages?.length ? state.messages : [{
+      role: "assistant",
+      content: state.project?.state?.template_preference === "not_asked"
+        ? `开始准备「${state.project?.state?.skill_name || "申报材料"}」前，想先确认你是否有学校或单位下发的模板？`
+        : `你好！我是 **Stardust Agent** 申报材料助手，将按「${state.project?.state?.skill_name || "当前赛道"}」要求协助你。你可以先描述目标，或上传已有材料。`,
+    }];
+    root.replaceChildren(...messages.map(message => createMessageRow(message.role, message.content)));
+    root.scrollTop = root.scrollHeight;
   }
 
   function appendMessage(role, text, actionNode = null) {
     const root = $("#chatMessages");
+    const row = createMessageRow(role, text, actionNode);
+    root.append(row);
+    root.scrollTop = root.scrollHeight;
+    return row;
+  }
+
+  function createMessageRow(role, text, actionNode) {
     const row = document.createElement("div");
     row.className = `message ${role === "user" ? "user" : "assistant"}`;
     if (role !== "user") {
@@ -6245,8 +6346,6 @@
       bubble.textContent = text;
     }
     row.append(bubble);
-    root.append(row);
-    root.scrollTop = root.scrollHeight;
     return row;
   }
 
@@ -7288,7 +7387,13 @@
       clearProjectSearch();
     });
     $("#clearProjectSearch").addEventListener("click", clearProjectSearch);
-    $("#homeBreadcrumbBtn")?.addEventListener("click", showWelcomeView);
+    for (const selector of ["#retryProjectListBtn", "#mobileRetryProjectListBtn"]) {
+      $(selector).addEventListener("click", () => void loadWorkspaceProjects());
+    }
+    $("#homeBreadcrumbBtn")?.addEventListener("click", () => {
+      invalidateProjectLoad();
+      showWelcomeView();
+    });
     $("#quickExportTopBtn")?.addEventListener("click", exportDoc);
     $("#headingExportBtn")?.addEventListener("click", exportDoc);
     $("#recoverChatDraftsBtn")?.addEventListener("click", () => {
@@ -7557,13 +7662,14 @@
       if (!window.supabase?.createClient || !state.authConfig) {
         window.location.reload();
       } else {
+        $("#authGate").hidden = true;
+        $("#startupScreen").hidden = false;
         void initializeCloudAuth(state.authConfig);
       }
     });
     $("#authModeToggle").addEventListener("click", () => {
       if (state.authStatus !== "ready" || state.authBusy) return;
       state.authMode = state.authMode === "signin" ? "signup" : "signin";
-      $("#authTitle").textContent = state.authMode === "signup" ? "创建你的项目空间" : "登录你的项目空间";
       syncAuthControls();
       $("#authModeToggle").textContent = state.authMode === "signup"
         ? "已有账号？返回登录"
@@ -7646,29 +7752,19 @@
     }
   }
 
-  async function init() {
-    setupResizeHandles();
-    bindScrollHints($("#workspaceTabs"));
-    bindScrollHints($("#chatTools"));
-    bindEvents();
-    bindMobileControls();
-    updateTemplateExplain();
-    $("#chatFileInput").accept = chatUploadAccept($("#chatUploadKind").value);
-    showAuthGate("正在初始化登录服务…");
-    // 目录和套餐不再是登录的前置依赖，缓存命中与否都不会阻塞认证。
-    void loadSkills().catch(() => console.warn("赛道目录暂不可用，可稍后重试"));
-    void loadPresetModelsAndPlans();
-    const config = await api("/api/config", { cache: "no-store", mode: "same-origin", redirect: "error" });
-    if (config.direct_spring === true) config.cloud_mode = true;
-    state.localJavaChapters = !config.cloud_mode && Boolean(config.java_chapters);
-    setUploadKind(state.uploadKind);
+  function applyWorkbenchCapabilities(config) {
     $("#privateRagSettings")?.classList.toggle("hidden", !config.private_embedding_configured);
-    $("#deleteCloudModelConfigBtn")?.classList.toggle("hidden", !config.cloud_mode);
-    $("#syncCloudModelConfigBtn")?.classList.toggle("hidden", !config.cloud_mode);
-    state.turnstileSiteKey = config.turnstile_site_key || "";
-    updateTurnstileState();
     $("#presetGuide").hidden = !config.preset_enabled;
     $("#localGuide").hidden = config.cloud_mode;
+    if (config.cloud_mode) {
+      const modelIntro = $(".model-settings-intro");
+      if (modelIntro) {
+        modelIntro.textContent = config.preset_enabled
+          ? (config.membership_checkout_enabled ? "选择申报材料的写作与配图方式。"
+            : "平台模型使用账户积分，也可使用自己的 API Key。")
+          : "通过用户配置的 OpenAI 兼容 API 推理；模型服务费用由你与服务商直接结算。";
+      }
+    }
     const pilot = new URLSearchParams(window.location.search).get("pilot") === "1";
     $("#pilotFingerprintBox").classList.toggle("hidden", !pilot);
     $("#workbenchImageControls")?.classList.toggle("hidden", !config.preset_enabled);
@@ -7691,25 +7787,60 @@
     $("#submitRedeemBtn").classList.toggle("hidden", !canRedeem);
     $("#submitRedeemBtn").disabled = !canRedeem;
     $("#redeemNote").classList.toggle("hidden", !canRedeem);
-    if (canRedeem && config.card_shop_url) {
-      $("#cardShopLink").href = config.card_shop_url;
-      $("#cardShopLink").classList.remove("hidden");
-      $("#rechargeSteps").classList.remove("hidden");
-      $("#cardShopUnavailable").classList.add("hidden");
+    const showShop = canRedeem && Boolean(config.card_shop_url);
+    $("#cardShopLink").href = showShop ? config.card_shop_url : "#";
+    $("#cardShopLink").classList.toggle("hidden", !showShop);
+    $("#rechargeSteps").classList.toggle("hidden", !showShop);
+    $("#cardShopUnavailable").classList.toggle("hidden", showShop);
+    $("#providerPreset")?.closest(".model-provider-option")?.classList.toggle("hidden", !config.preset_enabled);
+  }
+
+  async function loadWorkbenchCapabilities(config) {
+    try {
+      const result = await readWorkspace("/api/config", { cache: "no-store", mode: "same-origin", redirect: "error" });
+      if (state.authConfig !== config) return;
+      for (const key of ["preset_enabled", "private_embedding_configured", "card_redemption_enabled",
+        "voucher_redemption_enabled", "card_shop_url"]) config[key] = result[key];
+      applyWorkbenchCapabilities(config);
+    } catch (error) {
+      console.warn("工作台能力暂不可用", error);
     }
+  }
+
+  async function init() {
+    if (!await window.workbenchStylesReady || $("#startupScreen").dataset.failed) return;
+    setupResizeHandles();
+    bindScrollHints($("#workspaceTabs"));
+    bindScrollHints($("#chatTools"));
+    bindEvents();
+    bindMobileControls();
+    updateTemplateExplain();
+    $("#chatFileInput").accept = chatUploadAccept($("#chatUploadKind").value);
+    void loadSkills().catch(() => console.warn("赛道目录暂不可用，可稍后重试"));
+    void loadPresetModelsAndPlans();
+    const config = await window.workbenchEntryConfig;
+    if (!config || (config.direct_spring !== true && typeof config.cloud_mode !== "boolean")) {
+      $("#startupScreen").dataset.failed = "true";
+      $("#startupStatus").textContent = "暂时无法连接工作台，请重新加载。";
+      $("#reloadWorkbench").hidden = false;
+      return;
+    }
+    if (config.direct_spring === true) config.cloud_mode = true;
+    state.localJavaChapters = !config.cloud_mode && Boolean(config.java_chapters);
+    setUploadKind(state.uploadKind);
+    $("#deleteCloudModelConfigBtn")?.classList.toggle("hidden", !config.cloud_mode);
+    $("#syncCloudModelConfigBtn")?.classList.toggle("hidden", !config.cloud_mode);
+    state.turnstileSiteKey = config.turnstile_site_key || "";
+    updateTurnstileState();
+    applyWorkbenchCapabilities(config);
     if (!config.preset_enabled && state.llmConfig.provider === "preset") {
       // A server default should follow the backend across reloads until the user saves a choice.
       state.llmConfig = { provider: config.cloud_mode ? "openai_compatible" : "ollama",
         model: config.cloud_mode ? "" : defaultOllamaModel(config), base_url: "", api_key: "" };
     }
-    if (!config.preset_enabled) {
-      $("#providerPreset")?.closest(".model-provider-option")?.classList.add("hidden");
-      if (state.llmConfig.provider === "preset") updateModelFields();
-    }
-    await initializeCloudAuth(config);
-    // In cloud mode the auth gate initializes the Supabase session first; only
-    // then can the server bind the balance request to the verified user ID.
-    if (!config.cloud_mode || state.authSession?.access_token) await loadUserBalance();
+    const connecting = initializeCloudAuth(config);
+    if (config.auth_only === true) void loadWorkbenchCapabilities(config);
+    await connecting;
   }
 
   document.addEventListener("DOMContentLoaded", () => {

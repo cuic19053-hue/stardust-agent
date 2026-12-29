@@ -12,6 +12,7 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.TreeMap;
@@ -68,6 +69,25 @@ class DirectWorkbenchConfigTest {
             assertFalse(body.has("internal_detail"));
             return body;
         });
+    }
+
+    @Test
+    void authConfigDoesNotContactTheEngine() throws Exception {
+        try (var listener = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))) {
+            listener.setSoTimeout(200);
+            var engine = new DirectEngine("http://127.0.0.1:" + listener.getLocalPort(), SECRET, JSON, "");
+            var env = new MockEnvironment().withProperty("SUPABASE_URL", "https://example.invalid")
+                    .withProperty("SUPABASE_PUBLISHABLE_KEY", "public-key").withProperty("TURNSTILE_SITE_KEY", "challenge-key");
+            var mvc = MockMvcBuilders.standaloneSetup(new DirectWorkbench(env, engine, JSON, new DirectBillingSettings(env))).build();
+            var response = mvc.perform(get("/api/config").param("scope", "auth")).andExpect(status().isOk())
+                    .andReturn().getResponse();
+            JsonNode body = JSON.readTree(response.getContentAsByteArray());
+            assertTrue(body.required("auth_only").booleanValue());
+            assertTrue(body.required("cloud_mode").booleanValue());
+            assertEquals("challenge-key", body.required("turnstile_site_key").textValue());
+            assertFalse(body.has("preset_enabled"));
+            assertThrows(SocketTimeoutException.class, listener::accept);
+        }
     }
 
     @Test
