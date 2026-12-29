@@ -225,7 +225,9 @@ class WorkbenchMeter:
         verified = self._direct_receipt(request_id, response)
         if verified is None:
             return
-        amount, receipt = verified
+        self.settle_verified_receipt(request_id, *verified)
+
+    def settle_verified_receipt(self, request_id: str, amount: int, receipt: str) -> None:
         if not self._capture_direct(request_id, amount, receipt, review_only=False):
             return
         # Retrying an acknowledged provider receipt is idempotent, including

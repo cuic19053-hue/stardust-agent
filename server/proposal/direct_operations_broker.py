@@ -283,7 +283,7 @@ def run_journal(store, action, body):
 
 def _receipt(token, owner, kind, job, worker, body):
     _match(body["request_id"], USAGE)
-    _match(body["provider_id"], r"deepseek_[A-Za-z0-9_-]{1,100}")
+    _match(body["provider_id"], r"(deepseek|bailian)_[A-Za-z0-9_-]{1,100}")
     _integer(body["amount"], 999999999999)
     _require(type(body["review_only"]) is bool)
     result = _post(token, "rpc/workbench_capture_direct_receipt", {
