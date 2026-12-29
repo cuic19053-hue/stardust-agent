@@ -1381,6 +1381,35 @@ body:has(.resize-handle.active) {
   color: var(--text-muted);
 }
 
+.project-purchase-line {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin-bottom: 8px;
+}
+
+.project-purchase-line:has(.project-purchase-actions:not(.hidden)) {
+  padding: 7px 10px;
+  border: 1px solid var(--info-border);
+  border-radius: var(--radius-sm);
+  background: var(--info-bg);
+}
+
+.project-purchase-line p {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.project-purchase-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
 .danger-text {
   color: var(--danger);
 }

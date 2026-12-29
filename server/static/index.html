@@ -276,7 +276,6 @@
               <h1 id="projectHeading" title="点击可修改课题名称"></h1>
               <button type="button" id="renameProjectBtn" class="rename-title-btn" title="修改项目名称" aria-label="修改项目名称"><svg class="ui-icon" width="16" height="16" aria-hidden="true"><use href="/static/vendor/octicons-19.43.0.svg#pencil-16"/></svg></button>
             </div>
-            <p id="projectPurchaseCoverage" class="muted" role="status" hidden></p>
             <div id="projectMeta" class="project-meta"></div>
           </div>
           <div class="project-heading-actions">
@@ -288,6 +287,14 @@
               <button type="button" class="action-menu-item" id="headingExportBtn">导出 Word 草稿</button>
               <button type="button" class="action-menu-item danger" id="deleteProjectBtn">删除档案</button>
             </div>
+          </div>
+        </div>
+
+        <div id="projectPurchaseLine" class="project-purchase-line hidden">
+          <p id="projectPurchaseCoverage" role="status"></p>
+          <div id="projectPurchaseActions" class="project-purchase-actions hidden">
+            <button type="button" id="unlockCurrentProjectBtn" class="button button-primary" aria-haspopup="dialog" aria-controls="rechargeDialog">解锁当前项目</button>
+            <button type="button" id="redeemCurrentProjectBtn" class="button button-secondary" aria-haspopup="dialog" aria-controls="rechargeDialog">我有兑换码</button>
           </div>
         </div>
 
@@ -732,8 +739,8 @@
         <label class="model-provider-option">
           <input type="radio" name="llmProvider" value="preset" id="providerPreset" checked>
           <span>
-            <strong>DS + GPT Image 混合模型</strong>
-            <small>DeepSeek 负责写作，GPT Image 负责配图。</small>
+            <strong>平台写作与配图</strong>
+            <small>按项目权益使用，支持材料写作和配图。</small>
           </span>
         </label>
         <label class="model-provider-option">
@@ -1071,7 +1078,7 @@
             <span>先体验，再按项目解锁生成</span>
           </div>
           <div class="onboarding-card-body">
-            <p id="presetGuide">DS + GPT Image 混合模型使用 DeepSeek 写作、GPT Image 配图。</p>
+            <p id="presetGuide">平台模型支持材料写作与配图。</p>
             <div id="membershipGuide" hidden>
               <p>符合资格的账号可先用 3 次短对话体验。需要生成正文、改稿或配图时，可按项目购买兑换码。</p>
               <ol>
