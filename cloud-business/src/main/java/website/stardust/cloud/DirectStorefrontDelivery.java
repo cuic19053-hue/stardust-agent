@@ -105,12 +105,12 @@ class DirectStorefrontDelivery {
                 .put("code_hash", hash(code.toLowerCase(java.util.Locale.ROOT)))
                 .put("encrypted_code", seal(code, aad)));
         return switch (result.path("status").asText()) {
-            case "awaiting_payment" -> reply(HttpStatus.SERVICE_UNAVAILABLE, obj().put("error", "等待实付核验，请重试。"));
-            case "refunded" -> reply(HttpStatus.GONE, obj().put("error", "订单已退款。"));
+            case "awaiting_payment" -> reply(HttpStatus.SERVICE_UNAVAILABLE, deliveryError("等待实付核验，请重试。"));
+            case "refunded" -> reply(HttpStatus.GONE, deliveryError("订单已退款。"));
             case "issued" -> {
                 String issued = open(result.path("encrypted_code").asText(), aad);
                 if (!issued.matches(product.prefix() + "[a-f0-9]{32}")) throw SupabaseClient.unavailable();
-                yield reply(HttpStatus.OK, content("兑换码 " + issued + "\n回工作台兑换 " + RETURN_URL));
+                yield reply(HttpStatus.OK, content("兑换码：" + issued + "\n\n[回工作台兑换](" + RETURN_URL + ")"));
             }
             default -> throw SupabaseClient.unavailable();
         };
@@ -198,8 +198,12 @@ class DirectStorefrontDelivery {
         return obj().put("order_no", order).put("product_key", product).put("plan_key", plan);
     }
 
-    private static ObjectNode content(String text) {
-        return obj().put("title", "Stardust Agent").put("content", text).put("format", "text");
+    private static ObjectNode content(String markdown) {
+        return obj().put("title", "Stardust Agent").put("content", markdown).put("format", "markdown").putNull("error");
+    }
+
+    private static ObjectNode deliveryError(String message) {
+        return obj().putNull("title").putNull("content").put("format", "markdown").put("error", message);
     }
 
     private static ResponseEntity<ObjectNode> reply(HttpStatus status, ObjectNode body) {
