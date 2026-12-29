@@ -101,13 +101,15 @@
             <strong id="crumbProject">欢迎</strong>
           </div>
         </div>
+        <button type="button" class="button topbar-purchase-btn mobile-purchase-btn" aria-haspopup="dialog" aria-controls="rechargeDialog" data-topbar-purchase hidden>购买兑换码</button>
         <div class="topbar-actions">
           <div id="modelStatus" class="model-status">
             <span class="status-dot"></span> 正在检查模型状态…
           </div>
           <button type="button" id="creditsBadgeBtn" class="credits-badge-btn" aria-haspopup="dialog" aria-controls="rechargeDialog">
-            <span id="purchaseBadgeLabel">购买方案</span><span id="creditsBadgeBalance"> · 积分 <span id="userCreditsValue">—</span></span>
+            <span id="purchaseBadgeLabel">购买方案</span><span id="creditsBadgeBalance" class="hidden"> · 积分 <span id="userCreditsValue">—</span></span>
           </button>
+          <button type="button" class="button topbar-purchase-btn" aria-haspopup="dialog" aria-controls="rechargeDialog" data-topbar-purchase hidden>购买兑换码</button>
           <button type="button" id="contactDevBtn" aria-haspopup="dialog" aria-controls="contactDevDialog" class="model-settings-button" title="售后咨询与进群交流">
             联系与反馈
           </button>
@@ -724,7 +726,7 @@
     </div>
     <div class="model-settings-body">
       <p class="model-settings-intro">
-        选择写作和生图使用的模型。
+        选择写作和配图使用的模型。
       </p>
       <div class="model-provider-options">
         <label class="model-provider-option">
@@ -750,9 +752,9 @@
         </label>
       </div>
       <div id="presetModelFields" class="model-config-fields">
-        <div id="presetModelCards" class="preset-model-cards"></div>
-        <small id="purchaseModelGuide" class="hidden">平台提供预设模型，按当前项目权益放行。</small>
-        <small id="legacyPresetPricing">文字预留 2 积分，生图预留 20 积分，按实际用量结算。当前剩余 <strong id="presetDialogCredits">—</strong> 点。</small>
+        <small id="purchaseModelGuide" class="hidden">平台模型按项目权益使用。购买兑换码后，可在工作台兑换。</small>
+        <small id="presetModelUnavailable" class="hidden" role="status">平台模型暂不可用，请稍后重试或使用自带 API Key。</small>
+        <small id="legacyPresetPricing" class="hidden">文字预留 2 积分，生图预留 20 积分，按实际用量结算。当前剩余 <strong id="presetDialogCredits">—</strong> 点。</small>
       </div>
       <div id="localModelFields" class="model-config-fields">
         <label class="field">

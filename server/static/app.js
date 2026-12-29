@@ -1259,42 +1259,20 @@
 
   async function loadPresetModelsAndPlans() {
     const cached = readPublicCache("presets");
-    if (cached) { state.presetModels = cached; renderPresetModelCards(); }
+    if (cached) { state.presetModels = cached; renderPresetModelAvailability(); }
     try {
       const data = await api("/api/models/preset", { mode: "same-origin", redirect: "error" });
       state.presetModels = data.models || [];
       writePublicCache("presets", state.presetModels);
-      renderPresetModelCards();
+      renderPresetModelAvailability();
     } catch (e) {
       console.warn("加载模型及套餐失败", e);
     }
   }
 
-  function renderPresetModelCards() {
-    const container = $("#presetModelCards");
-    if (!container) return;
-    container.replaceChildren();
-    const bundle = state.presetModels.find((model) => model.id === "workbench-bundle");
-    const card = document.createElement("div");
-    card.className = `preset-model-card active${bundle?.available ? "" : " unavailable"}`;
-    const top = document.createElement("div");
-    top.className = "preset-card-top";
-    const title = document.createElement("span");
-    title.className = "preset-card-title";
-    title.textContent = "DS + GPT Image 混合模型";
-    const cost = document.createElement("span");
-    cost.className = "preset-card-cost";
-    cost.textContent = bundle?.available
-      ? (membershipCheckout() ? "按项目权益使用" : "按实际用量计费")
-      : "尚未开通";
-    top.append(title, cost);
-    const description = document.createElement("div");
-    description.className = "preset-card-desc";
-    description.textContent = bundle?.available
-      ? (membershipCheckout() ? "DeepSeek 写作，GPT Image 配图。兑换后按项目使用。" : "写作和生图共用账户积分。")
-      : "平台模型暂不可用，请稍后重试或使用自带 API。";
-    card.append(top, description);
-    container.appendChild(card);
+  function renderPresetModelAvailability() {
+    const available = state.presetModels.some((model) => model.id === "workbench-bundle" && model.available);
+    $("#presetModelUnavailable")?.classList.toggle("hidden", available);
   }
 
   async function handleRedeemCode() {
@@ -1520,7 +1498,7 @@
     const modelIntro = $(".model-settings-intro");
     if (modelIntro) {
       modelIntro.textContent = config.preset_enabled
-        ? (config.membership_checkout_enabled ? "DS + GPT Image 混合模型按项目使用。也可配置自己的 API Key。"
+        ? (config.membership_checkout_enabled ? "选择写作和配图使用的模型。"
           : "平台模型使用账户积分，也可使用自己的 API Key。")
         : "通过用户配置的 OpenAI 兼容 API 推理；模型服务费用由你与服务商直接结算。";
     }
@@ -7491,6 +7469,9 @@
       $("#customImageSeparateFields")?.classList.toggle("hidden", e.target.checked);
     });
     $("#creditsBadgeBtn")?.addEventListener("click", () => openRechargeDialog());
+    $$("[data-topbar-purchase]").forEach((button) => {
+      button.addEventListener("click", () => openRechargeDialog());
+    });
     $("#chatGenerationOfferBtn")?.addEventListener("click", () => openRechargeDialog());
     $("#draftGenerationOffer")?.addEventListener("click", () => openRechargeDialog({ lockedProject: true }));
     $("#guidePurchaseOptions")?.addEventListener("click", () => {
@@ -7667,6 +7648,7 @@
     state.cardRedemptionEnabled = !config.membership_checkout_enabled && Boolean(config.card_redemption_enabled);
     state.cardShopUrl = config.card_shop_url || "";
     const membership = config.membership_checkout_enabled === true;
+    $$("[data-topbar-purchase]").forEach((button) => { button.hidden = !membership; });
     $("#membershipGuide").hidden = !membership;
     $("#legacyPresetGuide").hidden = membership || !config.preset_enabled;
     const canRedeem = !membership && state.cardRedemptionEnabled;

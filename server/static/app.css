@@ -3779,6 +3779,22 @@ body:has(.resize-handle.active) {
   background: var(--bg-subtle-hover);
   border-color: var(--border-active);
 }
+.topbar-purchase-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+  background: var(--bg-active);
+  border-color: var(--stardust-primary-light);
+  color: var(--stardust-primary-dark);
+}
+
+.topbar-purchase-btn:hover {
+  border-color: var(--stardust-primary);
+}
+
+.topbar > .mobile-purchase-btn {
+  display: none;
+}
+
 .recharge-steps {
   display: flex;
   flex-wrap: wrap;
@@ -4117,55 +4133,6 @@ body:has(.resize-handle.active) {
 }
 .credit-positive {
   color: var(--success-dark);
-}
-
-/* 平台融合模型包说明卡 */
-.preset-model-cards {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 10px;
-  margin-top: 6px;
-}
-.preset-model-card {
-  border: 1.5px solid var(--border-light);
-  border-radius: var(--radius-md);
-  padding: 12px;
-  cursor: default;
-  background: #ffffff;
-}
-.preset-model-card.active {
-  border-color: var(--stardust-primary);
-  background: var(--bg-active);
-  box-shadow: 0 0 0 1px var(--stardust-primary);
-}
-.preset-model-card.unavailable {
-  border-color: var(--border-light);
-  background: var(--bg-toolbar);
-  box-shadow: none;
-}
-.preset-card-top {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 4px;
-}
-.preset-card-title {
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--text-heading);
-}
-.preset-card-cost {
-  font-size: 11px;
-  font-weight: 700;
-  background: var(--bg-active);
-  color: var(--stardust-primary);
-  padding: 2px 6px;
-  border-radius: 999px;
-}
-.preset-card-desc {
-  font-size: 11px;
-  color: var(--text-muted);
-  line-height: 1.4;
 }
 
 /* ==================== 用量明细按钮与弹窗 ==================== */
@@ -5509,6 +5476,11 @@ body:has(.resize-handle.active) {
 
   .breadcrumb strong {
     font-size: 13px;
+  }
+
+  .topbar > .mobile-purchase-btn:not([hidden]) {
+    display: inline-flex;
+    margin-left: 8px;
   }
 
   #mobileMenuBtn, #mobileCameraBtn {
