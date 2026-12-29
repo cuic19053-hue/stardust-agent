@@ -747,12 +747,28 @@
           <input type="radio" name="llmProvider" value="openai_compatible" id="providerCustom">
           <span>
             <strong>自带 API Key</strong>
-            <small>自带 API Key，兼容 DeepSeek / OpenAI / Qwen / Claude，费用由所选模型服务结算。</small>
+            <small>使用自己的模型服务，由所选服务商结算。</small>
           </span>
         </label>
       </div>
       <div id="presetModelFields" class="model-config-fields">
-        <small id="purchaseModelGuide" class="hidden">平台模型按项目权益使用。购买兑换码后，可在工作台兑换。</small>
+        <section id="modelMembership" class="hidden" aria-label="平台模型权益">
+          <div id="purchaseModelGuide" class="model-purchase-offer">
+            <div class="model-purchase-summary">
+              <div>
+                <h3>解锁项目写作与配图</h3>
+                <p>同一个项目可反复生成和修改。</p>
+              </div>
+              <p class="model-purchase-price"><strong>¥9.90</strong> 起</p>
+            </div>
+            <div class="model-purchase-actions">
+              <button type="button" id="modelBuyCodeBtn" class="button button-primary" aria-haspopup="dialog" aria-controls="rechargeDialog">购买兑换码</button>
+              <button type="button" id="modelRedeemCodeBtn" class="button button-secondary" aria-haspopup="dialog" aria-controls="rechargeDialog">我有兑换码</button>
+            </div>
+            <p class="model-purchase-note">选择套餐后在砖块儿付款，再回工作台兑换。</p>
+          </div>
+          <p id="modelPurchaseAccess" class="model-purchase-access hidden" role="status"></p>
+        </section>
         <small id="presetModelUnavailable" class="hidden" role="status">平台模型暂不可用，请稍后重试或使用自带 API Key。</small>
         <small id="legacyPresetPricing" class="hidden">文字预留 2 积分，生图预留 20 积分，按实际用量结算。当前剩余 <strong id="presetDialogCredits">—</strong> 点。</small>
       </div>

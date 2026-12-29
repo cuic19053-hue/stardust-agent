@@ -803,7 +803,21 @@
     return state.authConfig?.membership_checkout_enabled === true;
   }
 
+  function renderModelPurchaseAccess() {
+    const access = $("#modelPurchaseAccess");
+    const offer = $("#purchaseModelGuide");
+    if (!access || !offer) return;
+    const status = purchaseAccess?.tier === "shared_lifetime" ? "终身权益已生效，可使用写作与配图。"
+      : purchaseAccess?.covered ? "当前项目已解锁，可使用写作与配图。"
+      : purchaseAccess?.remaining > 0 ? `还可解锁 ${purchaseAccess.remaining} 个项目。`
+      : "";
+    if (access.textContent !== status) access.textContent = status;
+    access.classList.toggle("hidden", !status);
+    offer.classList.toggle("hidden", Boolean(status));
+  }
+
   function renderGenerationOffer() {
+    renderModelPurchaseAccess();
     const owner = state.authSession?.user?.id;
     const project = state.project;
     const eligible = membershipCheckout() && state.authConfig?.preset_enabled && owner
@@ -1498,7 +1512,7 @@
     const modelIntro = $(".model-settings-intro");
     if (modelIntro) {
       modelIntro.textContent = config.preset_enabled
-        ? (config.membership_checkout_enabled ? "选择写作和配图使用的模型。"
+        ? (config.membership_checkout_enabled ? "选择申报材料的写作与配图方式。"
           : "平台模型使用账户积分，也可使用自己的 API Key。")
         : "通过用户配置的 OpenAI 兼容 API 推理；模型服务费用由你与服务商直接结算。";
     }
@@ -7451,6 +7465,14 @@
       $(".model-settings-body").scrollTop = 0;
     });
     $("#closeModelSettingsBtn").addEventListener("click", () => $("#modelSettingsDialog").close());
+    $("#modelBuyCodeBtn").addEventListener("click", () => {
+      $("#modelSettingsDialog").close();
+      openRechargeDialog();
+    });
+    $("#modelRedeemCodeBtn").addEventListener("click", () => {
+      $("#modelSettingsDialog").close();
+      openRechargeDialog({ redeem: true });
+    });
     $("#modelSettingsDialog").addEventListener("close", () => {
       if (state.authConfig?.direct_spring) {
         $("#customModelKey").value = "";
@@ -7655,7 +7677,8 @@
     $("#legacyPurchaseControls").hidden = membership;
     $("#legacyPurchaseBalance").classList.toggle("hidden", membership);
     $("#legacyPresetPricing")?.classList.toggle("hidden", membership);
-    $("#purchaseModelGuide")?.classList.toggle("hidden", !membership);
+    $("#modelMembership").classList.toggle("hidden", !membership || !config.preset_enabled);
+    $("#modelSettingsDialog").classList.toggle("membership-model-settings", membership && config.preset_enabled);
     renderFreeChatsIndicator();
     if (membership) $("#rechargeDialogTitle").textContent = "购买与兑换";
     $("#creditsBadgeBalance").classList.toggle("hidden", membership || !config.cloud_mode && !config.preset_enabled && !canRedeem && !pilot);

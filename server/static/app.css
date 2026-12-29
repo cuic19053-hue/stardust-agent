@@ -3141,6 +3141,94 @@ body:has(.resize-handle.active) {
   margin-top: 18px;
 }
 
+.model-purchase-offer {
+  padding: 16px 18px;
+  border: 1px solid var(--info-border);
+  border-radius: var(--radius-md);
+  background: var(--info-bg);
+}
+
+.model-purchase-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.model-purchase-summary h3 {
+  margin: 0 0 4px;
+  color: var(--text-heading);
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+.model-purchase-summary p, .model-purchase-note, .model-purchase-access {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+p.model-purchase-price {
+  flex-shrink: 0;
+  color: var(--stardust-primary-dark);
+  white-space: nowrap;
+}
+
+.model-purchase-price strong {
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.model-purchase-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block: 14px 8px;
+}
+
+.model-purchase-access {
+  padding: 11px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  color: var(--text-main);
+}
+
+.membership-model-settings:has(#providerPreset:checked) :is(
+  #syncCloudModelConfigBtn, #deleteCloudModelConfigBtn
+) {
+  display: none;
+}
+
+.membership-model-settings:has(#providerPreset:checked) #saveModelConfigBtn {
+  color: var(--stardust-primary-dark);
+  background: var(--bg-surface);
+  border-color: var(--border-active);
+  box-shadow: none;
+}
+
+.membership-model-settings:has(#providerPreset:checked) #saveModelConfigBtn:enabled:hover {
+  background: var(--bg-active);
+  border-color: var(--stardust-primary-light);
+}
+
+#presetModelFields:has(#presetModelUnavailable:not(.hidden)) #modelMembership {
+  display: none;
+}
+
+@media (max-width: 400px) {
+  .model-purchase-offer {
+    padding: 14px;
+  }
+
+  .model-purchase-actions > .button {
+    flex: 1 0 auto;
+  }
+}
+
 .model-config-fields .field {
   min-width: 0;
   grid-template-columns: minmax(0, 1fr);
