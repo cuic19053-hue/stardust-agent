@@ -250,6 +250,37 @@ test("project navigation renders the matching chat while account and material re
   }
 });
 
+test("returning users read project details in parallel with the sidebar", async t => {
+  const { page, errors } = await setup(t, true);
+  await page.goto(origin);
+  await page.locator("#authEmail").fill(user.email);
+  await page.locator("#authPassword").fill("fixture-only");
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  await page.waitForFunction(() => document.querySelector("#projectHeading").textContent === "测试申请");
+  const sidebar = Promise.withResolvers();
+  let detailRequests = 0;
+  await page.route("**/api/projects", async route => {
+    await sidebar.promise;
+    await route.fallback();
+  });
+  await page.route(`**${base}`, route => {
+    detailRequests++;
+    return route.fallback();
+  });
+  try {
+    const detail = page.waitForResponse(response => new URL(response.url()).pathname === base);
+    await page.reload();
+    assert.equal((await detail).status(), 200);
+    assert.equal(await page.locator("#projectList").getAttribute("aria-busy"), "true");
+    sidebar.resolve();
+    await page.waitForFunction(() => document.querySelector("#projectHeading").textContent === "测试申请");
+    assert.equal(detailRequests, 1);
+    assert.deepEqual(errors, []);
+  } finally {
+    sidebar.resolve();
+  }
+});
+
 test("a failed project list has a visible retry on a narrow workbench", async t => {
   const { page, errors } = await setup(t, true);
   await page.setViewportSize({ width: 390, height: 844 });

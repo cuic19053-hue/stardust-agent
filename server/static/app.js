@@ -9,6 +9,11 @@
 
   const activeProjectKey = "stardust-agent-active-project-id";
 
+  function activeProjectStorageKey() {
+    const account = state.authSession?.user?.id;
+    return account ? `${activeProjectKey}:${account}` : activeProjectKey;
+  }
+
   // 只缓存公开目录；认证配置、余额和用户材料不能走这条路径。
   function readPublicCache(name) {
     try {
@@ -1456,12 +1461,22 @@
     const initialNavigation = projectLoadRevision;
     const canRestore = () => state.appStarted && chatRecoveryEpoch === accountEpoch
       && projectLoadRevision === initialNavigation && !state.project && !$("#welcome").classList.contains("hidden");
-    let projects = await refreshProjects();
+    const listRequest = refreshProjects();
+    let lastId, privateLastId;
+    try {
+      const key = activeProjectStorageKey();
+      privateLastId = localStorage.getItem(key);
+      lastId = privateLastId || localStorage.getItem(activeProjectKey);
+    } catch {}
+    const detailsRequest = retryOnFailure && /^[a-zA-Z0-9_-]{1,128}$/.test(privateLastId || "")
+      ? readWorkspace(`/api/projects/${privateLastId}`) : null;
+    // The sidebar can fail or the student can navigate before it comes back.
+    void detailsRequest?.catch(() => {});
+    let projects = await listRequest;
     if (projects === null && retryOnFailure && canRestore()) projects = await refreshProjects();
     if (!projects?.length || !canRestore()) return;
-    let lastId;
-    try { lastId = localStorage.getItem(activeProjectKey); } catch {}
-    await openListedProject(projects.find(project => project.id === lastId) || projects[0]);
+    const target = projects.find(project => project.id === lastId) || projects[0];
+    await openListedProject(target, target.id === privateLastId ? detailsRequest : null);
   }
 
   function resetAccountWorkspace() {
@@ -1828,9 +1843,9 @@
     control.onclick = retry;
   }
 
-  function openListedProject(project) {
+  function openListedProject(project, detailsRequest = null) {
     if (loadingProjectId === project.id) return;
-    return loadProject(project.id, { refreshList: false, refreshBalance: false, title: project.title });
+    return loadProject(project.id, { refreshList: false, refreshBalance: false, title: project.title, detailsRequest });
   }
 
   async function refreshProjects() {
@@ -1932,7 +1947,7 @@
     showWelcomeView();
   }
 
-  async function loadProject(projectId, { refreshList = true, refreshBalance = true, snapshot = null, title } = {}) {
+  async function loadProject(projectId, { refreshList = true, refreshBalance = true, snapshot = null, title, detailsRequest = null } = {}) {
     const revision = ++projectLoadRevision;
     loadingProjectId = projectId;
     const label = title ? `「${title}」` : "工作空间";
@@ -1940,7 +1955,7 @@
     syncProjectSelection();
     syncChatControls();
     try {
-      const project = snapshot || await readWorkspace(`/api/projects/${projectId}`);
+      const project = snapshot || await (detailsRequest || readWorkspace(`/api/projects/${projectId}`));
       if (revision !== projectLoadRevision) return;
       if (project?.id !== projectId) throw new Error("未取得对应的项目详情。");
       showProjectLoadStatus();
@@ -1968,7 +1983,7 @@
       state.project = project;
       void refreshPurchaseBadge();
       syncWordExportButtons();
-      try { localStorage.setItem(activeProjectKey, projectId); } catch {}
+      try { localStorage.setItem(activeProjectStorageKey(), projectId); } catch {}
       state.documents = project.documents || [];
       state.messages = project.messages || [];
       restoreOutlineEditor(project);
@@ -7066,7 +7081,11 @@
       if (epoch !== chatRecoveryEpoch) return;
       if (!cleanupOnly) {
         closeDeletedProject(id);
-        try { if (localStorage.getItem(activeProjectKey) === id) localStorage.removeItem(activeProjectKey); } catch {}
+        try {
+          for (const key of new Set([activeProjectStorageKey(), activeProjectKey])) {
+            if (localStorage.getItem(key) === id) localStorage.removeItem(key);
+          }
+        } catch {}
         state.projectsList = state.projectsList.filter(item => item.id !== id);
         renderProjectList(state.projectsList, $("#projectSearchInput")?.value || "");
         void refreshProjects();
