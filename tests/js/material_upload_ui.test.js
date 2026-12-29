@@ -109,7 +109,7 @@ function harness(sharedSession = new Map()) {
     setInterval(callback) { const id = nextTimer++; timers.set(id, callback); return id; },
     clearInterval(id) { timers.delete(id); },
   });
-  for (const name of ["material-upload.js", "draft-recovery.js", "section-edits.js", "fact-edits.js", "word-export.js"]) {
+  for (const name of ["auth-entry.js", "file-transfer.js", "material-upload.js", "draft-recovery.js", "section-edits.js", "fact-edits.js", "word-export.js"]) {
     const moduleFile = resolve(__dirname, "../../server/static", name);
     vm.runInContext(readFileSync(moduleFile, "utf8"), context, { filename: moduleFile });
   }
@@ -120,11 +120,14 @@ function harness(sharedSession = new Map()) {
       clearDocumentPreview, fetchDocumentBlob, uploadFiles,
       uploadFilesToCloud, cloudUploadIntent, uploadResumable, setUploadKind, oversizedUploadError,
       renderPrivacyNotice, showModelStatus, updateTemplateQuickActions,
-      syncAuthControls, initializeCloudAuth, submitAuthForm, handleRedeemCode, focusPurchaseRedemption, refreshPurchaseBadge,
-      readPublicCache, writePublicCache, sameOriginAuthFetch, storeLlmConfig, loadCloudModelConfig, saveSelectedLlmConfig,
+      ...window.WorkbenchAuth, handleRedeemCode, focusPurchaseRedemption, refreshPurchaseBadge,
+      readPublicCache, writePublicCache, storeLlmConfig, loadCloudModelConfig, saveSelectedLlmConfig,
       sendChat, syncChatControls, clearInterruptedChatMessages, loadProject, refreshProjects, closeDeletedProject, startApplication, deleteCurrentProject, startGeneralChat, selectConversationSkill, configureSkillWorkspace, renderFacts, recordFactInput, saveFacts, renderSections, restoreOutlineEditor, renderOutline, generateOutline, recommendOutline, saveOutline, validate, restoreInterruptedChatMessage, updateRecoveredChatInput, startBatchGeneration, cancelBatchGeneration,
       exportDoc, fetchExportBlob, flushDraftEdits, showChatDrafts, clearExportArtifacts, focusDraftSection, handleTabNavigation,
-      setApi(fn) { api = fn; },
+      setApi(fn) {
+        api = (url, options) => url.endsWith("/documents")
+          && !options?.method ? Promise.resolve({ documents: [] }) : fn(url.replace("?view=workspace", ""), options);
+      },
       setLoadProject(fn) { loadProject = fn; },
       setChatRefresh(fn) { refreshProjects = fn; loadUserBalance = fn; },
     };
@@ -935,10 +938,35 @@ test("a stalled Word download times out and releases the toolbar for retry", asy
   while (!deadline) await Promise.resolve();
   deadline();
   await attempt;
-  assert.match(h.element("#toast").textContent, /Word 下载超时/);
+  assert.match(h.element("#toast").textContent, /Word 文件传输长时间没有进度/);
   assert.equal(h.element("#headingExportBtn").disabled, false);
   assert.equal(h.element("#headingExportBtn").textContent, "重试下载 Word");
   assert.equal(h.created.length, 0);
+});
+
+test("Word download renews its timeout as response chunks arrive", async () => {
+  const h = harness(); exportingProject(h);
+  let scheduled = 0;
+  const timers = new Map();
+  h.context.setTimeout = (fn, ms) => { timers.set(++scheduled, { fn, ms }); return scheduled; };
+  h.context.clearTimeout = id => timers.delete(id);
+  const response = wordResponse();
+  response.headers.set("Content-Type", wordType);
+  let read = 0;
+  const chunks = [wordBytes.subarray(0, 10), wordBytes.subarray(10)];
+  response.body = { getReader: () => ({
+    async read() {
+      assert.equal(timers.size, 1);
+      assert.equal(timers.get(scheduled).ms, 45000);
+      assert.equal(scheduled, read + 2);
+      return read === chunks.length ? { done: true } : { value: chunks[read++], done: false };
+    },
+    releaseLock() {},
+  }) };
+  h.context.fetch = async () => response;
+  const file = await h.ui.fetchExportBlob(`/api/projects/${h.ui.state.project.id}/download`, h.ui.state.project.id);
+  assert.deepEqual(Buffer.from(await file.arrayBuffer()), wordBytes);
+  assert.equal(timers.size, 0);
 });
 
 test("Word download detects corrupted bytes with a valid MIME type and ZIP signature", async () => {
@@ -2097,7 +2125,7 @@ test("cloud chat attachments show both unknown outcomes and preview only the sav
   await h.ui.uploadFiles([new File(["first"], "unknown.pdf"), original], "source", true);
   const [summary, uncertain, saved] = h.element("#uploadResult").children;
   assert.match(summary.textContent, /0 个成功.*1 个保存结果待确认.*1 个识别进度待确认/);
-  assert.equal(uncertain.children.length, 1);
+  assert.equal(uncertain.children[1].textContent, "核对材料列表");
   assert.match(saved.children[0].textContent, /saved.pdf/);
   assert.equal(h.element("#documentPreviewDialog").open, false);
   saved.children[1].click();
@@ -2107,6 +2135,8 @@ test("cloud chat attachments show both unknown outcomes and preview only the sav
   assert.equal(h.uploads.length, 2);
   const register = `/api/projects/${h.ui.state.project.id}/documents/from-storage`;
   assert.deepEqual(requests, [register, register, `/api/documents/${savedId}/process`]);
+  assert.deepEqual(fetched, ["/uploads/health", "/uploads/health"]);
+  await h.element("#documentPreviewBody").children[1].onclick();
   assert.deepEqual(fetched, ["/uploads/health", "/uploads/health", `/uploads/object/${storagePath}`]);
 });
 
@@ -2179,6 +2209,8 @@ test("PDF preview fetches with JWT and embeds a PDF blob, not a private endpoint
   const h = harness();
   h.ui.state.authSession = { access_token: "fake-session-jwt" };
   await h.ui.previewDocument(doc, true);
+  assert.equal(h.requests.length, 0);
+  await h.element("#documentPreviewBody").children[1].onclick();
   assert.equal(h.requests[0].options.headers.get("Authorization"), "Bearer fake-session-jwt");
   assert.match(h.requests[0].url, /\/api\/documents\/a+\/file$/);
   const body = h.element("#documentPreviewBody");
@@ -2214,6 +2246,7 @@ test("authorization failure falls back to extracted text and does not claim prev
   h.context.fetch = async () => ({ ok: false, status: 401 });
   await h.ui.previewDocument(doc);
   const body = h.element("#documentPreviewBody");
+  await body.children[1].onclick();
   assert.match(body.children[0].textContent, /登录已过期/);
   assert.equal(body.children[1].textContent, doc.extracted_text);
   assert.equal(h.created.length, 0);
@@ -2234,9 +2267,11 @@ test("recognition failure is distinct from storage failure", async () => {
 test("switching and closing previews revoke blob URLs", async () => {
   const h = harness();
   await h.ui.previewDocument(doc);
+  await h.element("#documentPreviewBody").children[1].onclick();
   await h.ui.previewDocument({ ...doc, original_name: "文字.txt" });
   assert.deepEqual(h.revoked, ["blob:preview-1"]);
   await h.ui.previewDocument(doc);
+  await h.element("#documentPreviewBody").children[1].onclick();
   h.ui.clearDocumentPreview();
   assert.deepEqual(h.revoked, ["blob:preview-1", "blob:preview-2"]);
   assert.equal(h.element("#documentPreviewBody").children.length, 0);
@@ -2246,7 +2281,8 @@ test("a late file response cannot replace the next document's preview", async ()
   const h = harness();
   let finish, signal;
   h.context.fetch = (_, options) => new Promise((resolve) => { finish = resolve; signal = options.signal; });
-  const pending = h.ui.previewDocument(doc);
+  await h.ui.previewDocument(doc);
+  const pending = h.element("#documentPreviewBody").children[1].onclick();
   assert.equal(h.element("#documentPreviewBody").children[1].textContent, doc.extracted_text);
   await h.ui.previewDocument({ ...doc, original_name: "另一份.txt", extracted_text: "新的文字" });
   assert.equal(signal.aborted, true);
@@ -2312,7 +2348,7 @@ test("missing SDK shows recovery and cannot enable registration after an error",
   await h.ui.initializeCloudAuth({ cloud_mode: true });
   assert.equal(h.ui.state.authClient, null);
   assert.equal(h.ui.state.authStatus, "error");
-  assert.equal(h.element("#retryAuthBtn").classList.contains("hidden"), false);
+  assert.equal(h.element("#retryAuthBtn").hidden, false);
   assert.equal(h.element("#authSubmitBtn").disabled, true);
   await h.ui.submitAuthForm({ preventDefault() {} });
   assert.match(h.element("#authFeedback").textContent, /尚未就绪.*重新连接/);
@@ -2356,7 +2392,7 @@ test("initialization holds submit disabled until session recovery completes", as
   assert.equal(h.ui.state.authClient, client);
   assert.equal(h.element("#authSubmitBtn").disabled, false);
   assert.equal(h.element("#authModeToggle").disabled, false);
-  assert.equal(h.element("#retryAuthBtn").classList.contains("hidden"), true);
+  assert.equal(h.element("#retryAuthBtn").hidden, true);
 });
 
 test("a stuck session check times out without displaying a disabled login form", async () => {
@@ -2372,7 +2408,7 @@ test("a stuck session check times out without displaying a disabled login form",
   expire();
   await initialization;
   assert.equal(h.element("#authForm").hidden, true);
-  assert.equal(h.element("#retryAuthBtn").classList.contains("hidden"), false);
+  assert.equal(h.element("#retryAuthBtn").hidden, false);
   finish({ data: { session: null } });
   assert.equal(h.ui.state.authClient, null);
 });
@@ -2616,7 +2652,7 @@ test("masked account state exposes only a public selector to project tools and h
 
 test("login initialization no longer awaits the public catalog or pricing", () => {
   const source = readFileSync(resolve(__dirname, "../../server/static/app.js"), "utf8");
-  const init = source.slice(source.indexOf("  async function init()"));
+  const init = source.slice(source.indexOf("  function initWorkspace("));
   assert.match(init, /void loadSkills\(\)/);
   assert.match(init, /void loadPresetModelsAndPlans\(\)/);
   assert.doesNotMatch(init, /await Promise\.all/);

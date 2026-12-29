@@ -6,9 +6,8 @@
   <meta name="theme-color" content="#fbfbfd">
   <title>Stardust Agent · 大学生申报材料 Agent 工作台</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='-4 -4 32 32' fill='white'%3E%3Crect x='-4' y='-4' width='32' height='32' fill='%234059d5' rx='8'/%3E%3Cpath d='M12.292 2.06v-.001l11.25 4.75a.749.749 0 0 1 0 1.382L19 10.108V15a.75.75 0 0 1-.11.391h-.001a2.84 2.84 0 0 1-.392.482c-.249.256-.625.58-1.163.896-1.08.638-2.776 1.23-5.334 1.23-.673 0-1.286-.041-1.846-.113a.75.75 0 0 1 .192-1.487c.492.063 1.042.1 1.654.1 2.317 0 3.746-.533 4.572-1.021.31-.178.596-.397.849-.65l.079-.085V10.74l-5.208 2.2a.75.75 0 0 1-.584 0L5.75 10.424v3.17c.502.129.96.391 1.327.758.579.578.923 1.41.923 2.428v4.5a.761.761 0 0 1-.345.634 2.157 2.157 0 0 1-.21.117 3.923 3.923 0 0 1-.52.213A6.121 6.121 0 0 1 5 22.532a6.092 6.092 0 0 1-1.925-.288 4.065 4.065 0 0 1-.52-.213 1.816 1.816 0 0 1-.22-.124.757.757 0 0 1-.335-.624v-4.5c0-1.02.344-1.85.923-2.43a2.904 2.904 0 0 1 1.327-.757V9.793L.458 8.19a.75.75 0 0 1 0-1.38l11.25-4.75a.75.75 0 0 1 .584 0ZM12 11.436 21.322 7.5 12 3.564 2.678 7.5ZM5 15c-.377 0-.745.141-1.017.413-.265.265-.483.7-.483 1.368v4.022c.299.105.797.228 1.5.228s1.201-.123 1.5-.228V16.78c0-.669-.218-1.103-.483-1.368A1.433 1.433 0 0 0 5 15Z'/%3E%3C/svg%3E">
-  <link id="workbenchStyles" rel="preload" as="style" href="/static/app.css">
   <link rel="preload" as="script" href="/static/vendor/supabase-js-2.118.0.js">
-  <link rel="preload" as="script" href="/static/app.js">
+  <script defer data-startup-required src="/static/auth-entry.js"></script>
   <style>
     #startupScreen { min-height: 100vh; display: grid; grid-template-columns: 250px minmax(0, 1fr); background: #f8fafc; color: #0f172a; font: 14px/1.5 system-ui, sans-serif; }
     .startup-sidebar { padding: 16px; border-right: 1px solid #e2e8f0; background: #fff; }
@@ -30,6 +29,23 @@
     }
     #startupScreen[hidden], #authGate[hidden], #appShell[hidden] { display: none; }
     body { margin: 0; }
+    .auth-gate { min-height: 100vh; display: grid; place-items: center; box-sizing: border-box; padding: 24px; background: #f7f7fa; color: #171a2a; font: 14px/1.5 system-ui, sans-serif; }
+    .auth-card { box-sizing: border-box; width: min(100%, 430px); padding: clamp(24px, 6vw, 36px); background: white; border: 1px solid #e4e4eb; border-radius: 14px; box-shadow: 0 8px 32px #171a2a12; }
+    .auth-brand { display: flex; gap: 10px; align-items: center; margin-bottom: 22px; color: #4059d5; font-size: 17px; font-weight: 650; }
+    .auth-brand .brand-mark { width: 32px; height: 32px; border-radius: 8px; }
+    .auth-card h1 { font-size: 24px; margin: 0 0 8px; }
+    .auth-card > p { margin: 0 0 20px; color: #51576b; }
+    .auth-card .field { display: grid; gap: 6px; margin-bottom: 14px; }
+    .auth-card input { box-sizing: border-box; width: 100%; min-height: 40px; border: 1px solid #cbd0dd; border-radius: 8px; padding: 8px 10px; font: inherit; }
+    .auth-card .button { min-height: 42px; border: 1px solid #4059d5; border-radius: 8px; padding: 8px 14px; font: inherit; cursor: pointer; }
+    #authSubmitBtn { width: 100%; color: white; background: #4059d5; font-weight: 650; }
+    #authSubmitBtn:disabled { opacity: .65; cursor: wait; }
+    .auth-mode-toggle { display: block; border: 0; background: transparent; color: #3248b2; margin: 14px auto 0; padding: 6px; cursor: pointer; }
+    .auth-feedback:not(:empty) { margin-top: 12px; }
+    .auth-feedback.error { color: #991b1b; }
+    #retryAuthBtn { margin-top: 12px; color: #3248b2; background: white; }
+    .auth-card [hidden], .auth-card .hidden { display: none; }
+
   </style>
 </head>
 <body>
@@ -52,6 +68,9 @@
       const screen = document.getElementById("startupScreen");
       const status = document.getElementById("startupStatus");
       const reload = document.getElementById("reloadWorkbench");
+      document.addEventListener("DOMContentLoaded", () => {
+        document.getElementById("authBrandMark").src = document.querySelector('link[rel="icon"]').href;
+      });
       function showFailure(message) {
         screen.dataset.failed = "true";
         status.textContent = message;
@@ -75,21 +94,48 @@
         event.preventDefault();
         window.location.reload();
       });
-      const stylesheet = document.createElement("link");
-      stylesheet.rel = "stylesheet";
-      stylesheet.media = "print";
-      stylesheet.href = document.getElementById("workbenchStyles").href;
-      window.workbenchStylesReady = new Promise(resolve => {
-        stylesheet.onload = () => {
-          stylesheet.media = "all";
-          resolve(true);
-        };
-        stylesheet.onerror = () => {
-          showFailure("工作台样式加载失败，请重新加载。");
-          resolve(false);
-        };
-      });
-      document.head.append(stylesheet);
+      window.loadWorkbench = async () => {
+        function load(element, url, attribute) {
+          return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => failed(), 20000);
+            function failed() {
+              clearTimeout(timer);
+              element.remove();
+              reject(new Error("工作台资源加载失败"));
+            }
+            element.onload = () => { clearTimeout(timer); resolve(); };
+            element.onerror = failed;
+            element[attribute] = url;
+            document.head.append(element);
+          });
+        }
+        const appSource = document.getElementById("workbenchApp").dataset.src;
+        const preload = document.createElement("link");
+        preload.rel = "preload";
+        preload.as = "script";
+        preload.href = appSource;
+        document.head.append(preload);
+        const css = document.createElement("link");
+        css.rel = "stylesheet";
+        try {
+          await Promise.all([
+            load(css, document.getElementById("workbenchStyles").dataset.href, "href")
+              .catch(error => { showFailure("工作台样式加载失败，请重新加载。"); throw error; }),
+            ...Array.from(document.querySelectorAll("[data-workbench-script]:not([data-optional])"), item =>
+              load(document.createElement("script"), item.dataset.src, "src")),
+          ]);
+          await load(document.createElement("script"), appSource, "src");
+          for (const item of document.querySelectorAll("[data-workbench-script][data-optional]")) {
+            void load(document.createElement("script"), item.dataset.src, "src")
+              .then(() => window.mountWorkbenchTool?.(item.dataset.optional))
+              .catch(() => window.showWorkbenchToolRetry?.(item.dataset.optional, () =>
+                load(document.createElement("script"), item.dataset.src, "src")));
+          }
+        } catch (error) {
+          if (!screen.dataset.failed) showFailure("工作台组件加载失败，请重新加载。");
+          throw error;
+        }
+      };
       const entry = new AbortController();
       const timeout = window.setTimeout(() => entry.abort(), 12000);
       window.workbenchEntryConfig = fetch("/api/config?scope=auth", {
@@ -100,10 +146,10 @@
   </script>
   <section id="authGate" class="auth-gate" hidden aria-labelledby="authTitle">
     <div class="auth-card">
-      <div class="auth-brand"><span class="brand-mark" aria-hidden="true"></span><span>Stardust Agent</span></div>
+      <div class="auth-brand"><img id="authBrandMark" class="brand-mark" alt=""><span>Stardust Agent</span></div>
       <h1 id="authTitle">登录你的项目空间</h1>
       <p id="authIntro">登录后即可访问并管理你的申报项目与材料。</p>
-      <form id="authForm">
+      <form id="authForm" hidden>
         <label class="field"><span>邮箱</span><input id="authEmail" type="email" autocomplete="email" required placeholder="name@example.com"></label>
         <label class="field"><span>密码</span><input id="authPassword" type="password" autocomplete="current-password" required placeholder="请输入密码"></label>
         <div id="turnstileWidget" class="turnstile-slot hidden"></div>
@@ -471,6 +517,10 @@
                 </div>
                 <div id="privateRagResults" role="status" aria-live="polite"></div>
               </details>
+              <div class="workspace-load-feedback">
+                <span id="documentsStatus" class="load-feedback" role="status"></span>
+                <button type="button" id="retryDocumentsBtn" class="button button-small button-secondary" hidden>重试读取材料</button>
+              </div>
               <div id="documentsList" class="documents-list"></div>
             </section>
 
@@ -1347,15 +1397,17 @@
   </dialog>
 
   <div id="toast" class="toast hidden" role="status"></div>
-  <script defer src="/static/vendor/supabase-js-2.118.0.js"></script>
-  <script defer data-startup-required src="/static/word-export.js"></script>
-  <script defer src="/static/material.js"></script>
-  <script defer src="/static/review.js"></script>
-  <script defer src="/static/amendment-agents.js"></script>
-  <script defer data-startup-required src="/static/material-upload.js"></script>
-  <script defer data-startup-required src="/static/draft-recovery.js"></script>
-  <script defer data-startup-required src="/static/section-edits.js"></script>
-  <script defer data-startup-required src="/static/fact-edits.js"></script>
-  <script defer data-startup-required src="/static/app.js"></script>
+  <template id="authSdk" data-src="/static/vendor/supabase-js-2.118.0.js"></template>
+  <template id="workbenchStyles" data-href="/static/app.css"></template>
+  <template data-workbench-script data-src="/static/file-transfer.js"></template>
+  <template data-workbench-script data-src="/static/word-export.js"></template>
+  <template data-workbench-script data-src="/static/material.js"></template>
+  <template data-workbench-script data-optional="review" data-src="/static/review.js"></template>
+  <template data-workbench-script data-optional="amendment" data-src="/static/amendment-agents.js"></template>
+  <template data-workbench-script data-src="/static/material-upload.js"></template>
+  <template data-workbench-script data-src="/static/draft-recovery.js"></template>
+  <template data-workbench-script data-src="/static/section-edits.js"></template>
+  <template data-workbench-script data-src="/static/fact-edits.js"></template>
+  <template id="workbenchApp" data-src="/static/app.js"></template>
 </body>
 </html>

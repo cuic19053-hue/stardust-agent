@@ -174,11 +174,19 @@ class DirectProjects {
     }
 
     @GetMapping("/{id}")
-    ObjectNode get(@RequestHeader("Authorization") String auth, @PathVariable String id) {
+    ObjectNode get(@RequestHeader("Authorization") String auth, @PathVariable String id,
+                   @RequestParam(name="view", defaultValue="") String view) {
         ObjectNode project = store.view(store.find(auth,id));
         project.set("messages", store.messages(auth,id,80));
-        project.set("documents", store.documents(auth,id));
+        if (!"workspace".equals(view)) project.set("documents", store.documents(auth,id));
         return project;
+    }
+
+    @GetMapping("/{id}/documents")
+    ObjectNode documents(@RequestHeader("Authorization") String auth, @PathVariable String id) {
+        // Apply the same owner and pending-deletion checks as for the full project.
+        store.find(auth, id);
+        return obj().set("documents", store.documents(auth,id));
     }
 
     @PostMapping("/{id}/skill")

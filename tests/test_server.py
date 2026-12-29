@@ -1295,8 +1295,9 @@ def test_sensitive_endpoints_are_never_cached_or_echo_invalid_secrets(client, mo
     assert 'no-cache' in response.headers['cache-control']
     assert '/static/app.js?v=' in response.text
     assert '/static/app.css?v=' in response.text
-    scripts = re.findall(r'<script\b[^>]*\bsrc="/static/([^"?]+)\?v=[a-f0-9]+"', response.text)
-    for script in ('material-upload.js', 'draft-recovery.js', 'section-edits.js', 'fact-edits.js', 'word-export.js'):
+    scripts = re.findall(r'<template\b[^>]*\bdata-src="/static/([^"?]+)\?v=[a-f0-9]+"', response.text)
+    assert re.search(r'<script\b[^>]*\bsrc="/static/auth-entry\.js\?v=[a-f0-9]+"', response.text)
+    for script in ('file-transfer.js', 'material-upload.js', 'draft-recovery.js', 'section-edits.js', 'fact-edits.js', 'word-export.js'):
         assert '/static/' + script + '?v=' in response.text
         assert scripts.index(script) < scripts.index('app.js')
     body = client.get('/api/ping').json()

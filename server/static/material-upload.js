@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  function create({ state, api }) {
+  function create({ state, api, observe = api }) {
     let tusLoading;
 
     function loadTusUpload() {
@@ -42,7 +42,7 @@
         : "";
     }
 
-    async function uploadFilesToCloud(fileList, kind, projectId = state.project.id, isLeader = false, reportProgress = () => {}, expectedPhoto) {
+    async function uploadFilesToCloud(fileList, kind, projectId = state.project.id, isLeader = false, reportProgress = () => {}, expectedPhoto, reportReceipt = () => {}) {
       if (!state.authClient || !state.authSession?.user?.id) {
         throw new Error("登录状态已失效，请重新登录后上传。");
       }
@@ -73,16 +73,50 @@
       }
 
       const documents = [];
+      let recognition = Promise.resolve();
+      function record(index, item) {
+        documents[index] = item;
+        reportReceipt(index, item);
+      }
+
+      function failed(error, name, saved, registrationSent = false) {
+        const item = { document: saved || { original_name: name }, error: error?.message || "未收到上传结果。" };
+        if (saved) {
+          item.processing_status = "unknown";
+          item.error = `原文件已保存，识别进度待确认。${item.error}`;
+        } else if (registrationSent && !registrationRejected(error)) {
+          item.save_status = "unknown";
+        }
+        return item;
+      }
+
+      async function recognize(index, saved) {
+        try {
+          checkAccount();
+          record(index, { document: saved, processing_status: "running" });
+          const processed = await observe(`/api/documents/${saved.id}/process`, { method: "POST" },
+            120000, "未收到识别结果，请稍后核对材料状态。");
+          const item = documentReceipt(processed, saved.id);
+          if (!item || (!item.error && !["ready", "needs_review", "error"].includes(item.document.extraction_status)))
+            throw new Error("未收到该材料的处理结果。");
+          if (item.document.extraction_status === "error" && !item.error)
+            item.error = item.document.extraction_warning || "识别失败，请重试。";
+          record(index, item);
+        } catch (error) {
+          record(index, failed(error, saved.original_name, saved));
+        }
+      }
+
       for (const [index, file] of fileList.entries()) {
         const extension = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
         const contentType = file.type || mimeByExtension[extension] || "application/octet-stream";
         const max = Math.min(state.authConfig?.max_upload_bytes || 50_000_000, 50_000_000);
         if (!mimeByExtension[extension] || (kind === "photo" && !extension.match(/^\.(png|jpe?g|webp)$/))) {
-          documents.push({ error: "暂不支持该文件格式。", document: { original_name: file.name } });
+          record(index, { error: "暂不支持该文件格式。", document: { original_name: file.name } });
           continue;
         }
         if (!file.size || file.size > max) {
-          documents.push({ error: `文件为空或超过 ${Math.floor(max / 1_000_000)} MB。`, document: { original_name: file.name } });
+          record(index, { error: `文件为空或超过 ${Math.floor(max / 1_000_000)} MB。`, document: { original_name: file.name } });
           continue;
         }
         let registrationSent = false;
@@ -124,7 +158,7 @@
           checkAccount();
           progress(`${file.name}：原文件已上传，正在登记…`);
           registrationSent = true;
-          const registered = await api(`/api/projects/${projectId}/documents/from-storage`, {
+          const registered = await observe(`/api/projects/${projectId}/documents/from-storage`, {
             method: "POST",
             headers: { "Content-Type": "application/json", ...(isLeader && expectedPhoto
               ? { "X-Expected-Leader-Photo": expectedPhoto } : {}) },
@@ -137,32 +171,23 @@
               process_now: false,
               is_leader: isLeader,
             }),
-          });
+          }, 30000, "材料登记结果待确认。");
           saved = documentReceipt(registered, intent.documentId)?.document;
           if (!saved) throw new Error("未收到该材料的登记结果。");
           if (!saved.original_name) saved = { ...saved, original_name: file.name };
           // An acknowledged material survives parsing errors/timeouts and can be retried by ID.
           try { localStorage.removeItem(intent.key); } catch {}
           checkAccount();
-          progress(`${file.name}：原文件已保存，正在提取文字…`);
-          const processed = await api(`/api/documents/${saved.id}/process`, { method: "POST" });
-          const item = documentReceipt(processed, saved.id);
-          if (!item || (!item.error && !["ready", "needs_review", "error"].includes(item.document.extraction_status)))
-            throw new Error("未收到该材料的处理结果。");
-          if (item.document.extraction_status === "error" && !item.error)
-            item.error = item.document.extraction_warning || "识别失败，请重试。";
-          documents.push(item);
+          record(index, { document: saved, processing_status: "queued" });
+          // At most one recognition per batch; upload and registration can continue independently.
+          const registeredDocument = saved;
+          recognition = recognition.then(() => recognize(index, registeredDocument));
         } catch (error) {
-          const item = { document: saved || { original_name: file.name }, error: error?.message || "未收到上传结果。" };
-          if (saved) {
-            item.processing_status = "unknown";
-            item.error = `原文件已保存，识别进度待确认。${item.error}`;
-          } else if (registrationSent && !registrationRejected(error)) {
-            item.save_status = "unknown";
-          }
-          documents.push(item);
+          record(index, failed(error, file.name, saved, registrationSent));
         }
       }
+      reportProgress("原文件上传阶段已结束，正在等待文字识别…");
+      await recognition;
       return { documents };
     }
 

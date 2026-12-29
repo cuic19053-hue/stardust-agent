@@ -10,13 +10,9 @@
     }
   }
 
-  async function fetchWordFile(url, { token, expectedDigest, controller = new AbortController() } = {}) {
+  async function fetchWordFile(url, { token, expectedDigest, controller = new AbortController(), onProgress } = {}) {
     const headers = token ? { Authorization: `Bearer ${token}` } : {};
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, 45000);
+    const watcher = window.FileTransfer.watch(controller, 45000);
     try {
       const response = await fetch(url, {
         headers, signal: controller.signal, cache: "no-store", mode: "same-origin", redirect: "error",
@@ -28,7 +24,8 @@
       const digest = response.headers?.get("Repr-Digest");
       if (expectedDigest && digest && digest !== expectedDigest)
         throw new WordDownloadError("云端已有更新的导出版本，请重新导出当前项目。", 409);
-      const blob = await response.blob();
+      const blob = await window.FileTransfer.read(response, watcher, onProgress);
+      watcher.stop();
       if (response.status === 206 || blob.type.split(";")[0] !== wordType || blob.size < 22)
         throw new WordDownloadError("收到的文件格式有误或内容不完整。");
       const signature = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
@@ -43,9 +40,9 @@
       return blob;
     } catch (error) {
       if (error instanceof WordDownloadError) throw error;
-      throw new WordDownloadError(timedOut ? "Word 下载超时。" : "Word 下载中断，请检查网络。");
+      throw new WordDownloadError(watcher.timedOut ? "Word 文件传输长时间没有进度。" : "Word 下载中断，请检查网络。");
     } finally {
-      clearTimeout(timer);
+      watcher.stop();
     }
   }
 
@@ -122,7 +119,15 @@
     async function downloadCurrent(isCurrent) {
       const { url, projectId, worker, digest, warnings } = pendingDownload;
       downloadController = new AbortController();
-      const options = { expectedDigest: digest, controller: downloadController };
+      for (const button of exportButtons()) if (button) button.textContent = "正在下载 Word…";
+      const options = {
+        expectedDigest: digest,
+        controller: downloadController,
+        onProgress(progress) {
+          if (!isCurrent()) return;
+          for (const button of exportButtons()) if (button) button.textContent = `正在下载 Word… ${progress}`;
+        },
+      };
       const blob = worker
         ? await fetchWordFile(url, { ...options, token: state.authSession?.access_token })
         : await fetchExportBlob(url, projectId, options);

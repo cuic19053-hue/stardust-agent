@@ -103,7 +103,12 @@ async function setup(t, direct, savedDeepSeek = false) {
       return json({ projects: [{ id: project.id, title: project.title, state: { skill_name: project.state.skill_name } }] });
     }
     if (p === "/api/health") return json({});
+    if (p === base && url.searchParams.get("view") === "workspace") {
+      const { documents, ...workspace } = project;
+      return json(workspace);
+    }
     if (p === base) return json(project);
+    if (p === base + "/documents") return json({ documents: project.documents });
     if (p === base + "/material") return json({ context: { revision: 1, requirements: { priority: [] } },
       requirements: [], plans: [], jobs: [], worker_ready: project.material.worker_ready });
     if (p === base + "/chat") {
@@ -186,7 +191,7 @@ test("project navigation renders the matching chat while account and material re
     await listing.promise;
     await route.fulfill({ json: { projects: [project, next] } });
   });
-  await page.route(`**/api/projects/${next.id}`, async route => {
+  await page.route(`**/api/projects/${next.id}?view=workspace`, async route => {
     await detail.promise;
     await route.fulfill(detailFails ? { status: 503, json: { detail: "项目详情暂不可用" } } : { json: next });
   });
@@ -267,7 +272,7 @@ test("returning users read project details in parallel with the sidebar", async 
     await sidebar.promise;
     await route.fallback();
   });
-  await page.route(`**${base}`, route => {
+  await page.route(`**${base}?view=workspace`, route => {
     detailRequests++;
     return route.fallback();
   });
@@ -324,22 +329,26 @@ test("the startup screen remains visible through a slow stylesheet and recovers 
   });
   try {
     await page.goto(origin, { waitUntil: "commit" });
-    await page.locator("#startupStatus").getByText("正在打开工作台…").waitFor();
-    assert.equal(await page.locator("#authGate").isHidden(), true);
+    await page.getByRole("button", { name: "登录", exact: true }).waitFor();
+    assert.equal(await page.locator("#startupScreen").isHidden(), true);
     assert.equal(await page.locator("#appShell").isHidden(), true);
-
+    await page.locator("#authEmail").fill(user.email);
+    await page.locator("#authPassword").fill("fixture-only");
+    await page.getByRole("button", { name: "登录", exact: true }).click();
+    await page.locator("#startupStatus").getByText("正在打开工作台…").waitFor();
+    styles.resolve();
     script.resolve();
     await page.locator("#startupStatus").getByText(/组件加载失败/).waitFor();
     assert.equal(await page.locator("#reloadWorkbench").isVisible(), true);
+
     failScript = false;
     failStyles = true;
-    styles.resolve();
     await page.locator("#reloadWorkbench").click();
     await page.locator("#startupStatus").getByText(/样式加载失败/).waitFor();
 
     failStyles = false;
     await page.locator("#reloadWorkbench").click();
-    await page.locator("#authGate").waitFor();
+    await page.locator("#workspace").waitFor({ state: "visible" });
     assert.equal(await page.locator("#startupScreen").isHidden(), true);
     assert.deepEqual(errors, []);
   } finally {
@@ -412,7 +421,7 @@ for (const direct of [true, false]) {
     await page.locator("#authPassword").fill("fixture-only");
     await page.locator("#authSubmitBtn").click();
     await page.waitForFunction(() => document.querySelector("#projectHeading")?.textContent === "测试申请");
-    assert.equal(await page.locator("#projectSkill optgroup option").count(), 35);
+    await page.waitForFunction(() => document.querySelectorAll("#projectSkill optgroup option").length === 35);
     // Recover an expired persisted session with the bundled SDK on a full page reload.
     await page.evaluate(key => {
       const restored = JSON.parse(localStorage.getItem(key));
@@ -570,6 +579,34 @@ async function logIntoFixture(page) {
   await page.locator("#workspace").waitFor({ state: "visible" });
 }
 
+test("the title and chat remain usable while project documents fail and retry", async t => {
+  const { page, project } = await setup(t, true);
+  project.messages = [{ role: "assistant", content: "项目聊天已就绪" }];
+  const held = Promise.withResolvers();
+  let reads = 0;
+  await page.route(`**${base}/documents`, async route => {
+    if (++reads === 1) {
+      await held.promise;
+      return route.fulfill({ status: 503, json: { detail: "fixture" } });
+    }
+    return route.fulfill({ json: { documents: [{ id: "d".repeat(32), kind: "source", original_name: "已经恢复.txt",
+      extracted_text: "材料正文", extraction_status: "ready", review_revision: 0 }] } });
+  });
+  try {
+    await logIntoFixture(page);
+    await page.locator("#chatMessages").getByText("项目聊天已就绪").waitFor();
+    assert.equal(await page.locator("#projectHeading").textContent(), project.title);
+    await page.locator('.workspace-tab-btn[data-target="panel-materials"]').click();
+    await page.locator("#documentsStatus[data-state=loading]").waitFor();
+    held.resolve();
+    await page.locator("#documentsStatus[data-state=error]").waitFor();
+    assert.equal(await page.locator("#projectHeading").textContent(), project.title);
+    await page.getByRole("button", { name: "重试读取材料" }).click();
+    await page.locator("#documentsList").getByText("已经恢复.txt").waitFor();
+    assert.equal(await page.locator("#retryDocumentsBtn").isHidden(), true);
+  } finally { held.resolve(); }
+});
+
 test("PDF previews show extracted text immediately and offer a retry for the original", async t => {
   const { page, project } = await setup(t, true);
   const documentId = "d".repeat(32);
@@ -587,8 +624,10 @@ test("PDF previews show extracted text immediately and offer a retry for the ori
     await page.locator('.workspace-tab-btn[data-target="panel-materials"]').click();
     await page.locator("#documentsList").getByText("预览文件").click();
     const body = page.locator("#documentPreviewBody");
-    await body.getByText("正在加载原文件预览…", { exact: true }).waitFor();
     await body.getByText("测试识别文字已经存在").waitFor();
+    assert.equal(calls, 0);
+    await body.getByRole("button", { name: "查看 PDF 原件" }).click();
+    await body.getByText("正在加载原文件预览…", { exact: true }).waitFor();
     assert.equal(await body.getAttribute("aria-busy"), "true");
     held.resolve();
     const retry = body.getByRole("button", { name: "重试原文件预览" });
@@ -625,6 +664,49 @@ test("mobile chat shows persistent feedback beside an ongoing upload", async t =
     held.resolve();
     await page.locator("#chatUploadStatus[data-state='error']").waitFor();
   } finally {held.resolve();}
+});
+
+test("mobile upload registers the second file while first recognition waits, then retries recognition only", async t => {
+  const { page, project } = await setup(t, true);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const held = Promise.withResolvers();
+  const registered = [];
+  const recognized = [];
+  await page.route("**/api/storage/proxy/object/stardust-project-files/**", route =>
+    route.fulfill({ json: { Key: "fixture" } }));
+  await page.route(`**${base}/documents/from-storage`, route => {
+    const input = route.request().postDataJSON();
+    const doc = { id: input.document_id, original_name: input.original_name, kind: "source", extraction_status: "pending" };
+    registered.push(doc);
+    return route.fulfill({ json: { documents: [{ document: doc }] } });
+  });
+  await page.route(/\/api\/documents\/[^/]+\/process$/, async route => {
+    const id = new URL(route.request().url()).pathname.split("/")[3];
+    const doc = registered.find(item => item.id === id);
+    recognized.push(id);
+    if (recognized.length === 1) {
+      await held.promise;
+      return route.fulfill({ status: 503, json: { detail: "fixture" } });
+    }
+    doc.extraction_status = "ready";
+    project.documents = [...registered];
+    return route.fulfill({ json: { documents: [{ document: doc }] } });
+  });
+  try {
+    await logIntoFixture(page);
+    await page.locator('[data-mobile-target=panel-materials]').click();
+    await page.locator("#fileInput").setInputFiles(["慢识别.txt", "后续文件.txt"].map(name =>
+      ({ name, mimeType: "text/plain", buffer: Buffer.from(name) })));
+    await page.locator("#uploadResult").getByText("后续文件.txt — 已保存，等待识别。").waitFor();
+    assert.equal(registered.length, 2);
+    assert.equal(recognized.length, 1);
+    held.resolve();
+    await page.locator("#uploadResult").getByText("慢识别.txt — 已保存，识别进度待确认。").waitFor();
+    await page.locator("#uploadResult").getByRole("button", { name: "重试文字识别" }).click();
+    await page.locator("#uploadResult").getByText("慢识别.txt — 上传成功").waitFor();
+    assert.deepEqual(recognized, [registered[0].id, registered[1].id, registered[0].id]);
+    assert.equal(registered.length, 2);
+  } finally { held.resolve(); }
 });
 
 test("Word downloads after completion even when the tasks panel cannot refresh", async t => {
@@ -670,7 +752,7 @@ test("switching projects discards a late completeness report", async t => {
   const next={...project,id:"e".repeat(32),title:"验收项目 B"};
   const started=Promise.withResolvers(), held=Promise.withResolvers();
   await page.route(sidebarRoute,route=>route.fulfill({json:{projects:[project,next]}}));
-  await page.route("**/api/projects/"+next.id,route=>route.fulfill({json:next}));
+  await page.route("**/api/projects/"+next.id+"?view=workspace",route=>route.fulfill({json:next}));
   await page.route("**/api/projects/"+next.id+"/material",route=>route.fulfill({json:{
     context:{revision:1,requirements:{priority:[]}},requirements:[],plans:[],jobs:[],worker_ready:true}}));
   await page.route("**"+base+"/validate",async route=>{
@@ -889,7 +971,7 @@ test("Spring Boot serves and authenticates the browser and streams its uploaded 
   await page.goto(site + "/?source=private-fixture");
   const digest = require("node:crypto").createHash("sha256").update(await readFile(path.join(root, "server/static/app.js")))
     .digest("hex").slice(0, 16);
-  assert.equal(await page.locator('script[src^="/static/app.js"]').getAttribute("src"), "/static/app.js?v=" + digest);
+  assert.equal(await page.locator("#workbenchApp").getAttribute("data-src"), "/static/app.js?v=" + digest);
   assert.equal(await page.evaluate(async () => (await (await fetch("/api/config")).json()).direct_spring), true);
   assert.equal(await page.evaluate(async () => (await fetch("/api/projects")).status), 401);
   await t.test("explicit signup carries the challenge through Spring to GoTrue and isolates upstream cookies/cache", async () => {
@@ -975,6 +1057,11 @@ test("Spring Boot serves and authenticates the browser and streams its uploaded 
     const list = await check(site + "/api/projects", 200, { headers: bearer }, /\bprivate, no-store\b/);
     assert.deepEqual((await list.json()).projects[0].sections, { intro: "工作台正文" });
     await check(site + "/api/projects?view=sidebar", 401);
+    const core = await check(site + base + "?view=workspace", 200, { headers: bearer }, /\bprivate, no-store\b/);
+    assert.ok(!Object.hasOwn(await core.json(), "documents"));
+    await check(site + base + "/documents", 401);
+    const documents = await check(site + base + "/documents", 200, { headers: bearer }, /\bprivate, no-store\b/);
+    assert.deepEqual((await documents.json()).documents, []);
     projectReads.length = 0;
     const sidebar = await check(site + "/api/projects?view=sidebar", 200, { headers: bearer }, /\bprivate, no-store\b/);
     assert.deepEqual((await sidebar.json()).projects, [
@@ -984,7 +1071,7 @@ test("Spring Boot serves and authenticates the browser and streams its uploaded 
     assert.ok(projectReads.every(read => read.select !== "*"));
     assert.ok(projectReads.some(read => read.id === "gt." + pid));
   });
-  assert.equal(await page.locator("#projectSkill optgroup option").count(), 35);
+  await page.waitForFunction(() => document.querySelectorAll("#projectSkill optgroup option").length === 35);
   await page.evaluate(() => {
     const key = "sb-127-auth-token", restored = JSON.parse(localStorage.getItem(key));
     restored.expires_at = 1;
