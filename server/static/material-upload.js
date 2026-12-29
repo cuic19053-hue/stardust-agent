@@ -73,7 +73,7 @@
       }
 
       const documents = [];
-      for (const file of fileList) {
+      for (const [index, file] of fileList.entries()) {
         const extension = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
         const contentType = file.type || mimeByExtension[extension] || "application/octet-stream";
         const max = Math.min(state.authConfig?.max_upload_bytes || 50_000_000, 50_000_000);
@@ -89,16 +89,19 @@
         let saved;
         try {
           checkAccount();
+          const progress = message => reportProgress(`${index + 1}/${fileList.length} · ${message}`);
           const direct = state.authConfig?.direct_spring === true;
           const endpoint = !direct && state.authConfig?.storage_upload_endpoint;
           if (!direct && !endpoint && file.size > 4_000_000)
             throw new Error("大文件通道尚未启用，请联系管理员完成 Cloudflare 配置；不要反复重传。");
+          progress(`${file.name}：正在准备文件…`);
           const intent = await cloudUploadIntent(file, isLeader ? "leader-photo" : kind, projectId);
           checkAccount();
           if (!intent.uploaded) {
             if (endpoint) {
-              await uploadResumable(file, intent, contentType, endpoint, reportProgress);
+              await uploadResumable(file, intent, contentType, endpoint, progress);
             } else {
+              progress(`${file.name}：正在上传原文件…`);
               const bucket = state.authClient.storage.from("stardust-project-files");
               // The SDK's default Blob field has an empty name. Tomcat expects a named multipart part.
               const body = direct ? new FormData() : file;
@@ -119,7 +122,7 @@
             try { localStorage.setItem(intent.key, JSON.stringify(intent)); } catch {}
           }
           checkAccount();
-          reportProgress(`${file.name}：原文件已上传，正在登记…`);
+          progress(`${file.name}：原文件已上传，正在登记…`);
           registrationSent = true;
           const registered = await api(`/api/projects/${projectId}/documents/from-storage`, {
             method: "POST",
@@ -141,7 +144,7 @@
           // An acknowledged material survives parsing errors/timeouts and can be retried by ID.
           try { localStorage.removeItem(intent.key); } catch {}
           checkAccount();
-          reportProgress(`${file.name}：原文件已保存，正在提取文字…`);
+          progress(`${file.name}：原文件已保存，正在提取文字…`);
           const processed = await api(`/api/documents/${saved.id}/process`, { method: "POST" });
           const item = documentReceipt(processed, saved.id);
           if (!item || (!item.error && !["ready", "needs_review", "error"].includes(item.document.extraction_status)))

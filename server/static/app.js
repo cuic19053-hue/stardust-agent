@@ -315,12 +315,19 @@
   function currentProjectView() {
     const id = state.project?.id;
     const version = projectViewVersion;
-    return { id, active: () => Boolean(id) && version === projectViewVersion && chatProjectIsActive(id) };
+    const displayed = () => Boolean(id) && version === projectViewVersion && state.project?.id === id;
+    return { id, displayed, active: () => displayed() && chatProjectIsActive(id) };
   }
 
   function clearProjectResults() {
     window.AmendmentAgents?.clear();
     projectViewVersion++;
+    for (const selector of ["#validationResult", "#reviewResult"]) {
+      $(selector).replaceChildren();
+      $(selector).classList.add("hidden");
+    }
+    resetCheckButton("#validateBtn", "检查完整性");
+    resetCheckButton("#reviewBtn", "开启模拟评审");
     $("#workbenchImageStatus").hidden = true;
     resetBatchProgress();
     if ($("#chatRunsDialog")?.open) $("#chatRunsDialog").close();
@@ -2025,7 +2032,7 @@
         },
         refreshBalance: () => { if (state.llmConfig.provider === "preset") void loadUserBalance(); },
       });
-      if (window.DraftReview) void window.DraftReview.mount({ api, state, toast,
+      if (window.DraftReview) void window.DraftReview.mount({ api, read: readWorkspace, state, toast,
         focusSection: focusDraftSection,
         focusMaterials: () => {
           handleTabNavigation("panel-materials");
@@ -2513,6 +2520,7 @@
     const status = $("#uploadResult");
     status.textContent = message;
     status.classList.remove("hidden", "error");
+    setLoadFeedback("#chatUploadStatus", message, "loading");
   }
 
   function restoreProjectUpload(projectId) {
@@ -2521,6 +2529,7 @@
     if (batch?.items) renderUploadResult(batch.items);
     else if (batch?.busy) showUploadProgress(batch.progress);
     else {
+      setLoadFeedback("#chatUploadStatus", "", "idle");
       $("#uploadResult").replaceChildren();
       $("#uploadResult").classList.add("hidden");
     }
@@ -2599,10 +2608,9 @@
       return toast(sizeError, true);
     }
 
-    const batch = { busy: true, progress: "正在上传并识别材料，请稍候…" };
+    const batch = { busy: true, progress: `正在准备上传 ${fileList.length} 个文件…` };
     projectUploads.set(projectId, batch);
     restoreProjectUpload(projectId);
-    if (fromChat) toast(batch.progress);
     const current = () => projectUploads.get(projectId) === batch && chatProjectIsActive(projectId);
     const reportProgress = message => {
       batch.progress = message;
@@ -2670,6 +2678,8 @@
     title.textContent = items.length
       ? `上传结果：${summary.join("，")}`
       : "未收到上传结果，请重试。";
+    setLoadFeedback("#chatUploadStatus", refreshFailed ? "上传结果已保留，材料列表刷新失败。" : title.textContent,
+      refreshFailed || counts.success !== items.length || !items.length ? "error" : "idle");
     box.append(title);
     box.classList.remove("hidden");
     box.classList.toggle("error", refreshFailed || counts.success !== items.length || !items.length);
@@ -2700,15 +2710,18 @@
 
   let documentPreviewVersion = 0;
   let documentPreviewUrl = "";
+  let documentPreviewController;
 
   function clearDocumentPreview() {
     documentPreviewVersion += 1;
+    documentPreviewController?.abort();
     $("#documentPreviewBody").replaceChildren();
+    $("#documentPreviewBody").setAttribute("aria-busy", "false");
     if (documentPreviewUrl) URL.revokeObjectURL(documentPreviewUrl);
     documentPreviewUrl = "";
   }
 
-  async function fetchDocumentBlob(doc) {
+  async function fetchDocumentBlob(doc, signal) {
     const headers = new Headers();
     if (state.authSession?.access_token) {
       headers.set("Authorization", `Bearer ${state.authSession.access_token}`);
@@ -2717,13 +2730,26 @@
     const path = state.cloudMode && !state.authConfig?.direct_spring && state.authConfig?.storage_upload_endpoint && doc.storage_path
       ? `/uploads/object/${doc.storage_path}`
       : `/api/documents/${encodeURIComponent(doc.id)}/file`;
-    const response = await fetch(path, { headers, mode: "same-origin", redirect: "error" });
-    if (!response.ok) {
-      throw new Error(response.status === 401
-        ? "登录已过期，请重新登录后预览。"
-        : `原文件读取失败（HTTP ${response.status}），可查看提取文字。`);
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    if (signal?.aborted) cancel();
+    signal?.addEventListener("abort", cancel, { once: true });
+    const timer = setTimeout(cancel, 60000);
+    try {
+      const response = await fetch(path, { headers, mode: "same-origin", redirect: "error", signal: controller.signal });
+      if (!response.ok) {
+        throw new Error(response.status === 401
+          ? "登录已过期，请重新登录后预览。"
+          : `原文件读取失败（HTTP ${response.status}），可查看提取文字。`);
+      }
+      return await response.blob();
+    } catch (error) {
+      if (controller.signal.aborted && !signal?.aborted) throw new Error("原文件读取超时，请重试。");
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
     }
-    return response.blob();
   }
 
   async function previewDocument(doc, justUploaded = false, processingStatus = null) {
@@ -2732,6 +2758,10 @@
     const version = documentPreviewVersion;
     const body = $("#documentPreviewBody");
     const status = $("#documentPreviewStatus");
+    const isCurrent = () => version === documentPreviewVersion && dialog.open;
+    documentPreviewController = new AbortController();
+    const { signal } = documentPreviewController;
+    let original;
     const extension = doc.original_name.split(".").pop().toLowerCase();
     $("#documentPreviewTitle").textContent = doc.original_name;
     const failed = doc.extraction_status === "error";
@@ -2746,9 +2776,15 @@
       card?.scrollIntoView({ behavior: "smooth", block: "center" });
       $("textarea", card || $("#documentsList"))?.focus();
     };
-    $("#downloadDocumentBtn").onclick = async () => {
+    const download = $("#downloadDocumentBtn");
+    download.disabled = false;
+    download.textContent = "下载原文件";
+    download.onclick = async () => {
+      download.disabled = true;
+      download.textContent = "正在下载…";
       try {
-        const blob = await fetchDocumentBlob(doc);
+        const blob = await (original || fetchDocumentBlob(doc, signal));
+        if (!isCurrent()) return;
         const url = URL.createObjectURL(blob);
         const link = document.createElement("a");
         link.href = url;
@@ -2756,7 +2792,12 @@
         link.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       } catch (error) {
-        toast(error.message, true);
+        if (isCurrent()) toast(error.message, true);
+      } finally {
+        if (isCurrent()) {
+          download.disabled = false;
+          download.textContent = "下载原文件";
+        }
       }
     };
     if (!dialog.open) dialog.showModal();
@@ -2772,11 +2813,17 @@
       body.setAttribute("aria-busy", "false");
       return;
     }
-    body.textContent = "正在加载原文件预览…";
+    const feedback = document.createElement("p");
+    feedback.className = "load-feedback";
+    feedback.setAttribute("role", "status");
+    feedback.dataset.state = "loading";
+    feedback.textContent = "正在加载原文件预览…";
+    body.replaceChildren(feedback, text);
     body.setAttribute("aria-busy", "true");
     try {
-      const blob = await fetchDocumentBlob(doc);
-      if (version !== documentPreviewVersion || !dialog.open) return;
+      original = fetchDocumentBlob(doc, signal);
+      const blob = await original;
+      if (!isCurrent()) return;
       // Use the supported extension's MIME so PDF/image previews work even if the upload MIME was generic.
       const mime = extension === "pdf" ? "application/pdf"
         : `image/${extension === "jpg" ? "jpeg" : extension}`;
@@ -2785,14 +2832,17 @@
       media.src = documentPreviewUrl;
       if (extension === "pdf") media.title = `PDF 原文件预览：${doc.original_name}`;
       else media.alt = doc.original_name;
-      const fallback = document.createElement("p");
-      fallback.textContent = "若浏览器无法显示原文件，请使用上方“下载原文件”。下方为识别文字。";
-      body.replaceChildren(media, fallback, text);
+      const jump = button("查看原文件预览", "button button-small button-secondary");
+      jump.onclick = () => media.scrollIntoView({ block: "start" });
+      body.replaceChildren(jump, text, media);
     } catch (error) {
-      if (version !== documentPreviewVersion || !dialog.open) return;
-      const warning = document.createElement("p");
-      warning.textContent = error.message;
-      body.replaceChildren(warning, text);
+      original = null;
+      if (!isCurrent()) return;
+      feedback.dataset.state = "error";
+      feedback.textContent = error.message;
+      const retry = button("重试原文件预览");
+      retry.onclick = () => void previewDocument(doc, justUploaded, processingStatus);
+      body.replaceChildren(feedback, text, retry);
     } finally {
       if (version === documentPreviewVersion) body.setAttribute("aria-busy", "false");
     }
@@ -6293,16 +6343,16 @@
     root.append(row);
     root.scrollTop = root.scrollHeight;
     const started = Date.now();
-    const timer = setInterval(() => {
+    let stage = "正在等待模型回复";
+    const update = () => {
       const seconds = Math.floor((Date.now() - started) / 1000);
-      status.textContent = seconds >= 30
-        ? `已等待 ${seconds} 秒，模型响应较慢，请勿重复发送。`
-        : `正在等待模型回复，已等待 ${seconds} 秒…`;
-    }, 1000);
+      status.textContent = `${stage} · 已等待 ${seconds} 秒`;
+    };
+    const timer = setInterval(update, 1000);
     return {
       row,
       remove() { clearInterval(timer); row.remove(); },
-      setStatus(msg) { clearInterval(timer); status.textContent = msg; },
+      setStatus(msg) { stage = msg; update(); },
     };
   }
 
@@ -6815,12 +6865,22 @@
     return `${evidence.source_name} · ${evidence.source_ref} · ${version}${scope}『${evidence.quote}』`;
   }
 
+  function resetCheckButton(selector, label) {
+    const control = $(selector);
+    control.disabled = false;
+    control.textContent = label;
+  }
+
   async function validate() {
+    const view = currentProjectView();
+    if (!view.active()) return;
     const btn = $("#validateBtn");
     const oldText = btn ? btn.textContent : "";
     if (btn) { btn.disabled = true; btn.textContent = "检查中…"; }
     try {
-      const result = await api(`/api/projects/${state.project.id}/validate`, { method: "POST" });
+      const result = await observeMaterialRequest(`/api/projects/${view.id}/validate`, { method: "POST" },
+        30000, "完整性检查超时，请重试。");
+      if (!view.active()) return;
       const box = $("#validationResult");
       box.replaceChildren();
       box.classList.remove("hidden", "pass", "warn");
@@ -6877,18 +6937,21 @@
         box.append(note);
       }
     } catch (error) {
-      toast(error.message, true);
+      if (view.active()) toast(error.message, true);
     } finally {
-      if (btn) { btn.disabled = false; btn.textContent = oldText || "基础检查"; }
+      if (view.displayed()) resetCheckButton("#validateBtn", oldText || "检查完整性");
     }
   }
 
   async function runReview() {
+    const view = currentProjectView();
+    if (!view.active()) return;
     const buttonNode = $("#reviewBtn");
     buttonNode.disabled = true;
     buttonNode.textContent = "评审中…";
     try {
-      const result = await api(`/api/projects/${state.project.id}/review`, { method: "POST" });
+      const result = await api(`/api/projects/${view.id}/review`, { method: "POST" });
+      if (!view.active()) return;
       if (result.error) throw new Error(result.error);
       const report = result.report || {};
       const box = $("#reviewResult");
@@ -6916,13 +6979,13 @@
       note.textContent = result.notice || "结果仅供修改参考。";
       box.append(note);
     } catch (error) {
+      if (!view.active()) return;
       toast(error.message, true);
       if ((error.message || "").includes("积分不足") || (error.message || "").includes("402")) {
         openRechargeDialog();
       }
     } finally {
-      buttonNode.disabled = false;
-      buttonNode.textContent = "开启模拟评审";
+      if (view.displayed()) resetCheckButton("#reviewBtn", "开启模拟评审");
     }
   }
 

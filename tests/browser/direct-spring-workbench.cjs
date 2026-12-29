@@ -558,6 +558,186 @@ test("worker outage with saved classic attempts never starts a legacy generation
   assert.deepEqual(errors, []);
 });
 
+async function logIntoFixture(page) {
+  await page.goto(origin);
+  await page.locator("#authEmail").fill(user.email);
+  await page.locator("#authPassword").fill("fixture-only");
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  await page.locator("#workspace").waitFor({ state: "visible" });
+}
+
+test("PDF previews show extracted text immediately and offer a retry for the original", async t => {
+  const { page, project } = await setup(t, true);
+  const documentId = "d".repeat(32);
+  project.documents = [{ id: documentId, original_name: "申报材料样例.pdf", kind: "source", confirmed: false,
+    extracted_text: "测试识别文字已经存在", extraction_status: "needs_review", review_revision: 0 }];
+  const held = Promise.withResolvers();
+  let calls = 0;
+  await page.route(`**/api/documents/${documentId}/file`, async route => {
+    calls++;
+    await held.promise;
+    await route.fulfill({ status: 503, json: { detail: "测试：原文件不可用" } });
+  });
+  try {
+    await logIntoFixture(page);
+    await page.locator('.workspace-tab-btn[data-target="panel-materials"]').click();
+    await page.locator("#documentsList").getByText("预览文件").click();
+    const body = page.locator("#documentPreviewBody");
+    await body.getByText("正在加载原文件预览…", { exact: true }).waitFor();
+    await body.getByText("测试识别文字已经存在").waitFor();
+    assert.equal(await body.getAttribute("aria-busy"), "true");
+    held.resolve();
+    const retry = body.getByRole("button", { name: "重试原文件预览" });
+    await retry.waitFor();
+    assert.equal(calls, 1);
+    await retry.click();
+    await retry.waitFor();
+    assert.equal(calls, 2);
+  } finally {
+    held.resolve();
+  }
+});
+
+test("mobile chat shows persistent feedback beside an ongoing upload", async t => {
+  const {page} = await setup(t,true);
+  await page.setViewportSize({width:390,height:844});
+  const held=Promise.withResolvers();
+  const started=Promise.withResolvers();
+  await page.route("**/api/storage/proxy/object/stardust-project-files/**",async route=>{
+    started.resolve();
+    await held.promise;
+    await route.fulfill({status:503,json:{message:"测试：连接中断"}});
+  });
+  try {
+    await logIntoFixture(page);
+    await page.locator("#chatFileInput").setInputFiles({name:"慢网上传样例.txt",mimeType:"text/plain",buffer:Buffer.from("fixture upload")});
+    await started.promise;
+    await page.locator("#toast").waitFor({state:"hidden",timeout:10000});
+    assert.equal(await page.locator("#chatAttachBtn").isDisabled(),true);
+    assert.equal(await page.locator("#uploadResult").isVisible(),false);
+    const status=page.locator("#chatUploadStatus");
+    await status.getByText(/正在上传原文件/).waitFor();
+    assert.equal(await status.getAttribute("data-state"),"loading");
+    held.resolve();
+    await page.locator("#chatUploadStatus[data-state='error']").waitFor();
+  } finally {held.resolve();}
+});
+
+test("Word downloads after completion even when the tasks panel cannot refresh", async t => {
+  const {page,calls} = await setup(t,true);
+  const preflight=Promise.withResolvers();
+  const checked=Promise.withResolvers();
+  let completed=false, blockedRefresh=0;
+  await page.route("**"+base+"/chat-drafts",async route=>{
+    checked.resolve();
+    await preflight.promise;
+    await route.fulfill({json:{items:[]}});
+  });
+  await page.route("**"+base+"/material/jobs/"+jid,async route=>{
+    completed=true;
+    await route.fallback();
+  });
+  await page.route("**"+base+"/material",route=>{
+    if (!completed) return route.fallback();
+    blockedRefresh++;
+    return route.fulfill({status:503,json:{detail:"测试：任务列表暂时不可用"}});
+  });
+  try {
+    await logIntoFixture(page);
+    await page.locator('.workspace-tab-btn[data-target="finish-panel"]').click();
+    const button=page.locator("#exportBtn");
+    await button.click();
+    await checked.promise;
+    assert.match(await button.textContent(),/核对已保存的草稿/);
+    assert.equal(calls.filter(call=>call.p===base+"/material/jobs").length,0);
+    const download=page.waitForEvent("download");
+    const refresh=page.waitForResponse(response=>new URL(response.url()).pathname===base+"/material" && response.status()===503);
+    preflight.resolve();
+    assert.match((await download).suggestedFilename(),/\.docx$/);
+    assert.equal(completed,true);
+    await refresh;
+    assert.equal(blockedRefresh,1);
+    assert.equal(calls.filter(call=>call.p.endsWith("/files/proposal.docx")).length,1);
+  } finally {preflight.resolve();}
+});
+
+test("switching projects discards a late completeness report", async t => {
+  const {page,project}=await setup(t,true);
+  const next={...project,id:"e".repeat(32),title:"验收项目 B"};
+  const started=Promise.withResolvers(), held=Promise.withResolvers();
+  await page.route("**/api/projects",route=>route.fulfill({json:{projects:[project,next]}}));
+  await page.route("**/api/projects/"+next.id,route=>route.fulfill({json:next}));
+  await page.route("**/api/projects/"+next.id+"/material",route=>route.fulfill({json:{
+    context:{revision:1,requirements:{priority:[]}},requirements:[],plans:[],jobs:[],worker_ready:true}}));
+  await page.route("**"+base+"/validate",async route=>{
+    started.resolve();
+    await held.promise;
+    await route.fulfill({json:{passed:false,missing_facts:[{label:"这是 A 项目的缺项"}]}});
+  });
+  try {
+    await logIntoFixture(page);
+    await page.locator('.workspace-tab-btn[data-target="finish-panel"]').click();
+    await page.locator("#validateBtn").click();
+    await started.promise;
+    await page.locator('.project-item[data-id="'+next.id+'"]').click();
+    await page.waitForFunction(()=>document.querySelector("#projectHeading").textContent==="验收项目 B");
+    const previous=page.waitForResponse(response=>new URL(response.url()).pathname===base+"/validate");
+    held.resolve();
+    await (await previous).finished();
+    await page.locator('.workspace-tab-btn[data-target="finish-panel"]').click();
+    assert.equal(await page.locator("#validationResult").isVisible(),false);
+    assert.equal(await page.locator("#validateBtn").isEnabled(),true);
+  } finally {held.resolve();}
+});
+
+test("draft review polling recovers after a transient failure without submitting again", async t => {
+  const { page, project, calls } = await setup(t, true);
+  project.state.skill_id="innovation-research";
+  let reads=0;
+  await page.route("**"+base+"/reviews",route=>{
+    reads++;
+    if (reads===1) return route.fulfill({json:{current_fingerprint:"1234567890",items:[{
+      id:"f".repeat(32),status:"pending",notice:"模拟评审任务排队中",fingerprint:"1234567890"
+    }]}});
+    if (reads===2) return route.fulfill({status:503,json:{detail:"测试：短暂断网"}});
+    return route.fulfill({json:{current_fingerprint:"1234567890",items:[{
+      id:"f".repeat(32),status:"completed",fingerprint:"1234567890"
+    }]}});
+  });
+  await logIntoFixture(page);
+  await page.locator('.workspace-tab-btn[data-target="finish-panel"]').click();
+  await page.locator("#draftReviewPanel").waitFor();
+  await page.getByRole("button",{name:"重试读取检查状态"}).waitFor();
+  await page.locator("#draftReviewResults").getByText(/检查完成/).waitFor();
+  assert.equal(await page.locator("#retryDraftReviewStatus").isHidden(),true);
+  assert.equal(reads,3);
+  assert.equal(calls.some(call => call.p === `${base}/reviews` && call.method === "POST"), false);
+});
+
+test("chat keeps reporting elapsed time after a server status arrives", async t => {
+  const {page}=await setup(t,true);
+  await page.addInitScript(({base})=>{
+    const original=window.fetch;
+    window.fetch=(input,init)=>{
+      if(!String(input).startsWith(base+"/chat?")) return original(input,init);
+      return Promise.resolve(new Response(new ReadableStream({start(controller){
+        const bytes=new TextEncoder();
+        controller.enqueue(bytes.encode('event: status\ndata: {"message":"正在检索材料依据…"}\n\n'));
+        setTimeout(()=>{
+          controller.enqueue(bytes.encode('event: done\ndata: {"message":"合成测试回复"}\n\n'));
+          controller.close();
+        },2500);
+      }}),{headers:{"content-type":"text/event-stream"}}));
+    };
+  },{base});
+  await logIntoFixture(page);
+  await page.locator("#chatInput").fill("合成诊断输入");
+  await page.locator("#sendBtn:enabled").click();
+  await page.locator(".thinking-bubble").getByText(/正在检索材料依据.*已等待 [1-9][0-9]* 秒/).waitFor();
+  assert.equal(await page.locator("#sendBtn").isDisabled(),true);
+  await page.getByText("合成测试回复",{exact:true}).waitFor();
+});
+
 async function startJar(t, upstreamOrigin, mode = {}) {
   const { spawn } = require("node:child_process");
   const { once } = require("node:events");

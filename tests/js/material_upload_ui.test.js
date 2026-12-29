@@ -2182,10 +2182,10 @@ test("PDF preview fetches with JWT and embeds a PDF blob, not a private endpoint
   assert.equal(h.requests[0].options.headers.get("Authorization"), "Bearer fake-session-jwt");
   assert.match(h.requests[0].url, /\/api\/documents\/a+\/file$/);
   const body = h.element("#documentPreviewBody");
-  assert.equal(body.children[0].tagName, "iframe");
-  assert.match(body.children[0].src, /^blob:/);
+  assert.equal(body.children[2].tagName, "iframe");
+  assert.match(body.children[2].src, /^blob:/);
   assert.equal(h.created[0].type, "application/pdf");
-  assert.equal(body.children[2].textContent, doc.extracted_text);
+  assert.equal(body.children[1].textContent, doc.extracted_text);
   assert.match(h.element("#documentPreviewStatus").textContent, /上传成功.*待核对/);
   assert.equal(body.attributes["aria-busy"], "false");
   assert.equal(h.ui.state.documents.length, 0); // Preview is not confirmation/indexing.
@@ -2194,7 +2194,7 @@ test("PDF preview fetches with JWT and embeds a PDF blob, not a private endpoint
 test("images uploaded as ordinary materials also have an authenticated image preview", async () => {
   const h = harness();
   await h.ui.previewDocument({ ...doc, original_name: "扫描件.JPG" });
-  assert.equal(h.element("#documentPreviewBody").children[0].tagName, "img");
+  assert.equal(h.element("#documentPreviewBody").children[2].tagName, "img");
   assert.equal(h.created[0].type, "image/jpeg");
 });
 
@@ -2244,10 +2244,12 @@ test("switching and closing previews revoke blob URLs", async () => {
 
 test("a late file response cannot replace the next document's preview", async () => {
   const h = harness();
-  let finish;
-  h.context.fetch = () => new Promise((resolve) => { finish = resolve; });
+  let finish, signal;
+  h.context.fetch = (_, options) => new Promise((resolve) => { finish = resolve; signal = options.signal; });
   const pending = h.ui.previewDocument(doc);
+  assert.equal(h.element("#documentPreviewBody").children[1].textContent, doc.extracted_text);
   await h.ui.previewDocument({ ...doc, original_name: "另一份.txt", extracted_text: "新的文字" });
+  assert.equal(signal.aborted, true);
   finish({ ok: true, blob: async () => new Blob(["old"]) });
   await pending;
   assert.equal(h.element("#documentPreviewBody").children[1].textContent, "新的文字");

@@ -702,10 +702,11 @@
                 <div class="optional-review-row">
                   <div>
                     <strong>检查这版草稿</strong>
-                    <small id="draftReviewHint">检查指定正文与已确认材料，保留每次报告。</small>
+                    <small id="draftReviewHint" role="status">检查指定正文与已确认材料，保留每次报告。</small>
                     <label><input type="checkbox" id="draftReviewModel"> <span id="draftReviewModelLabel">同时检查论证与事实依据（使用本地模型）</span></label>
                   </div>
                   <button id="draftReviewBtn" class="button button-secondary button-small">检查草稿</button>
+                  <button id="retryDraftReviewStatus" type="button" class="button button-secondary button-small" hidden>重试读取检查状态</button>
                 </div>
                 <div id="draftReviewResults" class="review-result"></div>
               </div>
@@ -790,6 +791,7 @@
                 <button type="button" id="chatGenerationOfferBtn" class="link-btn" aria-haspopup="dialog" aria-controls="rechargeDialog">点此增加生成次数</button>
               </div>
               <p id="chatModelStatus" class="chat-model-status load-feedback" role="status"></p>
+              <p id="chatUploadStatus" class="chat-model-status load-feedback" role="status"></p>
               <form id="chatForm" class="chat-compose">
                 <textarea id="chatInput" rows="2" aria-label="发送给申报助手的消息" placeholder="说说你的需求，或补充材料信息…" maxlength="12000"></textarea>
                 <input type="file" id="chatFileInput" multiple hidden>

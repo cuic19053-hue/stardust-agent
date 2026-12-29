@@ -229,11 +229,15 @@
       const attempt = attemptFor(projectId);
       const endpoint = `/api/projects/${encodeURIComponent(projectId)}/export`;
       if (!retry) pendingDownload = null;
-      for (const button of exportButtons()) {
-        if (!button) continue;
-        button.disabled = true;
-        button.textContent = retry ? "正在下载…" : attempt ? "正在检查…" : "正在生成…";
-      }
+      const showProgress = message => {
+        if (!isCurrentExport()) return;
+        for (const button of exportButtons()) {
+          if (!button) continue;
+          button.disabled = true;
+          button.textContent = message;
+        }
+      };
+      showProgress(retry ? "正在下载 Word…" : attempt ? "正在检查导出任务…" : "正在准备导出…");
       try {
         if (retry) {
           await downloadCurrent(isCurrentExport);
@@ -255,6 +259,7 @@
           throw new Error("材料任务服务尚未就绪，请稍后刷新项目。");
         if (!isCurrentExport()) return;
         if (!options.skipChatDrafts) {
+          showProgress("正在核对已保存的草稿…");
           const preview = await api(`/api/projects/${projectId}/chat-drafts`);
           if (!isCurrentExport()) return;
           if (preview.items.some(item => !item.already_saved)) {
@@ -274,13 +279,15 @@
         const requestId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
           byte => byte.toString(16).padStart(2, "0")).join("");
         if (worker) {
+          showProgress("正在提交 Word 导出任务…");
           await window.MaterialPilot.exportDocument({ allow_empty_draft: allowEmpty, idempotency_key: requestId },
             isCurrentExport,
             (url, warnings) => downloadWorkerResult(url, warnings, projectId, isCurrentExport),
-            entry => { if (isCurrentExport()) rememberAttempt(projectId, entry); });
+            entry => { if (isCurrentExport()) rememberAttempt(projectId, entry); }, showProgress);
           return;
         }
         rememberAttempt(projectId, { kind: "classic", id: requestId });
+        showProgress("正在生成 Word…");
         const result = await requestExport(endpoint, {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ allow_empty_draft: allowEmpty, request_id: requestId }),
