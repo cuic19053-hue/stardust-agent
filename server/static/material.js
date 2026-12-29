@@ -709,7 +709,7 @@
         ? "查看上次配图建议任务" : "根据已确认资料拟定配图方案";
     };
     section.onchange = updatePlanLabel;
-    const renderer = select(box, "绘图方式", [["svg", "流程／架构（HTML/SVG）"], ["python", "数据图（Python）"], ["gpt", "概念／场景（GPT Image，付费）"], ["overlay", "已有图片追加准确文字（不调用生图模型）"], ["upload", "真实上传照片／素材（不调用模型）"]]);
+    const renderer = select(box, "绘图方式", [["svg", "流程／架构（HTML/SVG）"], ["python", "数据图（Python）"], ["gpt", "概念／场景（AI 配图）"], ["overlay", "已有图片追加准确文字（不调用生图模型）"], ["upload", "真实上传照片／素材（不调用模型）"]]);
     const chart = select(box, "数据图类型", [["bar", "柱状图"], ["line", "折线图"], ["gantt", "甘特图"]]);
     const nodes = input(box, "流程节点：每行一个", "", true);
     const edges = input(box, "连接关系：每行“1->2”；留空按节点顺序连接", "", true);
@@ -718,7 +718,7 @@
     const numbers = input(box, "数据：每行“名称,数值”；甘特图为“名称,开始时间,持续时间”", "", true);
     const dataStatus = select(box, "数据性质", [["planned", "计划值"], ["measured", "实测值"]]);
     const source = input(box, "数据或图片来源说明");
-    const prompt = input(box, "概念图描述（仅 GPT Image 使用）", "", true);
+    const prompt = input(box, "AI 配图描述", "", true);
     const scene = input(box, "必须融入画面的文字：每行一条；普通科研标签请放下面", "", true);
     const overlay = input(box, "程序追加文字：每行一条，放在独立说明区域，不覆盖原图", "", true);
     const base = select(box, "局部排字的原图任务", [["", "不使用"], ...data.jobs.filter(j => j.kind === "figure" && j.status === "completed").map(j => [j.id, `${j.target} · ${j.id.slice(0, 8)}`])]);

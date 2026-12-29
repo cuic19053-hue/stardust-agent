@@ -175,11 +175,23 @@ test("generation purchase links follow project coverage and available credits", 
   await h.ui.refreshPurchaseBadge();
   assert.equal(h.element("#generationOffer").classList.contains("hidden"), false);
   assert.equal(h.element("#draftGenerationOffer").classList.contains("hidden"), false);
+  assert.equal(h.element("#projectPurchaseActions").classList.contains("hidden"), false);
+
+  h.ui.state.llmConfig = { provider: "openai_compatible" };
+  await h.ui.refreshPurchaseBadge();
+  assert.equal(h.element("#projectPurchaseActions").classList.contains("hidden"), false);
+  assert.equal(h.element("#draftGenerationOffer").classList.contains("hidden"), true);
 
   entitlement = { membership_tier: "five_projects", project_covered: false, available_projects: 2 };
   await h.ui.refreshPurchaseBadge();
   assert.equal(h.element("#draftGenerationOffer").classList.contains("hidden"), true);
   assert.equal(h.element("#projectPurchaseCoverage").textContent, "当前项目可使用套餐额度");
+  assert.equal(h.element("#projectPurchaseActions").classList.contains("hidden"), true);
+
+  entitlement = { membership_tier: "complete_project", project_covered: true, available_projects: 0 };
+  await h.ui.refreshPurchaseBadge();
+  assert.equal(h.element("#projectPurchaseCoverage").textContent, "当前项目已解锁");
+  assert.equal(h.element("#projectPurchaseActions").classList.contains("hidden"), true);
 });
 
 test("a review issue opens the chapter panel and focuses an editor in a folded preview", () => {

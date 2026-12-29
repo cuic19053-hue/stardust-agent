@@ -507,7 +507,7 @@
     const status = $("#modelStatus");
     status.classList.toggle("preset-model", state.llmConfig.provider === "preset");
     if (state.llmConfig.provider === "preset") {
-      status.textContent = "DS + GPT Image 混合模型";
+      status.textContent = "平台写作与配图";
       status.classList.remove("offline", "remote-warning");
       return;
     }
@@ -821,11 +821,13 @@
     const owner = state.authSession?.user?.id;
     const project = state.project;
     const eligible = membershipCheckout() && state.authConfig?.preset_enabled && owner
-      && state.llmConfig.provider === "preset" && purchaseAccess?.owner === owner
-      && purchaseAccess?.id === project?.id && purchaseAccess.tier !== "shared_lifetime";
-    const projectLocked = Boolean(eligible && project?.id && project.state?.skill_id !== ""
-      && !purchaseAccess.covered && purchaseAccess.remaining === 0);
-    const trialUsed = Boolean(eligible && project?.state?.skill_id === "" && state.freeChatsRemaining <= 0);
+      && purchaseAccess?.owner === owner && purchaseAccess?.id === project?.id
+      && purchaseAccess.tier !== "shared_lifetime";
+    const needsUnlock = Boolean(eligible && project?.id && !purchaseAccess.covered && purchaseAccess.remaining === 0);
+    $("#projectPurchaseActions").classList.toggle("hidden", !needsUnlock);
+    const usesPreset = state.llmConfig.provider === "preset";
+    const projectLocked = needsUnlock && usesPreset && project.state?.skill_id !== "";
+    const trialUsed = Boolean(eligible && usesPreset && project?.state?.skill_id === "" && state.freeChatsRemaining <= 0);
     $("#generationOffer").classList.toggle("hidden", !projectLocked && !trialUsed);
     $("#draftGenerationOffer").classList.toggle("hidden", !projectLocked);
     $("#generationOfferHint").textContent = trialUsed && !projectLocked ? "免费体验次数已用完" : "当前项目尚未解锁";
@@ -838,10 +840,11 @@
     const project = state.project?.id;
     const label = $("#purchaseBadgeLabel");
     const coverage = $("#projectPurchaseCoverage");
+    const purchaseLine = $("#projectPurchaseLine");
     purchaseAccess = null;
     renderGenerationOffer();
     label.textContent = "购买与兑换";
-    coverage.hidden = true;
+    purchaseLine.classList.add("hidden");
     if (!owner) return;
     try {
       const suffix = project ? "?project_id=" + encodeURIComponent(project) : "";
@@ -857,9 +860,9 @@
       const remaining = Math.max(0, Number(result.available_projects) || 0);
       purchaseAccess = { owner, id: project, tier, remaining, covered: result.project_covered === true };
       if (project) {
-        coverage.textContent = purchaseAccess.covered ? "当前项目已解锁"
+        coverage.textContent = purchaseAccess.covered || tier === "shared_lifetime" ? "当前项目已解锁"
           : remaining > 0 ? "当前项目可使用套餐额度" : "当前项目未解锁";
-        coverage.hidden = false;
+        purchaseLine.classList.remove("hidden");
       }
       renderGenerationOffer();
     } catch {
@@ -1478,7 +1481,7 @@
     purchaseBadgeSequence++;
     purchaseAccess = null;
     $("#purchaseBadgeLabel").textContent = "购买与兑换";
-    $("#projectPurchaseCoverage").hidden = true;
+    $("#projectPurchaseLine").classList.add("hidden");
     state.freeChatsRemaining = 0;
     state.balanceRequestSeq++;
     $("#userCreditsValue").textContent = "—";
@@ -3917,7 +3920,7 @@
     if (!node) return;
     const config = state.llmConfig;
     const model = config.provider === "preset"
-      ? (membershipCheckout() ? "DeepSeek Flash（按项目权益使用）" : "DeepSeek V4 Flash（按工作台现有积分计费）")
+      ? (membershipCheckout() ? "平台文本模型（按项目权益使用）" : "DeepSeek V4 Flash（按工作台现有积分计费）")
       : (config.model || "尚未配置的模型") + (config.provider === "ollama" ? "（本机）" : "（自带 API）");
     node.textContent = "点击后，本项目中的学生发言将交给 " + model + " 提取。请逐项核对状态和原话。";
   }
@@ -7494,6 +7497,8 @@
     $$("[data-topbar-purchase]").forEach((button) => {
       button.addEventListener("click", () => openRechargeDialog());
     });
+    $("#unlockCurrentProjectBtn").addEventListener("click", () => openRechargeDialog({ lockedProject: true }));
+    $("#redeemCurrentProjectBtn").addEventListener("click", () => openRechargeDialog({ redeem: true }));
     $("#chatGenerationOfferBtn")?.addEventListener("click", () => openRechargeDialog());
     $("#draftGenerationOffer")?.addEventListener("click", () => openRechargeDialog({ lockedProject: true }));
     $("#guidePurchaseOptions")?.addEventListener("click", () => {
