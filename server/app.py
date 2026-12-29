@@ -1921,8 +1921,21 @@ def start_conversation_project() -> dict[str, Any]:
 
 
 @app.get("/api/projects")
-def list_projects() -> dict[str, Any]:
-    return {"projects": store.list_projects()}
+def list_projects(view: str = "") -> dict[str, Any]:
+    projects = store.list_projects()
+    if view == "sidebar":
+        return {"projects": [
+            {
+                "id": project["id"],
+                "title": project["title"],
+                "state": {
+                    key: value for key, value in project["state"].items()
+                    if key in {"skill_name", "skill_category"} and isinstance(value, str)
+                },
+            }
+            for project in projects
+        ]}
+    return {"projects": projects}
 
 
 @app.get("/api/projects/{project_id}")

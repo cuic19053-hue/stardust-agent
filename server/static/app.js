@@ -1861,7 +1861,7 @@
     if (state.projectsList.length) renderProjectListStatus();
     else renderProjectList([]);
     try {
-      const response = await readWorkspace("/api/projects");
+      const response = await readWorkspace("/api/projects?view=sidebar");
       if (revision !== projectListRevision) return;
       state.projectsList = response.projects || [];
       projectListStatus = "ready";

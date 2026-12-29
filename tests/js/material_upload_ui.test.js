@@ -3267,7 +3267,7 @@ test("the initial project list is fetched once and manual navigation takes prece
   let listRequests = 0;
   h.ui.setApi(async url => {
     calls.push(url);
-    if (url === "/api/projects") {
+    if (url === "/api/projects?view=sidebar") {
       listRequests++;
       if (listRequests === 1) await held;
       return { projects: [{ id: "automatic", title: "自动恢复项目" }] };
@@ -3292,7 +3292,7 @@ for (const transientFailure of [false, true]) {
     let lists = 0;
     const opened = [];
     h.ui.setApi(async url => {
-      if (url !== "/api/projects") return {};
+      if (url !== "/api/projects?view=sidebar") return {};
       if (++lists === 1 && transientFailure) throw new Error("短暂断网");
       return { projects: [{ id: "first", title: "首个" }, { id: "saved", title: "上次的项目" }] };
     });

@@ -12,6 +12,7 @@ const uid = "12345678-1234-4234-8234-123456789abc";
 const pid = "a".repeat(32);
 const jid = "b".repeat(32);
 const base = `/api/projects/${pid}`;
+const sidebarRoute = /\/api\/projects\?view=sidebar$/;
 const prefix = "/api/storage/proxy/object/stardust-project-files/";
 const selector = { provider: "openai_compatible", model: "deepseek-chat", base_url: "https://api.deepseek.com" };
 const sessionKey = "sb-fixture-auth-token";
@@ -97,7 +98,10 @@ async function setup(t, direct, savedDeepSeek = false) {
     if (p === "/api/model-config/test") return json({ success: true, model: req.postDataJSON().model });
     if (p === "/api/reviews/capabilities") return json({ enabled: true, ai_available: true });
     if (p === base + "/reviews") return json(req.method() === "POST" ? { id: jid } : { items: [], current_fingerprint: "fixture-draft" });
-    if (p === "/api/projects") return json({ projects: [project] });
+    if (p === "/api/projects") {
+      assert.equal(url.search, "?view=sidebar");
+      return json({ projects: [{ id: project.id, title: project.title, state: { skill_name: project.state.skill_name } }] });
+    }
     if (p === "/api/health") return json({});
     if (p === base) return json(project);
     if (p === base + "/material") return json({ context: { revision: 1, requirements: { priority: [] } },
@@ -178,7 +182,7 @@ test("project navigation renders the matching chat while account and material re
     await account.promise;
     await route.fallback();
   });
-  await page.route("**/api/projects", async route => {
+  await page.route(sidebarRoute, async route => {
     await listing.promise;
     await route.fulfill({ json: { projects: [project, next] } });
   });
@@ -259,7 +263,7 @@ test("returning users read project details in parallel with the sidebar", async 
   await page.waitForFunction(() => document.querySelector("#projectHeading").textContent === "测试申请");
   const sidebar = Promise.withResolvers();
   let detailRequests = 0;
-  await page.route("**/api/projects", async route => {
+  await page.route(sidebarRoute, async route => {
     await sidebar.promise;
     await route.fallback();
   });
@@ -285,7 +289,7 @@ test("a failed project list has a visible retry on a narrow workbench", async t 
   const { page, errors } = await setup(t, true);
   await page.setViewportSize({ width: 390, height: 844 });
   let requests = 0;
-  await page.route("**/api/projects", route => ++requests <= 2
+  await page.route(sidebarRoute, route => ++requests <= 2
     ? route.fulfill({ status: 503, json: { detail: "项目列表暂不可用" } }) : route.fallback());
   await page.goto(origin);
   await page.locator("#authEmail").fill(user.email);
@@ -665,7 +669,7 @@ test("switching projects discards a late completeness report", async t => {
   const {page,project}=await setup(t,true);
   const next={...project,id:"e".repeat(32),title:"验收项目 B"};
   const started=Promise.withResolvers(), held=Promise.withResolvers();
-  await page.route("**/api/projects",route=>route.fulfill({json:{projects:[project,next]}}));
+  await page.route(sidebarRoute,route=>route.fulfill({json:{projects:[project,next]}}));
   await page.route("**/api/projects/"+next.id,route=>route.fulfill({json:next}));
   await page.route("**/api/projects/"+next.id+"/material",route=>route.fulfill({json:{
     context:{revision:1,requirements:{priority:[]}},requirements:[],plans:[],jobs:[],worker_ready:true}}));
@@ -775,7 +779,12 @@ test("Spring Boot serves and authenticates the browser and streams its uploaded 
   const files = new Map(), grants = [], failures = [];
   const title = "本地 Spring 验收";
   const projectRow = { id: pid, owner_id: uid, title, material_revision: 0, updated_at: "2026-01-01T00:00:00Z",
-    state_json: { skill_id: "national-scholarship", skill_name: "国家奖学金" } };
+    state_json: { skill_id: "national-scholarship", skill_name: "国家奖学金", skill_category: "奖学金" },
+    sections_json: { intro: "工作台正文" } };
+  const legacyProject = { id: "c".repeat(32), owner_id: uid, title: "历史项目",
+    updated_at: "2025-12-31T00:00:00Z",
+    state_json: JSON.stringify({ skill_name: "大创", other_data: "详情专用" }) };
+  const projectReads = [];
   const upstream = createServer(async (req, res) => {
     const url = new URL(req.url, "http://127.0.0.1"), p = url.pathname;
     const json = (value, status = 200) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(value)); };
@@ -808,8 +817,22 @@ test("Spring Boot serves and authenticates the browser and streams its uploaded 
       warning: "", low_confidence_count: 0,
     });
     if (p === "/rest/v1/projects") {
-      const id = url.searchParams.get("id");
-      return json(!id || id === "eq." + pid || (id.startsWith("gt.") && pid > id.slice(3)) ? [projectRow] : []);
+      const id = url.searchParams.get("id"), select = url.searchParams.get("select");
+      projectReads.push(Object.fromEntries(url.searchParams));
+      assert.equal(url.searchParams.get("owner_id"), "eq." + uid);
+      const matching = [projectRow, legacyProject].filter(row => !id || id === "eq." + row.id
+        || (id.startsWith("gt.") && row.id > id.slice(3)));
+      if (select === "*") return json(matching);
+      if (url.searchParams.get("state_json") === "not.cs.{}") {
+        assert.equal(select, "id,owner_id,state_json");
+        return json(matching.filter(row => typeof row.state_json === "string").map(({ id, owner_id, state_json }) =>
+          ({ id, owner_id, state_json })));
+      }
+      assert.equal(select, "id,title,owner_id,updated_at,state_json->skill_name,state_json->skill_category");
+      // Emulate an upstream cap smaller than the requested page size.
+      return json(matching.slice(0, 1).map(({ id, title, owner_id, updated_at, state_json }) =>
+        ({ id, title, owner_id, updated_at, skill_name: state_json?.skill_name ?? null,
+          skill_category: state_json?.skill_category ?? null })));
     }
     if (p === "/rest/v1/documents") {
       if (req.method === "POST") documentRow = { ...JSON.parse(bytes), review_revision: 0, confirmed: false };
@@ -949,7 +972,17 @@ test("Spring Boot serves and authenticates the browser and streams its uploaded 
     ]) await check(site + endpoint, 404, { method, headers: bearer });
     await check(site + "/api/config", 200, {}, /\bprivate, no-store\b/);
     await check(site + "/api/projects", 401, { headers: { Cookie: "workbench_fixture=browser-only" } });
-    await check(site + "/api/projects", 200, { headers: bearer }, /\bprivate, no-store\b/);
+    const list = await check(site + "/api/projects", 200, { headers: bearer }, /\bprivate, no-store\b/);
+    assert.deepEqual((await list.json()).projects[0].sections, { intro: "工作台正文" });
+    await check(site + "/api/projects?view=sidebar", 401);
+    projectReads.length = 0;
+    const sidebar = await check(site + "/api/projects?view=sidebar", 200, { headers: bearer }, /\bprivate, no-store\b/);
+    assert.deepEqual((await sidebar.json()).projects, [
+      { id: pid, title, state: { skill_name: "国家奖学金", skill_category: "奖学金" } },
+      { id: legacyProject.id, title: legacyProject.title, state: { skill_name: "大创" } },
+    ]);
+    assert.ok(projectReads.every(read => read.select !== "*"));
+    assert.ok(projectReads.some(read => read.id === "gt." + pid));
   });
   assert.equal(await page.locator("#projectSkill optgroup option").count(), 35);
   await page.evaluate(() => {
