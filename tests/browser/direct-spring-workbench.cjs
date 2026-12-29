@@ -238,7 +238,7 @@ test("project navigation renders the matching chat while account and material re
     await page.locator("#materialPilot").getByRole("button", { name: "刷新任务与关联提示" }).dispatchEvent("click");
     await page.locator("#materialPilot [data-state='loading']").waitFor({ state: "attached" });
     recoveredMaterial.resolve();
-    await page.locator("#materialPilot").getByText("材料工作流 · 信息、要求、配图与交付").waitFor({ state: "attached" });
+    await page.locator("#materialPilot > details > summary").waitFor({ state: "attached" });
     assert.equal(calls.filter(call => call.p === "/api/user/balance").length, 1);
     assert.deepEqual(errors, []);
   } finally {
@@ -363,6 +363,11 @@ test("an unavailable startup connection keeps the mobile sign-in form hidden and
   assert.equal(await page.locator("#startupScreen").isHidden(), true);
   assert.deepEqual(errors, []);
 });
+
+async function openMaterialSearch(page) {
+  const search = page.locator("#materialSearch");
+  if (!await search.evaluate(el => el.open)) await search.locator("summary").click();
+}
 
 for (const direct of [true, false]) {
   test(direct ? "direct Spring browser contract with SDK storage and a Word job" : "legacy cloud SDK session contract", async t => {
