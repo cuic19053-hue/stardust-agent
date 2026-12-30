@@ -30,6 +30,57 @@ def test_invalid_endpoint_does_not_receive_a_credential():
         BailianClient("https://dashscope.aliyuncs.com.example.org/compatible-mode/v1", "fixture-key")
 
 
+def test_pinned_transport_uses_another_public_address_if_connection_fails(monkeypatch):
+    import socket
+    import ssl
+    import urllib.request
+    from unittest.mock import Mock
+
+    from server.proposal.material_network import safe_urlopen
+
+    addresses = ["1.1.1.1", "8.8.8.8"]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_args, **_kwargs: [
+        (None, None, None, None, (address, 443)) for address in addresses
+    ])
+    raw, tls = Mock(), Mock(code=200)
+    create = Mock(side_effect=[TimeoutError(), raw])
+    wrap = Mock(return_value=tls)
+    monkeypatch.setattr(socket, "create_connection", create)
+    monkeypatch.setattr(ssl.SSLContext, "wrap_socket", wrap)
+
+    def connect_only(_handler, connection_type, request):
+        connection = connection_type(request.host, timeout=request.timeout)
+        connection.connect()
+        return connection.sock
+
+    monkeypatch.setattr(urllib.request.HTTPSHandler, "do_open", connect_only)
+    request = urllib.request.Request("https://dashscope.aliyuncs.com")
+    assert safe_urlopen(request, timeout=35) is tls
+    assert [call.args[0] for call in create.call_args_list] == [(address, 443) for address in addresses]
+    assert create.call_args_list[0].kwargs["timeout"] == 4
+    wrap.assert_called_once_with(raw, server_hostname="dashscope.aliyuncs.com")
+
+
+@pytest.mark.parametrize("before_request", [True, False])
+def test_bailian_only_treats_pre_request_transport_failure_as_safe_to_release(before_request):
+    import urllib.error
+    from unittest.mock import Mock
+
+    from server.proposal.agent import ModelRequestRejected, ModelUnavailable, OllamaAgent
+    from server.proposal.material_network import UpstreamConnectionNotEstablished
+
+    client = BailianClient("https://dashscope.aliyuncs.com", "fixture")
+    agent = OllamaAgent(None, None, model="qwen3.8-flash", provider="openai_compatible",
+                       bailian_client=client, platform_transport=True)
+    error = urllib.error.URLError(UpstreamConnectionNotEstablished()) if before_request else TimeoutError()
+    agent.request_opener = Mock(side_effect=error)
+    payload = {"model": agent.model, "messages": [{"role": "user", "content": "hi"}]}
+    with pytest.raises(ModelUnavailable) as caught:
+        agent._post_openai_compatible(payload)
+    assert isinstance(caught.value, ModelRequestRejected) == before_request
+    agent.request_opener.assert_called_once()
+
+
 def test_image_receipt_requires_one_provider_image():
     image = "https://dashscope-result-sh.oss-cn-shanghai.aliyuncs.com/fixture.png?Expires=1"
     payload = {

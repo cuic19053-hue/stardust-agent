@@ -128,7 +128,7 @@ def test_refresh_then_batch_recovers_only_the_submitted_chapter(page, workbench,
     settle(worker, task, "第二章的原始结果")
     page.get_by_role("button", name="查看待确认的章节任务").click()
     expect(page.locator("#draft-sec-second textarea")).to_have_value("第二章的原始结果")
-    expect(page.locator("#batchGenerateSectionsBtn")).to_have_text("⚡ 批量生成所有章节")
+    expect(page.locator("#batchGenerateSectionsBtn")).to_have_text("批量生成所有章节")
     assert requests[0][1]
     assert requests == [(chapter + "/generate", requests[0][1])]
     assert student.get("/api/innovation/quota").json()["spent"] == 1
@@ -222,7 +222,7 @@ def test_batch_lookup_shares_a_single_submission_while_its_ack_is_in_flight(page
         held[0].continue_()
     settle(worker, claim(worker), "两个入口共同查看的结果")
     expect(page.locator("#draft-sec-second textarea")).to_have_value("两个入口共同查看的结果")
-    expect(page.locator("#batchGenerateSectionsBtn")).to_have_text("⚡ 批量生成所有章节")
+    expect(page.locator("#batchGenerateSectionsBtn")).to_have_text("批量生成所有章节")
     assert len(requests) == 1
 
 
@@ -328,7 +328,7 @@ def test_late_active_listing_cannot_revive_an_observed_result(page, workbench):
     with page.expect_request_finished(lambda r: r.url.endswith(active_url)):
         delayed[0].fulfill(json=stale)
     expect(action(page, "second", "生成草稿")).to_be_visible()
-    expect(page.locator("#batchGenerateSectionsBtn")).to_have_text("⚡ 批量生成所有章节")
+    expect(page.locator("#batchGenerateSectionsBtn")).to_have_text("批量生成所有章节")
     assert len(requests) == 1
 
 
@@ -542,7 +542,7 @@ def test_removed_chapter_releases_original_hold_from_fresh_context(page, workben
     release.click()
     expect(row).to_have_count(0)
     expect(tab.locator("#javaChapterQuota")).to_have_text("本地生成剩余 1 次 · 预留 0 次")
-    expect(tab.locator("#batchGenerateSectionsBtn")).to_have_text("⚡ 批量生成所有章节")
+    expect(tab.locator("#batchGenerateSectionsBtn")).to_have_text("批量生成所有章节")
     assert cancels == [str(student.base_url) + job_path + "/cancel?release_uncertain=true"]
     assert student.get(job_path).json()["status"] == "cancelled"
     assert [s["id"] for s in student.get(project_path).json()["outline"]] == ["first", "last"]

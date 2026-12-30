@@ -23,7 +23,7 @@ from anyio.from_thread import start_blocking_portal
 from .storage import Store
 from .openai_adapter import build_request, tool_call_id
 from .bailian import BailianClient, text_charge as bailian_text_charge
-from .material_network import safe_urlopen
+from .material_network import UpstreamConnectionNotEstablished, safe_urlopen
 from .tools import ProposalTools
 from .wopally_transport import RelayConnectionNotEstablished, wopally_urlopen
 from .materials import requirement_prompt
@@ -491,6 +491,11 @@ class OllamaAgent:
                     self.meter.refund(usage_request_id)
                 raise _http_model_error(exc.code, self.platform_transport, rejected) from exc
             except deepseek_fallback.TRANSPORT_ERRORS as exc:
+                cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+                if self.bailian_client is not None and isinstance(cause, UpstreamConnectionNotEstablished):
+                    if usage_request_id:
+                        self.meter.refund(usage_request_id)
+                    raise ModelRequestRejected("无法连接模型服务，请检查网络或稍后重试。") from exc
                 raise ModelUnavailable("无法连接模型服务，请检查网络或稍后重试。") from exc
             except (json.JSONDecodeError, UnicodeDecodeError) as exc:
                 raise ModelUnavailable("模型返回内容不完整，本次请求未完成。") from exc

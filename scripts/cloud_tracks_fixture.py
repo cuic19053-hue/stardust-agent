@@ -48,6 +48,7 @@ MIGRATIONS = [
     "innovation_task_admission", "java_submission_capability", "innovation_request_recovery",
     "registered_material_task_scope", "java_user_meter_capability", "java_material_worker_meter",
     "java_user_meter_receipts", "direct_receipt_recovery", "confirm_chat_draft", "direct_scheduler_origins", "project_image_intents",
+    "prepare_purchase_entitlements", "grant_purchase_entitlements", "meter_purchased_project_generation",
 ]
 
 
