@@ -654,6 +654,66 @@ def test_free_chats_policy_allows_three_chats_before_requiring_credits(monkeypat
     assert "积分不足" in res4.json()["detail"]
 
 
+def test_platform_trial_does_not_need_personal_config_or_fall_back_to_paid(monkeypatch, isolated_store):
+    monkeypatch.setattr(server_app, "_platform_bundle_ready", lambda: True)
+    monkeypatch.setenv("STARDUST_PLATFORM_UPSTREAM", "bailian")
+    monkeypatch.setenv("DASHSCOPE_BASE_URL", "https://dashscope.aliyuncs.com")
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "fixture-bailian-key")
+    monkeypatch.setattr(
+        server_app, "_metered_invoke", lambda *_args, **_kwargs: pytest.fail("A trial cannot start paid inference"),
+    )
+
+    class FakeChatAgent:
+        def __init__(self, *_args, model, bailian_client, **_kwargs):
+            request = bailian_client.chat_request({"model": model, "messages": []})
+            assert request.full_url == "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+            assert json.loads(request.data)["model"] == server_app.bailian.TEXT_MODEL
+
+        def chat(self, _project, text):
+            return {"message": text}
+
+    monkeypatch.setattr(server_app, "OllamaAgent", FakeChatAgent)
+    project = isolated_store.create_project(title="背景配置读取测试")
+    route = f"/api/projects/{project['id']}/chat"
+
+    for remaining in (2, 1, 0):
+        response = client.post(route, json={"message": f"体验 {remaining}", "llm_config": {"provider": "platform_trial"}})
+        assert response.status_code == 200
+        assert response.json()["free_chat"] is True
+        assert response.json()["free_chats_remaining"] == remaining
+
+    isolated_store.grant_workbench_payment_credits("local_user", "trial-payment", 1_000_000)
+    response = client.post(route, json={"message": "继续对话", "llm_config": {"provider": "platform_trial"}})
+    assert response.status_code == 402
+    assert isolated_store.get_workbench_credit_balance("local_user")["balance_micro_cny"] == 1_000_000
+
+
+def test_membership_trial_uses_the_same_profile_before_and_after_config_load(monkeypatch, isolated_store):
+    from proposal import agent_chat_api
+
+    profiles = []
+    monkeypatch.setattr(server_app, "_membership_checkout_enabled", lambda: True)
+    monkeypatch.setattr(server_app, "_membership_trial_reply", lambda *_: {"free_chat": True})
+
+    def record_profile(_store, _project, payload, _request, invoke):
+        profiles.append(payload.llm_config.model_dump())
+        return invoke()
+
+    monkeypatch.setattr(agent_chat_api, "durable_chat", record_profile)
+    project = isolated_store.create_project(title="新对话")
+    isolated_store.update_project(project["id"], state={"skill_id": ""})
+    route = f"/api/projects/{project['id']}/chat"
+    body = {"message": "你好", "idempotency_key": "trial-turn"}
+
+    for config in ({"provider": "platform_trial"}, {"provider": "preset", "model": "workbench-bundle"}):
+        response = client.post(route, json={**body, "llm_config": config})
+        assert response.status_code == 200
+        assert response.json()["free_chat"] is True
+
+    assert len(profiles) == 2
+    assert profiles[0] == profiles[1]
+
+
 def test_new_unfunded_stream_returns_402_and_can_resume_after_recharge(monkeypatch, isolated_store):
     monkeypatch.setattr(server_app, "_platform_bundle_ready", lambda: True)
     monkeypatch.setenv("WOPALLY_MODEL_BASE_URL", "https://api.wopally.cn/v1")

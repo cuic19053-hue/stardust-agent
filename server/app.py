@@ -168,9 +168,14 @@ class MaterialSwitchInput(BaseModel):
     api_key_id: int = Field(gt=0, strict=True)
 
 
+class TrialChatConfig(BaseModel):
+    # An explicit selector keeps an older engine from treating a trial as the paid preset.
+    provider: Literal["platform_trial"]
+
+
 class ChatInput(BaseModel):
     message: str = Field(min_length=1, max_length=12000)
-    llm_config: LLMConfigInput | None = None
+    llm_config: LLMConfigInput | TrialChatConfig | None = None
     stream: bool = False
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=160)
     resume_turn_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
@@ -2411,12 +2416,15 @@ def chat(project_id: str, payload: ChatInput, request: Request) -> dict[str, Any
         return durable_chat(store, project_id, payload, request,
                             lambda: _material_question_reply(project, question, payload, request, prefix=prefix))
     if (_membership_checkout_enabled() and payload.llm_config is not None
-            and payload.llm_config.provider == "preset" and project["state"].get("skill_id") == ""):
+            and payload.llm_config.provider in {"preset", "platform_trial"} and project["state"].get("skill_id") == ""):
         from proposal.agent_chat_api import durable_chat
         if not (payload.idempotency_key or payload.resume_turn_id):
             raise HTTPException(422, "请携带本次试用对话的请求编号。")
         if len(text.encode("utf-8")) > 3600:
             raise HTTPException(422, "体验对话仅支持短文本，请缩短后重试。")
+        if isinstance(payload.llm_config, TrialChatConfig):
+            # Both selectors use this free-only handler and must resume the same turn.
+            payload = payload.model_copy(update={"llm_config": LLMConfigInput(model="workbench-bundle")})
         return durable_chat(store, project_id, payload, request,
                             lambda: _membership_trial_reply(project_id, payload, request, text))
     state = dict(project["state"])
@@ -2479,7 +2487,7 @@ def chat(project_id: str, payload: ChatInput, request: Request) -> dict[str, Any
     if level:
         fields["level"] = level
     fields.update(intake.initial_project_identity(text, project))
-    if payload.llm_config:
+    if isinstance(payload.llm_config, LLMConfigInput):
         cfg = payload.llm_config
         key_hint = f"sk-...{cfg.api_key[-4:]}" if len(cfg.api_key) > 6 else "—"
         state["last_model_config"] = {
@@ -2758,12 +2766,13 @@ def _chat_model_response(project_id, payload, request, fields, *, material_answe
     from proposal.agent_journal import active_journal
     text = payload.message.strip()
     cfg = payload.llm_config
+    trial_only = isinstance(cfg, TrialChatConfig)
     user_id = _current_user_id(request)
     is_free = False
     remaining_free = -1
     wallet = None
 
-    if cfg is not None and cfg.provider == "preset" and not _membership_checkout_enabled():
+    if cfg is not None and cfg.provider in {"preset", "platform_trial"} and not _membership_checkout_enabled():
         wallet = store.get_workbench_credit_balance(user_id)
         journal = active_journal.get()
         has_trial = wallet.get("trial_eligible") and wallet["free_chat_count"] > 0
@@ -2785,6 +2794,9 @@ def _chat_model_response(project_id, payload, request, fields, *, material_answe
             remaining_free = trial_operation(store, user_id)
             if remaining_free >= 0:
                 is_free = True
+
+    if trial_only and not is_free:
+        raise HTTPException(402, "当前没有可用的免费对话额度。")
 
     is_stream = bool(payload.stream or (request.headers.get("accept") == "text/event-stream") or (request.query_params.get("stream") == "true"))
     if is_stream:
