@@ -15,6 +15,11 @@ def sidebar_delete(page, pid):
     row.locator(".proj-del-icon").click()
 
 
+def toolbar_delete(page):
+    page.locator("#projectActionsBtn").click()
+    page.locator("#deleteProjectBtn").click()
+
+
 @pytest.fixture
 def projects(page, workbench):
     student, _, _ = workbench
@@ -51,7 +56,7 @@ def test_repeat_click_then_switch_before_delete_finishes(page, workbench, projec
     page.on("request", lambda r: deletes.append(r.url) if r.method == "DELETE" else None)
     page.route("**" + path, lambda route: held.append(route), times=1)
     with page.expect_request(lambda r: r.method == "DELETE"):
-        page.locator("#deleteProjectBtn").click()
+        toolbar_delete(page)
     sidebar_delete(page, target)
     open_drafts(page, student, survivor)
     page.locator("#chatInput").fill("保留项目中未发送的内容")
@@ -83,7 +88,7 @@ def test_delete_timeout_checks_original_project_before_clearing_it(page, workben
     page.route("**" + path, lambda route: held.append(route), times=1)
     page.locator("#chatInput").fill("删除尚未确认时保留草稿")
     with page.expect_request(lambda r: r.method == "DELETE"):
-        page.locator("#deleteProjectBtn").click()
+        toolbar_delete(page)
     if committed:
         assert held[0].fetch().json() == {"deleted": True}
     page.clock.fast_forward(60_000)
@@ -124,7 +129,7 @@ def test_failed_verification_keeps_the_new_view_and_allows_manual_retry(page, wo
     page.on("dialog", lambda dialog: dialog.accept())
     page.route("**" + path, interrupt, times=2)
     with page.expect_request(lambda r: r.method == "DELETE"):
-        page.locator("#deleteProjectBtn").click()
+        toolbar_delete(page)
     open_drafts(page, student, survivor)
     page.locator("#chatInput").fill("另一项目的草稿")
     with page.expect_response(lambda r: r.request.method == "GET" and r.url.endswith(path)):
@@ -153,7 +158,7 @@ def test_sidebar_delete_updates_filtered_list_and_quota_when_list_refresh_fails(
     page.once("dialog", lambda dialog: dialog.accept())
     with page.expect_response(lambda r: r.request.method == "DELETE"):
         sidebar_delete(page, target)
-    expect(page.locator("#projectCountBadge")).to_have_text("1")
+    expect(page.locator("#projectCountBadge")).to_have_text("0")
     expect(page.locator("#projectList")).to_have_text("未找到匹配的项目")
     expect(page.locator("#javaChapterQuota")).to_have_text("本地生成剩余 1 次 · 预留 0 次")
     expect(search).to_have_value("准备删除")
@@ -177,7 +182,7 @@ def test_second_tab_deletes_from_stale_project_view(page, workbench, projects):
     expect(page.locator("#projectHeading")).to_have_text("准备删除的项目")
     page.once("dialog", lambda dialog: dialog.accept())
     with page.expect_response(lambda r: r.request.method == "DELETE") as repeated:
-        page.locator("#deleteProjectBtn").click()
+        toolbar_delete(page)
     assert repeated.value.json() == {"deleted": False}
     expect(page.locator("#welcome")).to_be_visible()
     check_removed(page, student, target, survivor)

@@ -156,7 +156,7 @@ def test_archived_release_ack_arriving_in_other_project_clears_only_original_hol
         open_drafts(page, student, pid)
     assert listing.value.json() == {"jobs": []}
     expect(archived_task(page)).to_have_count(0)
-    expect(page.locator("#batchGenerateSectionsBtn")).to_have_text("⚡ 批量生成所有章节")
+    expect(page.locator("#batchGenerateSectionsBtn")).to_have_text("批量生成所有章节")
     assert student.get(other_chapter + "/jobs/" + other_job["id"]).json()["status"] == "running"
     assert student.get("/api/innovation/quota").json() == {"limit": 1, "held": 1, "spent": 0}
 
