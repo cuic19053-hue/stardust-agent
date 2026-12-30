@@ -2740,6 +2740,8 @@ def _membership_trial_reply(project_id, payload, request, text):
             except (ValueError, RuntimeError):
                 logger.warning("Unable to record trial token usage")
     except ModelUnavailable as exc:
+        logger.warning("Trial model request failed (%s): %s", type(exc).__name__,
+                       type(exc.__cause__).__name__ if exc.__cause__ else "no cause")
         raise HTTPException(503, _chat_model_notice(exc)) from None
     finally:
         operation_id = getattr(journal, "membership_trial_id", None)
