@@ -423,12 +423,9 @@
     const usesLlm = method === "POST" && /\/api\/projects\/[^/]+\/(?:chat|outline\/generate|sections\/[^/]+\/generate|diagrams\/propose|facts\/propose|intake\/propose|images\/generate)$/.test(path);
     const paidMaterialJob = method === "POST" && /^\/api\/projects\/[^/]+\/material\/jobs$/.test(path)
       && JSON.parse(requestOptions.body || "{}").confirm_paid === true;
-    if (usesLlm || paidMaterialJob) {
-      if (state.cloudMode && state.modelConfigSyncStatus === "loading")
-        throw new Error("正在同步你的云端模型配置，请稍候再试。");
-      if (state.cloudMode && state.modelConfigSyncStatus === "error")
-        throw new Error("云端模型配置尚未同步，请在模型设置中重试同步或明确保存新配置。");
-    }
+    if ((usesLlm && !path.endsWith("/chat") || paidMaterialJob) && state.cloudMode
+        && ["loading", "error"].includes(state.modelConfigSyncStatus))
+      throw new Error("暂时无法开始生成，请稍后重试。");
     if (usesLlm) {
       let body = {};
       if (typeof requestOptions.body === "string" && requestOptions.body) {
@@ -657,6 +654,7 @@
   }
 
   let modelConfigRevision = 0;
+  let modelSettingsFormEdited = false;
 
   async function loadCloudModelConfig() {
     const account = state.authSession?.user?.id;
@@ -664,7 +662,8 @@
     const revision = ++modelConfigRevision;
     const isCurrent = () => revision === modelConfigRevision && account === state.authSession?.user?.id;
     const configUrl = "/api/user/llm-config";
-    setModelConfigSyncStatus("loading");
+    const hasKnownConfig = state.modelConfigSyncStatus === "ready";
+    if (!hasKnownConfig) state.modelConfigSyncStatus = "loading";
     try {
       let result;
       try {
@@ -681,13 +680,11 @@
       storeLlmConfig(result.config || {
         provider: "preset", model: "workbench-bundle", base_url: "", api_key: "",
       });
-      setModelConfigSyncStatus("ready");
+      state.modelConfigSyncStatus = "ready";
+      if ($("#modelSettingsDialog").open && !modelSettingsFormEdited) syncModelSettingsForm();
       return true;
     } catch {
-      if (isCurrent()) {
-        setModelConfigSyncStatus("error");
-        toast("云端模型配置暂时无法读取，请重试同步。", true);
-      }
+      if (isCurrent() && !hasKnownConfig) state.modelConfigSyncStatus = "error";
     }
   }
 
@@ -721,21 +718,19 @@
       }
       if (revision !== modelConfigRevision || account !== state.authSession?.user?.id) return;
       if (state.authConfig?.direct_spring) {
+        const custom = config.provider === "openai_compatible";
+        const hasTextKey = custom && Boolean(config.api_key || state.savedModelStatus?.has_api_key);
+        const hasImageKey = custom && Boolean(config.image_api_key || state.savedModelStatus?.has_image_api_key);
         delete config.api_key;
         delete config.image_api_key;
+        storeLlmConfig({ ...config, has_api_key: hasTextKey, has_image_api_key: hasImageKey, deepseek_ready: false });
+        state.modelConfigSyncStatus = "ready";
         $("#customModelKey").value = "";
         $("#customImageKey").value = "";
-        if (!await loadCloudModelConfig()) {
-          if (account === state.authSession?.user?.id && state.modelConfigSyncStatus === "error") {
-            $("#modelConfigFeedback").textContent = "配置已保存，请重试同步云端配置。";
-            $("#modelConfigFeedback").className = "model-config-feedback error";
-          }
-          return;
-        }
-        syncModelSettingsForm();
+        void loadCloudModelConfig();
       } else {
         storeLlmConfig(config);
-        setModelConfigSyncStatus("ready");
+        state.modelConfigSyncStatus = "ready";
       }
     } catch {
       $("#modelConfigFeedback").textContent = "保存失败，原配置未更改，请重试。";
@@ -747,7 +742,7 @@
     $("#modelSettingsDialog").close();
     const provName = config.provider === "preset" ? "平台融合模型包" : config.provider === "ollama" ? "本地模型" : "自定义 API";
     const imgInfo = config.image_model ? ` · 生图: ${config.image_model}` : "";
-    toast(`已切换为${provName}：${config.model}${imgInfo}`);
+    toast(state.authConfig?.direct_spring ? "模型配置已保存。" : `已切换为${provName}：${config.model}${imgInfo}`);
   }
 
   async function deleteCloudModelConfig() {
@@ -759,7 +754,7 @@
       await api("/api/user/llm-config", { method: "DELETE" });
       if (revision !== modelConfigRevision || account !== state.authSession?.user?.id) return;
       storeLlmConfig({ provider: "preset", model: "workbench-bundle", api_key: "", base_url: "" });
-      setModelConfigSyncStatus("ready");
+      state.modelConfigSyncStatus = "ready";
       syncModelSettingsForm();
       toast("云端配置已删除；其他设备下次同步时生效。");
     } catch {
@@ -1418,6 +1413,7 @@
     renderCreditTransactions([]);
     renderFreeChatsIndicator();
     modelConfigRevision++;
+    state.modelConfigSyncStatus = "idle";
     storeLlmConfig({ provider: "preset", model: "workbench-bundle", api_key: "", base_url: "" });
     $("#customModelKey").value = "";
     $("#customImageKey").value = "";
@@ -2188,10 +2184,9 @@
       await refreshProjects();
       await loadProject(project.id);
       if (payload.initial_request && chatProjectIsActive(project.id)) {
-        if (state.cloudMode && state.modelConfigSyncStatus !== "ready") {
-          $("#chatInput").value = payload.initial_request;
-          autoResizeChatInput();
-        } else await sendChat(null, payload.initial_request);
+        $("#chatInput").value = payload.initial_request;
+        autoResizeChatInput();
+        await sendChat();
       }
       toast(`已进入「${project.state?.skill_name || "申报材料"}」工作区。`);
       if (payload.has_template) {
@@ -6200,22 +6195,10 @@
     }
   }
 
-  function setModelConfigSyncStatus(status) {
-    state.modelConfigSyncStatus = status;
-    $("#syncCloudModelConfigBtn").disabled = status === "loading";
-    syncChatControls();
-  }
-
   function syncChatControls() {
     const disabled = state.chatSending || !state.project || !chatProjectIsActive(state.project.id);
-    const modelStatus = state.cloudMode ? state.modelConfigSyncStatus : null;
-    const modelUnavailable = modelStatus === "loading" || modelStatus === "error";
-    setLoadFeedback("#chatModelStatus", modelStatus === "loading" ? "正在同步模型配置…"
-      : modelStatus === "error" ? "暂时无法同步模型配置。" : "", modelStatus || "idle");
-    $("#chatModelSyncFeedback").hidden = !modelUnavailable;
-    $("#retryChatModelSyncBtn").hidden = modelStatus !== "error";
-    $("#sendBtn").disabled = disabled || modelUnavailable;
-    $("#askMaterialQuestion").disabled = disabled || modelUnavailable;
+    $("#sendBtn").disabled = disabled;
+    $("#askMaterialQuestion").disabled = disabled;
     const localQuestion = $("#askLocalMaterialQuestion");
     if (localQuestion) localQuestion.disabled = disabled;
     $$("#chatTools button").forEach(button => { button.disabled = disabled; });
@@ -6393,8 +6376,6 @@
     if (!message || !state.project || !chatProjectIsActive(state.project.id)) return;
     if (state.chatSending) return toast("上一条请求还未完成，请勿重复发送。", true);
     const springMaterial = message.startsWith("本地材料问答：") || message.startsWith("DeepSeek 材料问答：");
-    if (!message.startsWith("本地材料问答：") && state.cloudMode && ["loading", "error"].includes(state.modelConfigSyncStatus))
-      return toast("云端模型配置尚未同步完成，请稍候或在模型设置中重试同步。", true);
     // A new instruction may change what belongs in the document. Revoke old
     // local download links immediately, even before the request completes.
     clearExportArtifacts();
@@ -6402,12 +6383,7 @@
     const projectId = state.project.id;
     const accountId = state.authSession?.user?.id || null;
     const requestEpoch = chatRecoveryEpoch;
-    // Keep the request id with the same recoverable input; never store API keys.
-    const legacyKey = "agent-chat-request:" + JSON.stringify(springMaterial ? [accountId, projectId, message] : [
-      accountId, projectId, message, state.llmConfig.provider, state.llmConfig.model, state.llmConfig.base_url,
-      state.llmConfig.api_key?.slice(-4),
-    ]);
-    let requestStorageKey = legacyKey;
+    let sourceScope = "";
     if (springMaterial || message.startsWith("材料问答：")) {
       if ((documentsStatus === "loading" || documentsStatus === "error") && !state.project.documents) {
         toast("材料尚未同步。请先打开材料面板，加载成功后再发送材料问答。", true);
@@ -6415,8 +6391,22 @@
       }
       const sources = state.documents.filter(doc => doc.confirmed && doc.kind !== "template")
         .map(doc => [doc.id, doc.review_revision]).sort(([a], [b]) => a.localeCompare(b));
-      requestStorageKey += ":" + JSON.stringify(sources);
+      sourceScope = ":" + JSON.stringify(sources);
     }
+    // Keep an interrupted free turn on its original route after settings arrive.
+    const trialKey = "agent-chat-request:" + JSON.stringify([accountId, projectId, message, "platform_trial"]);
+    const trialStorageKey = trialKey + sourceScope;
+    let pendingTrialId = pendingChatRequests.get(trialStorageKey);
+    try { pendingTrialId ||= sessionStorage.getItem(trialStorageKey); } catch {}
+    const trialOnly = !springMaterial && state.cloudMode && Boolean(accountId)
+      && (Boolean(pendingTrialId) || state.modelConfigSyncStatus !== "ready");
+    const chatConfig = trialOnly ? { provider: "platform_trial" } : { ...state.llmConfig };
+    // Keep the request id with the same recoverable input; never store API keys.
+    const legacyKey = trialOnly ? trialKey : "agent-chat-request:" + JSON.stringify(springMaterial ? [accountId, projectId, message] : [
+      accountId, projectId, message, chatConfig.provider, chatConfig.model, chatConfig.base_url,
+      chatConfig.api_key?.slice(-4),
+    ]);
+    const requestStorageKey = legacyKey + sourceScope;
     let idempotencyKey = pendingChatRequests.get(requestStorageKey);
     try {
       idempotencyKey ||= sessionStorage.getItem(requestStorageKey);
@@ -6441,12 +6431,15 @@
         syncChatControls();
       }
     }
-    function acknowledgeReply() {
-      if (messageOverride === null) forgetInterruptedChatMessage(projectId, message);
+    function forgetRequest() {
       if (!resumeTurnId) {
         try { sessionStorage.removeItem(requestStorageKey); } catch {}
         pendingChatRequests.delete(requestStorageKey);
       }
+    }
+    function acknowledgeReply() {
+      if (messageOverride === null) forgetInterruptedChatMessage(projectId, message);
+      forgetRequest();
     }
     if (messageOverride === null) {
       updateRecoveredChatInput();
@@ -6583,7 +6576,7 @@
         ...(resumeTurnId ? { resume_turn_id: resumeTurnId } : { idempotency_key: idempotencyKey }),
         stream: true,
       };
-      if (!springMaterial) body.llm_config = { ...state.llmConfig };
+      if (!springMaterial) body.llm_config = chatConfig;
 
       let response;
       try {
@@ -6599,6 +6592,7 @@
       }
 
       if (!response.ok) {
+        if (trialOnly && response.status === 402 && sameAccount()) forgetRequest();
         if (membershipCheckout() && response.status === 402 && chatProjectIsActive(projectId)) {
           openRechargeDialog({ lockedProject: Boolean(state.project?.state?.skill_id) });
         }
@@ -6710,7 +6704,7 @@
         if (!sameAccount()) return;
       }
       void refreshProjects().catch(() => {});
-      if (state.llmConfig.provider === "preset") void loadUserBalance();
+      if (trialOnly || chatConfig.provider === "preset") void loadUserBalance();
     } catch (error) {
       pending.remove();
       if (assistantRow && !streamedText.trim()) assistantRow.remove();
@@ -7551,9 +7545,11 @@
     });
 
     $("#modelSettingsBtn").addEventListener("click", () => {
+      modelSettingsFormEdited = false;
       syncModelSettingsForm();
       $("#modelSettingsDialog").showModal();
       $(".model-settings-body").scrollTop = 0;
+      if (state.modelConfigSyncStatus === "error") void loadCloudModelConfig();
     });
     $("#closeModelSettingsBtn").addEventListener("click", () => $("#modelSettingsDialog").close());
     $("#modelBuyCodeBtn").addEventListener("click", () => {
@@ -7570,14 +7566,11 @@
         $("#customImageKey").value = "";
       }
     });
+    $("#modelSettingsDialog").addEventListener("input", () => { modelSettingsFormEdited = true; });
     $$('input[name="llmProvider"]').forEach((input) => input.addEventListener("change", updateModelFields));
     $("#testModelConfigBtn").addEventListener("click", testSelectedLlmConfig);
     $("#saveModelConfigBtn").addEventListener("click", saveSelectedLlmConfig);
     $("#deleteCloudModelConfigBtn")?.addEventListener("click", deleteCloudModelConfig);
-    $("#retryChatModelSyncBtn").addEventListener("click", () => void loadCloudModelConfig());
-    $("#syncCloudModelConfigBtn")?.addEventListener("click", async () => {
-      if (await loadCloudModelConfig()) syncModelSettingsForm();
-    });
     $("#customImageReuseText")?.addEventListener("change", (e) => {
       $("#customImageSeparateFields")?.classList.toggle("hidden", e.target.checked);
     });
@@ -7790,9 +7783,8 @@
     state.localJavaChapters = !config.cloud_mode && Boolean(config.java_chapters);
     setUploadKind(state.uploadKind);
     $("#deleteCloudModelConfigBtn")?.classList.toggle("hidden", !config.cloud_mode);
-    $("#syncCloudModelConfigBtn")?.classList.toggle("hidden", !config.cloud_mode);
     applyWorkbenchCapabilities(config);
-    if (!config.preset_enabled && state.llmConfig.provider === "preset") {
+    if (!config.auth_only && !config.preset_enabled && state.llmConfig.provider === "preset") {
       // A server default should follow the backend across reloads until the user saves a choice.
       state.llmConfig = { provider: config.cloud_mode ? "openai_compatible" : "ollama",
         model: config.cloud_mode ? "" : defaultOllamaModel(config), base_url: "", api_key: "" };

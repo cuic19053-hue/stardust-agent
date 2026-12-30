@@ -2720,17 +2720,31 @@ test("failed cloud save preserves previous model and never claims success", asyn
   assert.equal(h.context.sessionStorage.getItem("innovation-proposal-agent-llm-config"), null);
 });
 
-test("SSE chat cannot bill the default model while cloud BYOK restore is pending or failed", async () => {
+test("an interrupted free turn keeps its route and idempotency key after account settings arrive", async () => {
   const h = harness();
-  h.ui.state.cloudMode = true;
-  h.ui.state.project = {id:"project-A"};
-  h.element("#chatInput").value = "不要提前扣费";
-  for (const status of ["loading", "error"]) {
-    h.ui.state.modelConfigSyncStatus = status;
-    await h.ui.sendChat({preventDefault(){}});
-    assert.equal(h.requests.length, 0);
-    assert.equal(h.element("#chatInput").value, "不要提前扣费");
-  }
+  const state = h.ui.state;
+  state.cloudMode = true;
+  state.authSession = { user: { id: "owner" } };
+  state.project = { id: "project-A" };
+  state.modelConfigSyncStatus = "loading";
+  h.ui.setChatRefresh(async () => {});
+  h.ui.setLoadProject(async () => {});
+  const requests = [];
+  h.context.fetch = async (_url, options) => {
+    requests.push(JSON.parse(options.body));
+    throw new TypeError("connection interrupted");
+  };
+
+  await h.ui.sendChat(null, "免费对话");
+  state.modelConfigSyncStatus = "ready";
+  state.llmConfig = { provider: "openai_compatible", model: "user-model" };
+  await h.ui.sendChat(null, "免费对话");
+  await h.ui.sendChat(null, "新的问题");
+
+  assert.deepEqual(requests[0].llm_config, { provider: "platform_trial" });
+  assert.deepEqual(requests[1], requests[0]);
+  assert.deepEqual(requests[2].llm_config, { provider: "openai_compatible", model: "user-model" });
+  assert.notEqual(requests[2].idempotency_key, requests[0].idempotency_key);
 });
 
 function realChatStream(h, text) {

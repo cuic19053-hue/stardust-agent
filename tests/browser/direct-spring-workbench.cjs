@@ -215,10 +215,9 @@ test("project navigation renders the matching chat while account and material re
     listing.resolve();
     await page.locator("#chatMessages").getByText("第一个项目的历史消息").waitFor();
     assert.equal(await page.locator(".project-list-placeholder").count(), 0);
-    assert.match(await page.locator("#chatModelStatus").textContent(), /正在同步/);
-    assert.equal(await page.locator("#sendBtn").isDisabled(), true);
+    assert.equal(await page.locator("#sendBtn").isEnabled(), true);
+    assert.equal(await page.getByText(/同步模型配置|云端模型配置读取失败/).count(), 0);
     account.resolve();
-    await page.locator("#chatModelStatus").waitFor({ state: "hidden" });
 
     const target = page.locator(`.project-item[data-id="${next.id}"]`);
     await target.click();
@@ -259,14 +258,15 @@ test("project navigation renders the matching chat while account and material re
   }
 });
 
-test("free chat automatically recovers from a transient model configuration error", async t => {
+test("free chat works while account model settings are still pending", async t => {
   const { page, errors } = await setup(t, true);
-  let configReads = 0;
+  const configRead = Promise.withResolvers();
+  t.after(() => configRead.resolve());
   let chatWrites = 0;
   let freeChats = 3;
-  await page.route("**/api/user/llm-config", route => {
-    configReads++;
-    return configReads === 1 ? route.fulfill({ status: 503, json: { detail: "暂时不可用" } }) : route.fallback();
+  await page.route("**/api/user/llm-config", async route => {
+    await configRead.promise;
+    return route.fallback();
   });
   await page.route("**/api/user/balance", route => route.fulfill({ json: {
     user_id: uid, credits: 0, free_chats_remaining: freeChats, transactions: [],
@@ -274,7 +274,7 @@ test("free chat automatically recovers from a transient model configuration erro
   await page.route(url => url.pathname === base + "/chat", route => {
     chatWrites++;
     const body = route.request().postDataJSON();
-    assert.equal(body.llm_config.provider, "preset");
+    assert.deepEqual(body.llm_config, { provider: "platform_trial" });
     assert.ok(body.idempotency_key);
     freeChats--;
     return route.fulfill({ contentType: "text/event-stream", body: "event: done\ndata: " + JSON.stringify({
@@ -291,34 +291,37 @@ test("free chat automatically recovers from a transient model configuration erro
   await page.locator("#sendBtn").click();
   await page.locator("#chatMessages").getByText("免费体验回复", { exact: true }).waitFor();
   await page.waitForFunction(() => document.querySelector("#freeChatCountNum")?.textContent === "2");
-  assert.equal(configReads, 2);
+  assert.equal(await page.getByText(/同步模型配置|云端模型配置读取失败/).count(), 0);
   assert.equal(chatWrites, 1);
+  configRead.resolve();
   assert.deepEqual(errors, []);
 });
 
-test("chat offers an inline recovery after repeated model configuration errors", async t => {
-  const { page, calls, errors } = await setup(t, true);
+test("repeated model settings errors stay in the background while free chat works", async t => {
+  const { page, errors } = await setup(t, true);
   let configReads = 0;
-  await page.route("**/api/user/llm-config", route => {
+  const retryFinished = Promise.withResolvers();
+  await page.route("**/api/user/llm-config", async route => {
     configReads++;
-    return configReads <= 2 ? route.fulfill({ status: 503, json: { detail: "暂时不可用" } }) : route.fallback();
+    await route.fulfill({ status: 503, json: { detail: "暂时不可用" } });
+    if (configReads === 2) retryFinished.resolve();
+  });
+  await page.route(url => url.pathname === base + "/chat", route => {
+    assert.deepEqual(route.request().postDataJSON().llm_config, { provider: "platform_trial" });
+    return route.fulfill({ contentType: "text/event-stream", body: "event: done\ndata: " + JSON.stringify({
+      type: "done", message: "配置服务不可用时的免费回复", free_chat: true, free_chats_remaining: 2,
+    }) + "\n\n" });
   });
   await page.goto(origin);
   await page.locator("#authEmail").fill(user.email);
   await page.locator("#authPassword").fill("fixture-only");
   await page.locator("#authSubmitBtn").click();
-  const retry = page.getByRole("button", { name: "重试模型同步" });
-  await retry.waitFor();
-  const input = page.locator("#chatInput");
-  await input.fill("保留草稿");
-  assert.equal(await page.locator("#sendBtn").isEnabled(), false);
+  await retryFinished.promise;
+  await page.locator("#chatInput").fill("请测试正常对话");
+  await page.locator("#sendBtn").click();
+  await page.locator("#chatMessages").getByText("配置服务不可用时的免费回复").waitFor();
+  assert.equal(await page.getByText(/同步模型配置|云端模型配置读取失败|重试模型同步/).count(), 0);
   assert.equal(configReads, 2);
-  await retry.click();
-  await page.locator("#sendBtn:enabled").waitFor();
-  await retry.waitFor({ state: "hidden" });
-  assert.equal(await input.inputValue(), "保留草稿");
-  assert.equal(configReads, 3);
-  assert.equal(calls.filter(call => call.p === base + "/chat").length, 0);
   assert.deepEqual(errors, []);
 });
 
@@ -539,7 +542,7 @@ test("a saved DeepSeek account can ask Spring without a configured Ollama model"
   assert.deepEqual(errors, []);
 });
 
-test("first save, masked edits, sync and reload use the saved account in chat, chapter and review", async t => {
+test("first save, masked edits and background restore use the saved account in chat, chapter and review", async t => {
   const { page, errors, project } = await setup(t, true);
   project.state.skill_id = "innovation-research";
   await page.goto(origin);
@@ -569,6 +572,7 @@ test("first save, masked edits, sync and reload use the saved account in chat, c
   await dialog.waitFor({ state: "hidden" });
 
   async function maskedForm() {
+    await page.waitForFunction(() => document.querySelector("#customModelKey").placeholder.includes("已保存"));
     for (const id of ["customModelKey", "customImageKey"]) {
       assert.equal(await page.locator("#" + id).inputValue(), "");
       assert.match(await page.locator("#" + id).getAttribute("placeholder"), /已保存/);
@@ -581,10 +585,8 @@ test("first save, masked edits, sync and reload use the saved account in chat, c
   assert.deepEqual(await submit(testConnection, "/api/model-config/test"), selector);
   await page.locator("#customModelKey").fill("fixture-test-only");
   assert.deepEqual(await submit(testConnection, "/api/model-config/test"), { ...selector, api_key: "fixture-test-only" });
-  const synced = page.waitForResponse(r => new URL(r.url()).pathname === "/api/user/llm-config");
-  await page.locator("#syncCloudModelConfigBtn").click();
-  await synced;
-  await page.waitForFunction(() => document.querySelector("#customModelKey").value === "");
+  await page.locator("#closeModelSettingsBtn").click();
+  await open();
   await maskedForm();
   const edit = await submit(save, "/api/user/llm-config");
   assert.ok(!("api_key" in edit) && !("image_api_key" in edit));
