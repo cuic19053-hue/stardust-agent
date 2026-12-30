@@ -662,19 +662,31 @@
     const account = state.authSession?.user?.id;
     if (!state.cloudMode || !account) return;
     const revision = ++modelConfigRevision;
+    const isCurrent = () => revision === modelConfigRevision && account === state.authSession?.user?.id;
+    const configUrl = "/api/user/llm-config";
     setModelConfigSyncStatus("loading");
     try {
-      const result = await readWorkspace("/api/user/llm-config");
-      if (revision !== modelConfigRevision || account !== state.authSession?.user?.id) return;
+      let result;
+      try {
+        result = await readWorkspace(configUrl);
+      } catch (error) {
+        const transient = error.name === "TypeError" || error.name === "TimeoutError"
+          || error.status === 408 || error.status >= 500;
+        if (!isCurrent() || !transient) throw error;
+        await new Promise(resolve => setTimeout(resolve, 500));
+        if (!isCurrent()) return;
+        result = await readWorkspace(configUrl);
+      }
+      if (!isCurrent()) return;
       storeLlmConfig(result.config || {
         provider: "preset", model: "workbench-bundle", base_url: "", api_key: "",
       });
       setModelConfigSyncStatus("ready");
       return true;
     } catch {
-      if (revision === modelConfigRevision && account === state.authSession?.user?.id) {
+      if (isCurrent()) {
         setModelConfigSyncStatus("error");
-        toast("云端模型配置读取失败，可在模型设置中点击“同步云端配置”重试。", true);
+        toast("云端模型配置暂时无法读取，请重试同步。", true);
       }
     }
   }
@@ -4587,7 +4599,7 @@
         }, timeoutMs); }),
       ]);
     } catch (error) {
-      if (timedOut) throw new Error(timeoutMessage);
+      if (timedOut) throw Object.assign(new Error(timeoutMessage), { name: "TimeoutError" });
       throw error;
     } finally {
       clearTimeout(timer);
@@ -6190,6 +6202,7 @@
 
   function setModelConfigSyncStatus(status) {
     state.modelConfigSyncStatus = status;
+    $("#syncCloudModelConfigBtn").disabled = status === "loading";
     syncChatControls();
   }
 
@@ -6198,7 +6211,9 @@
     const modelStatus = state.cloudMode ? state.modelConfigSyncStatus : null;
     const modelUnavailable = modelStatus === "loading" || modelStatus === "error";
     setLoadFeedback("#chatModelStatus", modelStatus === "loading" ? "正在同步模型配置…"
-      : modelStatus === "error" ? "模型配置同步失败，可在模型配置中重试。" : "", modelStatus || "idle");
+      : modelStatus === "error" ? "暂时无法同步模型配置。" : "", modelStatus || "idle");
+    $("#chatModelSyncFeedback").hidden = !modelUnavailable;
+    $("#retryChatModelSyncBtn").hidden = modelStatus !== "error";
     $("#sendBtn").disabled = disabled || modelUnavailable;
     $("#askMaterialQuestion").disabled = disabled || modelUnavailable;
     const localQuestion = $("#askLocalMaterialQuestion");
@@ -7559,9 +7574,9 @@
     $("#testModelConfigBtn").addEventListener("click", testSelectedLlmConfig);
     $("#saveModelConfigBtn").addEventListener("click", saveSelectedLlmConfig);
     $("#deleteCloudModelConfigBtn")?.addEventListener("click", deleteCloudModelConfig);
+    $("#retryChatModelSyncBtn").addEventListener("click", () => void loadCloudModelConfig());
     $("#syncCloudModelConfigBtn")?.addEventListener("click", async () => {
-      await loadCloudModelConfig();
-      syncModelSettingsForm();
+      if (await loadCloudModelConfig()) syncModelSettingsForm();
     });
     $("#customImageReuseText")?.addEventListener("change", (e) => {
       $("#customImageSeparateFields")?.classList.toggle("hidden", e.target.checked);

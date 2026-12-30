@@ -259,6 +259,69 @@ test("project navigation renders the matching chat while account and material re
   }
 });
 
+test("free chat automatically recovers from a transient model configuration error", async t => {
+  const { page, errors } = await setup(t, true);
+  let configReads = 0;
+  let chatWrites = 0;
+  let freeChats = 3;
+  await page.route("**/api/user/llm-config", route => {
+    configReads++;
+    return configReads === 1 ? route.fulfill({ status: 503, json: { detail: "暂时不可用" } }) : route.fallback();
+  });
+  await page.route("**/api/user/balance", route => route.fulfill({ json: {
+    user_id: uid, credits: 0, free_chats_remaining: freeChats, transactions: [],
+  } }));
+  await page.route(url => url.pathname === base + "/chat", route => {
+    chatWrites++;
+    const body = route.request().postDataJSON();
+    assert.equal(body.llm_config.provider, "preset");
+    assert.ok(body.idempotency_key);
+    freeChats--;
+    return route.fulfill({ contentType: "text/event-stream", body: "event: done\ndata: " + JSON.stringify({
+      type: "done", message: "免费体验回复", free_chat: true, free_chats_remaining: freeChats,
+    }) + "\n\n" });
+  });
+  await page.goto(origin);
+  await page.locator("#authEmail").fill(user.email);
+  await page.locator("#authPassword").fill("fixture-only");
+  await page.locator("#authSubmitBtn").click();
+  await page.waitForFunction(() => document.querySelector("#projectHeading")?.textContent === "测试申请");
+  await page.waitForFunction(() => document.querySelector("#freeChatCountNum")?.textContent === "3");
+  await page.locator("#chatInput").fill("免费体验测试");
+  await page.locator("#sendBtn").click();
+  await page.locator("#chatMessages").getByText("免费体验回复", { exact: true }).waitFor();
+  await page.waitForFunction(() => document.querySelector("#freeChatCountNum")?.textContent === "2");
+  assert.equal(configReads, 2);
+  assert.equal(chatWrites, 1);
+  assert.deepEqual(errors, []);
+});
+
+test("chat offers an inline recovery after repeated model configuration errors", async t => {
+  const { page, calls, errors } = await setup(t, true);
+  let configReads = 0;
+  await page.route("**/api/user/llm-config", route => {
+    configReads++;
+    return configReads <= 2 ? route.fulfill({ status: 503, json: { detail: "暂时不可用" } }) : route.fallback();
+  });
+  await page.goto(origin);
+  await page.locator("#authEmail").fill(user.email);
+  await page.locator("#authPassword").fill("fixture-only");
+  await page.locator("#authSubmitBtn").click();
+  const retry = page.getByRole("button", { name: "重试模型同步" });
+  await retry.waitFor();
+  const input = page.locator("#chatInput");
+  await input.fill("保留草稿");
+  assert.equal(await page.locator("#sendBtn").isEnabled(), false);
+  assert.equal(configReads, 2);
+  await retry.click();
+  await page.locator("#sendBtn:enabled").waitFor();
+  await retry.waitFor({ state: "hidden" });
+  assert.equal(await input.inputValue(), "保留草稿");
+  assert.equal(configReads, 3);
+  assert.equal(calls.filter(call => call.p === base + "/chat").length, 0);
+  assert.deepEqual(errors, []);
+});
+
 test("returning users read project details in parallel with the sidebar", async t => {
   const { page, errors } = await setup(t, true);
   await page.goto(origin);

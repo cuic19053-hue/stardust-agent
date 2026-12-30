@@ -840,7 +840,10 @@
                 <span id="generationOfferHint"></span>
                 <button type="button" id="chatGenerationOfferBtn" class="link-btn" aria-haspopup="dialog" aria-controls="rechargeDialog">点此增加生成次数</button>
               </div>
-              <p id="chatModelStatus" class="chat-model-status load-feedback" role="status"></p>
+              <div id="chatModelSyncFeedback" class="chat-model-status" hidden>
+                <span id="chatModelStatus" class="load-feedback" role="status"></span>
+                <button type="button" id="retryChatModelSyncBtn" class="link-btn" hidden>重试模型同步</button>
+              </div>
               <p id="chatUploadStatus" class="chat-model-status load-feedback" role="status"></p>
               <form id="chatForm" class="chat-compose">
                 <textarea id="chatInput" rows="2" aria-label="发送给申报助手的消息" placeholder="说说你的需求，或补充材料信息…" maxlength="12000"></textarea>
