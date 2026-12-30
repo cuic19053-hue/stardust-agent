@@ -157,6 +157,11 @@ async function setup(t, direct, savedDeepSeek = false) {
   return { page, calls, errors, project, getDoc: () => doc };
 }
 
+async function openMaterialSearch(page) {
+  const search = page.locator("#materialSearch");
+  if (!await search.evaluate(el => el.open)) await search.locator("summary").click();
+}
+
 for (const direct of [true, false]) {
   test(direct ? "direct Spring browser contract with SDK storage and a Word job" : "legacy cloud SDK session contract", async t => {
     const { page, calls, errors, getDoc } = await setup(t, direct);
@@ -175,6 +180,7 @@ for (const direct of [true, false]) {
     await page.reload();
     await page.waitForFunction(() => document.querySelector("#projectHeading")?.textContent === "测试申请");
     assert.ok(calls.some(c => c.query === "?grant_type=refresh_token"));
+    await openMaterialSearch(page);
     const localQuestion = page.getByRole("button", { name: "用本地模型回答", exact: true });
     assert.equal(await localQuestion.isVisible(), direct);
     if (direct) {
@@ -210,6 +216,7 @@ test("a saved DeepSeek account can ask Spring without a configured Ollama model"
   await page.locator("#authPassword").fill("fixture-only");
   await page.locator("#authSubmitBtn").click();
   await page.waitForFunction(() => document.querySelector("#projectHeading")?.textContent === "测试申请");
+  await openMaterialSearch(page);
   assert.equal(await page.locator("#askLocalMaterialQuestion").isVisible(), false);
   await page.locator("#privateRagQuery").fill("实验用什么传感器？");
   await page.getByRole("button", { name: "用我的 DeepSeek 回答" }).click();
@@ -273,6 +280,7 @@ test("first save, masked edits, sync and reload use the saved account in chat, c
   await open();
   await maskedForm();
   await page.locator("#closeModelSettingsBtn").click();
+  await openMaterialSearch(page);
   await page.getByRole("button", { name: "用我的 DeepSeek 回答" }).waitFor({ state: "attached" });
   await page.locator("#chatInput").evaluate(el => { el.value = "普通会话测试"; el.form.requestSubmit(); });
   await page.locator("#chatMessages").getByText("“使用光照传感器。”〔实验记录.txt · 段落 1〕").waitFor();
