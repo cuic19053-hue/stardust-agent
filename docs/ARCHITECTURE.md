@@ -56,7 +56,7 @@
 
 ## 二、常驻智能体状态机与执行回路 (Agent State Machine & Tool Loop)
 
-在 `server/proposal/agent.py` 中，`OllamaAgent` 并非简单的单轮聊天封装，而是一个具备**自治决策循环（Autonomous Tool Loop）**的有限状态机：
+`OllamaAgent`（`server/proposal/agent.py`）并非简单的单轮聊天封装；其单轮自治工具循环编排在 `server/proposal/chat_runtime.py` 的 `ChatRuntime.run` 中，构成一个具备**自治决策循环（Autonomous Tool Loop）**的有限状态机：
 
 ```text
                      [用户输入 User Query]
@@ -119,7 +119,7 @@
    (正式核销扣除积分)      (立刻全额回滚释放预留积分，抛出友好提示)
 ```
 
-### 关键代码落地证据 (`agent.py:371-390`)：
+### 关键代码落地证据（`agent.py` 的 `_completion_result` / `_post_openai_compatible` 与 `chat_runtime.py` 的空正文校验）：
 ```python
 content = message.get("content") or ""
 if not isinstance(content, str) or (not content.strip() and not tool_calls):
@@ -140,17 +140,16 @@ if usage_request_id:
 一个致命的 Agent 架构缺陷是：**把带有破坏性或不可逆副作用的工具，直接暴露给模型的自主调用循环**。
 
 在 Stardust Agent 中，我们对不可逆副作用设置了**两道边界**：
-1. **工具声明白名单过滤 (`agent.py:823-827`)**：
+1. **工具声明白名单过滤（`chat_tools.py` 的 `ChatToolRouter.__init__`）**：
    ```python
-   available_tools = [
-       tool for tool in self.tools.schemas()
-       if tool["function"]["name"] not in {"save_diagram", "export_docx", "simulate_review"}
-   ]
+   CHAT_TOOLS = frozenset({...})  # 仅含只读检索与事实写入类工具
+   self.schemas = [schema for schema in tools.schemas()
+                   if schema["function"]["name"] in CHAT_TOOLS]
    ```
-   在向模型注入 `tools` 列表时，**物理剔除** `export_docx`（导出Word）、`save_diagram`（保存流程图）、`simulate_review`（消耗大额积分的评审）。
-2. **运行时第二道防线 (`agent.py:889-896`)**：
-   即便模型产生幻觉强行虚构了 `export_docx` 的 tool_call，底层工具执行器会立刻阻断并返回结构化错误：
-   > `“为防止未确认内容直接导出，Agent 不可自动导出。请学生在网页点击‘导出 Word 草稿’。”`
+   在向模型注入 `tools` 列表时，**只放行 `CHAT_TOOLS` 白名单内的工具**，`export_docx`（导出 Word）、`save_diagram`（保存流程图）、`simulate_review`（消耗大额积分的评审）等不可逆副作用工具根本不进入模型的自主动作循环。
+2. **运行时第二道防线（`chat_tools.py` 的 `ChatToolRouter._invoke`）**：
+   即便模型产生幻觉强行虚构了 `export_docx` 等未授权工具的 tool_call，`_invoke` 会校验 `allowed` 集合并立刻阻断，返回结构化错误：
+   > `“该操作需要通过工作台的确认流程执行，或未获授权。”`
 3. **架构收益**：
    - 将**“意图生成（Prompt/Agent）”**与**“资产持久化/消费行为（User Action）”**分开，实现 Human-in-the-loop（人工确认介入）。
 
@@ -161,7 +160,7 @@ if usage_request_id:
 在基于 Vercel、Cloudflare Workers 等 Serverless 边缘架构部署时，系统面临严格的 **60s HTTP 强制断连窗口**。
 
 ### 工程应对方案：
-1. **动态倒计时硬预算 (`agent.py:140-155`)**：
+1. **动态倒计时硬预算（`agent.py` 的 `_execution_deadline`）**：
    ```python
    self._execution_deadline = (
        time.monotonic() + 45
@@ -184,9 +183,9 @@ if usage_request_id:
 
 ### 2. 模型谎言后置正则纠偏 (Anti-Deception Correction)
 大模型经常出现“口惠而实不至”的现象：在文字上回复*“好的，我已经为你保存了这篇论文结论”*，但实际上由于参数格式错误根本没有调用成功 `save_project_fact`。
-系统在底层加设了**代码级后置审计网关 (`agent.py:848-859`)**：
+系统在底层加设了**代码级后置审计网关（`chat_context.py` 的 `final_text`）**：
 ```python
-if not saved_fact_this_turn:
+if not saved_fact:
     # 强制将模型的虚假宣传替换为客观事实！
     text = re.sub(r"(?:现在我将|我将|我会|正在|已经|已)(?:为你)?保存(?:这个|该)?事实", "建议你确认后保存该事实", text)
     text = re.sub(r"(?:事实|信息)(?:已|已经)保存", "事实尚未保存；请先确认后再保存", text)
