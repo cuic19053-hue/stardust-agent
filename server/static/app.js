@@ -1409,6 +1409,7 @@
     state.appStarted = false;
     $("#appShell").classList.add("hidden");
     $("#authGate").classList.remove("hidden");
+    $("#startupScreen")?.setAttribute("hidden", "");
     $("#signOutBtn").classList.add("hidden");
     $("#authFeedback").textContent = message;
     syncAuthControls();
