@@ -33,7 +33,7 @@ SERVER_DIR = Path(__file__).resolve().parent
 STATIC_DIR = SERVER_DIR / "static"
 ASSET_VERSIONS = {
     name: hashlib.sha256((STATIC_DIR / name).read_bytes()).hexdigest()[:16]
-    for name in ("app.js", "app.css", "material.js", "review.js", "amendment-agents.js", "material-upload.js", "draft-recovery.js", "section-edits.js", "fact-edits.js", "word-export.js",
+    for name in ("auth-entry.js", "file-transfer.js", "app.js", "app.css", "material.js", "review.js", "amendment-agents.js", "material-upload.js", "draft-recovery.js", "section-edits.js", "fact-edits.js", "word-export.js",
                  "student-intake-demo.js", "student-intake-demo.css", "student-intake-demo.json",
                  "student-intake-local.js", "student-intake-worker.js", "student-intake-local.css",
                  "intake-0p5b-v1/model.json")
@@ -1921,17 +1921,36 @@ def start_conversation_project() -> dict[str, Any]:
 
 
 @app.get("/api/projects")
-def list_projects() -> dict[str, Any]:
-    return {"projects": store.list_projects()}
+def list_projects(view: str = "") -> dict[str, Any]:
+    projects = store.list_projects()
+    if view == "sidebar":
+        return {"projects": [
+            {
+                "id": project["id"],
+                "title": project["title"],
+                "state": {
+                    key: value for key, value in project["state"].items()
+                    if key in {"skill_name", "skill_category"} and isinstance(value, str)
+                },
+            }
+            for project in projects
+        ]}
+    return {"projects": projects}
 
 
 @app.get("/api/projects/{project_id}")
-def get_project(project_id: str) -> dict[str, Any]:
+def get_project(project_id: str, view: str = "") -> dict[str, Any]:
     project = _safe_project(project_id)
-    raw_docs = store.list_documents(project_id)
-    project["documents"] = [_public_document(d) for d in raw_docs]
     project["messages"] = store.messages(project_id, limit=80)
+    if view != "workspace":
+        project["documents"] = [_public_document(d) for d in store.list_documents(project_id)]
     return project
+
+
+@app.get("/api/projects/{project_id}/documents")
+def list_project_documents(project_id: str) -> dict[str, Any]:
+    _safe_project(project_id)
+    return {"documents": [_public_document(d) for d in store.list_documents(project_id)]}
 
 
 @app.post("/api/projects/{project_id}/skill")

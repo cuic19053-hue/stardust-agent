@@ -94,7 +94,7 @@
     }
     throw new Error(notice);
   }
-  function captureWorkspace() {
+  function captureWorkspace({ read = false } = {}) {
     const version = mountVersion;
     const project = host?.state.project;
     const owner = recoveryOwner();
@@ -102,7 +102,7 @@
     return {
       project,
       current: () => Boolean(project && project === host?.state.project && version === mountVersion
-        && owner === recoveryOwner() && (view?.active() ?? host.isProjectActive?.(project.id) !== false)),
+        && owner === recoveryOwner() && (read || (view?.active() ?? host.isProjectActive?.(project.id) !== false))),
     };
   }
 
@@ -416,11 +416,12 @@
 
   async function refresh() {
     if (!configured()) return;
-    const scope = captureWorkspace();
+    // The displayed panel can finish reading while a different project is opening.
+    const scope = captureWorkspace({ read: true });
     const sequence = ++refreshSequence;
     for (let attempt = 0; attempt < 2; attempt++) {
       if (!scope.current()) return;
-      const next = await request("");
+      const next = await waitFor(request(""), 15000, "连接超时，请刷新材料任务重试。");
       if (!scope.current() || !configured()) return;
       const revision = next?.context?.revision;
       if (!Number.isSafeInteger(revision) || revision < 0) throw new Error("暂未取得有效的材料版本。");
@@ -456,7 +457,7 @@
     host = config;
     mountVersion++;
     root = document.querySelector("#materialPilot");
-    const scope = captureWorkspace();
+    const scope = captureWorkspace({ read: true });
     const owner = recoveryOwner();
     if (projectId !== scope.project?.id || mountedOwner !== owner || !configured()) data = null;
     projectId = scope.project?.id ?? null;
@@ -469,21 +470,33 @@
 
     const ready = data && data.context.revision >= (scope.project.material_revision ?? 0);
     if (ready) draw();
-    else root.replaceChildren(el("p", "正在读取材料任务…"));
-    const previous = data;
-    const initialRefresh = refresh();
-    mountRefresh = initialRefresh;
-    try { await initialRefresh; } catch (e) {
-      if (!scope.current() || data !== previous) return;
-      if (ready) host.toast(e.message, true);
-      else {
-        root.replaceChildren(el("p", `材料链路暂不可用：${e.message}`));
-        action("刷新任务与关联提示", refresh, root);
+    await refreshMountedPanel();
+
+    async function refreshMountedPanel() {
+      if (!ready) showLoadFeedback("正在读取材料任务…", "loading");
+      const previous = data;
+      const request = refresh();
+      mountRefresh = request;
+      try { await request; } catch (e) {
+        if (!scope.current() || data !== previous) return;
+        if (ready) host.toast(e.message, true);
+        else {
+          showLoadFeedback(`材料链路暂不可用：${e.message}`, "error");
+          action("刷新任务与关联提示", refreshMountedPanel, root);
+        }
+      } finally {
+        if (mountRefresh === request) mountRefresh = null;
       }
-    } finally {
-      if (mountRefresh === initialRefresh) mountRefresh = null;
     }
   }
+
+  function showLoadFeedback(message, state) {
+    const feedback = el("p", message, "load-feedback");
+    feedback.setAttribute("role", "status");
+    feedback.setAttribute("data-state", state);
+    root.replaceChildren(feedback);
+  }
+
   function draw() {
     if (!data || !configured()) return;
     const focus = captureFormFocus();
@@ -806,7 +819,7 @@
     savePlan.disabled = conflict();
     parent.append(box);
   }
-  async function submit(kind, target, paid, extra = {}, { onSending, onAccepted, checking = false } = {}) {
+  async function submit(kind, target, paid, extra = {}, { onSending, onAccepted, checking = false, refreshList = true } = {}) {
     const scope = captureWorkspace();
     if (workerStatus() === false) throw new Error("材料后台暂未启用，请刷新项目后继续。");
     const billingNote = host.state.authConfig?.membership_checkout_enabled
@@ -833,7 +846,7 @@
       throw error;
     }
     onAccepted?.(job);
-    if (!scope.current()) return job;
+    if (!refreshList || !scope.current()) return job;
     try {
       await waitFor(refresh(), 15000, "任务已提交，但暂时无法刷新任务列表；请稍后查看，不要重复提交。");
     } catch {
@@ -1017,7 +1030,7 @@
     else revokeArtifacts();
   }
 
-  async function exportDocument(options = {}, isCurrent = () => true, onWordReady, onTrack) {
+  async function exportDocument(options = {}, isCurrent = () => true, onWordReady, onTrack, onProgress) {
     await waitFor(flushEdits(), 15000, "正文保存结果暂未确认，请先检查项目中的正文再导出。");
     if (!isCurrent()) return;
     await waitFor(refresh(), 15000, "材料状态暂时无法读取，请检查网络后再导出。");
@@ -1027,6 +1040,7 @@
       onTrack?.({ kind: "worker-job", id: job.id });
     } else {
       job = await submit("export", "", false, options, {
+        refreshList: false,
         onSending: id => onTrack?.({ kind: "worker-request", id }),
         onAccepted: accepted => {
           if (isCurrent()) onTrack?.({ kind: "worker-job", id: accepted.id });
@@ -1035,6 +1049,7 @@
     }
     if (!isCurrent()) return;
     const id = projectId;
+    onProgress?.("正在生成 Word…");
     let lastStep;
     // Observe the existing durable job only. Never retry/resubmit model work.
     for (let attempt = 0; attempt < 80; attempt++) {
@@ -1048,28 +1063,33 @@
         "暂时无法获取导出状态，文件可能仍在后台生成；请查看任务区，不要重复提交。");
       if (host.state.project?.id !== id || !isCurrent()) return;
       if (current.status === "completed") {
-        await waitFor(refresh(), 15000, "Word 已生成，但暂时无法刷新任务区，请稍后查看任务并下载。");
-        if (host.state.project?.id !== id || !isCurrent()) return;
-        const filePath = path(`/jobs/${job.id}/files/proposal.docx`);
-        if (onWordReady) return onWordReady(filePath, current.result?.report?.warnings);
-        const url = await blobUrl(filePath + "?current=true");
-        if (host.state.project?.id !== id || !isCurrent()) {
-          discardArtifact(url);
+        onProgress?.("正在下载 Word…");
+        try {
+          const filePath = path(`/jobs/${job.id}/files/proposal.docx`);
+          if (onWordReady) return await onWordReady(filePath, current.result?.report?.warnings);
+          const url = await blobUrl(filePath + "?current=true");
+          if (host.state.project?.id !== id || !isCurrent()) {
+            discardArtifact(url);
+            return;
+          }
+          const link = el("a");
+          link.href = url;
+          link.download = "申报材料草稿.docx";
+          document.body.append(link); link.click(); link.remove();
+          host.toast("Word 草稿已生成并下载；缺项与排版提示请在任务区核对。");
           return;
+        } finally {
+          if (host.state.project?.id === id && isCurrent()) void refresh().catch(() => {});
         }
-        const link = el("a");
-        link.href = url;
-        link.download = "申报材料草稿.docx";
-        document.body.append(link); link.click(); link.remove();
-        host.toast("Word 草稿已生成并下载；缺项与排版提示请在任务区核对。");
-        return;
       }
       if (["failed", "cancelled", "needs_review"].includes(current.status)) {
-        await waitFor(refresh(), 15000, "导出未完成，暂时无法刷新任务区，请稍后查看。");
+        void refresh().catch(() => {});
         throw new Error(current.error || "导出未完成，请查看任务记录；不会自动重复生成或扣费。");
       }
       if (current.step !== lastStep) {
-        host.toast(`Word 后台导出：${jobStep[current.step] || "处理中"}…`);
+        const progress = `Word：${jobStep[current.step] || "后台处理中"}…`;
+        if (onProgress) onProgress(progress);
+        else host.toast(progress);
         lastStep = current.step;
       }
     }

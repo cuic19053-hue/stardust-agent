@@ -4,6 +4,7 @@ import static website.stardust.cloud.DirectProjectStore.*;
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.*;
 import java.io.IOException;
+import java.time.Instant;
 import java.util.*;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.core.io.ClassPathResource;
@@ -126,12 +127,66 @@ class DirectProjects {
         return obj().set("projects",store.list(auth));
     }
 
+    @GetMapping(params="view=sidebar")
+    ObjectNode sidebar(@RequestHeader("Authorization") String auth) {
+        String token = token(auth), owner = CloudIdentity.userId();
+        var rows = sidebarRows(token, owner, Map.of("select",
+                "id,title,owner_id,updated_at,state_json->skill_name,state_json->skill_category"));
+        rows.sort(Comparator.comparing((JsonNode row) -> Instant.parse(row.required("updated_at").asText())).reversed());
+        Map<String, JsonNode> legacyStates = new HashMap<>();
+        if (rows.stream().anyMatch(row -> !row.hasNonNull("skill_name") && !row.hasNonNull("skill_category"))) {
+            // Historical rows can store a serialized state instead of a JSON object.
+            for (JsonNode row : sidebarRows(token, owner, Map.of("select", "id,owner_id,state_json",
+                    "state_json", "not.cs.{}"))) {
+                legacyStates.put(row.required("id").asText(), dto(row).required("state"));
+            }
+        }
+        ArrayNode summaries = arr();
+        for (JsonNode row : rows) {
+            ObjectNode project = obj().put("id", row.required("id").asText()).put("title", row.required("title").asText());
+            ObjectNode state = project.putObject("state");
+            JsonNode skill = legacyStates.getOrDefault(project.get("id").textValue(), row);
+            for (String key : List.of("skill_name", "skill_category")) {
+                if (skill.path(key).isTextual()) state.set(key, skill.get(key));
+            }
+            summaries.add(project);
+        }
+        return obj().set("projects", summaries);
+    }
+
+    private List<JsonNode> sidebarRows(String token, String owner, Map<String, String> filters) {
+        Map<String, String> query = new HashMap<>(filters);
+        query.put("owner_id", "eq." + owner);
+        query.put("order", "id.asc");
+        query.put("limit", "100");
+        var rows = new ArrayList<JsonNode>();
+        // Keep the immutable ID cursor even when the upstream returns a capped page.
+        while (true) {
+            JsonNode page = store.db.get(token, "projects", Map.copyOf(query));
+            if (page == null || !page.isArray()) throw SupabaseClient.unavailable();
+            if (page.isEmpty()) return rows;
+            for (JsonNode row : page) {
+                if (!owner.equals(row.path("owner_id").textValue())) throw SupabaseClient.unavailable();
+                rows.add(row);
+            }
+            query.put("id", "gt." + page.get(page.size() - 1).required("id").asText());
+        }
+    }
+
     @GetMapping("/{id}")
-    ObjectNode get(@RequestHeader("Authorization") String auth, @PathVariable String id) {
+    ObjectNode get(@RequestHeader("Authorization") String auth, @PathVariable String id,
+                   @RequestParam(name="view", defaultValue="") String view) {
         ObjectNode project = store.view(store.find(auth,id));
         project.set("messages", store.messages(auth,id,80));
-        project.set("documents", store.documents(auth,id));
+        if (!"workspace".equals(view)) project.set("documents", store.documents(auth,id));
         return project;
+    }
+
+    @GetMapping("/{id}/documents")
+    ObjectNode documents(@RequestHeader("Authorization") String auth, @PathVariable String id) {
+        // Apply the same owner and pending-deletion checks as for the full project.
+        store.find(auth, id);
+        return obj().set("documents", store.documents(auth,id));
     }
 
     @PostMapping("/{id}/skill")

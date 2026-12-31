@@ -34,7 +34,9 @@ function harness(statuses, switchProject = false, onFetch = () => {}, { stallPol
       globalThis.init = config => { host = config; projectId = config.state.project.id;
         data = { context: { revision: 4 }, jobs: config.jobs }; refresh = async () => {}; };
       window.MaterialPilot =`);
-  vm.runInContext(readFileSync(resolve(__dirname, "../../server/static/word-export.js"), "utf8"), context);
+  for (const name of ["file-transfer.js", "word-export.js"]) {
+    vm.runInContext(readFileSync(resolve(__dirname, "../../server/static", name), "utf8"), context);
+  }
   vm.runInContext(source, context);
   host.jobs = jobs;
   context.init(host);

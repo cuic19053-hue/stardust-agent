@@ -1,7 +1,8 @@
 /* Version-bound local draft review. Results are private and rendered as text. */
 (() => {
   "use strict";
-  let host = null, generation = 0, timer = null, submitting = false;
+  let host = null, generation = 0, timer = null;
+  const submitting = new Set();
   let mountedProject = null;
   const terminal = new Set(["completed", "failed", "needs_review"]);
   const labels = { pending: "等待检查服务", running: "检查中", completed: "检查完成",
@@ -130,31 +131,51 @@
   }
 
   async function refresh(projectId, revision) {
-    const result = await host.api(`/api/projects/${projectId}/reviews`);
+    const result = await (host.read || host.api)(`/api/projects/${projectId}/reviews`);
     if (!current(projectId, revision)) return;
     render(result.items, result.current_fingerprint);
     const button = document.querySelector("#draftReviewBtn");
-    button.disabled = submitting || !result.current_fingerprint;
+    button.disabled = submitting.has(projectId) || !result.current_fingerprint;
+    const retry = document.querySelector("#retryDraftReviewStatus");
+    retry.hidden = true;
     document.querySelector("#draftReviewHint").textContent = result.unavailable_reason ||
       "检查时保存当前正文快照。结果用于修改参考，不会替换正文。";
     const active = result.items.some(run => !terminal.has(run.status));
     const settling = result.items.some(run => run.status === "completed" && run.billing?.status === "reserved");
     if (active || settling) {
       clearTimeout(timer);
-      timer = setTimeout(() => { void refresh(projectId, revision).catch(() => {}); }, active ? 2000 : 10000);
+      timer = setTimeout(() => void checkStatus(projectId, revision), active ? 2000 : 10000);
     }
     return result;
   }
 
+  async function checkStatus(projectId, revision, failures = 0) {
+    if (!current(projectId, revision)) return;
+    clearTimeout(timer);
+    const retry = document.querySelector("#retryDraftReviewStatus");
+    retry.hidden = true;
+    try {
+      await refresh(projectId, revision);
+    } catch {
+      if (!current(projectId, revision)) return;
+      document.querySelector("#draftReviewHint").textContent = "暂时无法读取检查状态，已有报告仍可查看。";
+      retry.hidden = false;
+      retry.onclick = () => checkStatus(projectId, revision);
+      if (failures < 2) timer = setTimeout(() => void checkStatus(projectId, revision, failures + 1), 2500 * (failures + 1));
+    }
+  }
+
   async function submit(projectId, revision, parentId = null) {
-    if (submitting || !current(projectId, revision)) return;
-    submitting = true;
-    document.querySelector("#draftReviewBtn").disabled = true;
+    if (submitting.has(projectId) || !current(projectId, revision)) return;
+    submitting.add(projectId);
+    const control = document.querySelector("#draftReviewBtn");
+    control.disabled = true;
+    control.textContent = "正在准备草稿检查…";
     clearTimeout(timer);
     try {
       await host.flushEdits();
       if (!current(projectId, revision)) return;
-      const inputs = await host.api(`/api/projects/${projectId}/reviews`);
+      const inputs = await (host.read || host.api)(`/api/projects/${projectId}/reviews`);
       if (!current(projectId, revision)) return;
       if (!inputs.current_fingerprint) throw new Error(inputs.unavailable_reason || "请先保存草稿");
       const mode = document.querySelector("#draftReviewModel").checked ? "model" : "rules";
@@ -175,11 +196,10 @@
     } catch (error) {
       if (current(projectId, revision)) host.toast(error.message, true);
     } finally {
-      submitting = false;
-      if (current(projectId, revision)) {
-        await refresh(projectId, revision).catch(() => {
-          document.querySelector("#draftReviewBtn").disabled = false;
-        });
+      submitting.delete(projectId);
+      if (current(projectId, generation)) {
+        control.textContent = "检查草稿";
+        await checkStatus(projectId, generation);
       }
     }
   }
@@ -193,20 +213,31 @@
     clearTimeout(timer);
     const panel = document.querySelector("#draftReviewPanel");
     panel.classList.add("hidden");
+    const control = document.querySelector("#draftReviewBtn");
+    control.disabled = true;
+    control.textContent = "检查草稿";
+    document.querySelector("#retryDraftReviewStatus").hidden = true;
     document.querySelector("#draftReviewResults").replaceChildren();
     if (!projectId || (host.state.project.state?.skill_id || "innovation-research") !== "innovation-research") return;
     try {
-      const capabilities = await host.api("/api/reviews/capabilities");
+      const capabilities = await (host.read || host.api)("/api/reviews/capabilities");
       if (!current(projectId, revision) || !capabilities.enabled) return;
       const model = document.querySelector("#draftReviewModel");
       model.disabled = capabilities.ai_available === false;
       if (model.disabled) model.checked = false;
       document.querySelector("#draftReviewModelLabel").textContent = capabilities.ai_label || "同时检查论证与事实依据（使用本地模型）";
       panel.classList.remove("hidden");
-      document.querySelector("#draftReviewBtn").onclick = () => submit(projectId, revision);
-      await refresh(projectId, revision);
+      document.querySelector("#draftReviewHint").textContent = "正在读取草稿检查记录…";
+      control.onclick = () => submit(projectId, revision);
+      await checkStatus(projectId, revision);
     } catch (error) {
-      if (current(projectId, revision)) panel.classList.add("hidden");
+      if (current(projectId, revision)) {
+        panel.classList.remove("hidden");
+        document.querySelector("#draftReviewHint").textContent = "暂时无法连接草稿检查服务。";
+        const retry = document.querySelector("#retryDraftReviewStatus");
+        retry.hidden = false;
+        retry.onclick = () => mount(config);
+      }
     }
   }
 

@@ -29,11 +29,13 @@ function workspace(shared = new Map(), owner = "local") {
     children = [];
     classList = { toggle() {} };
     listeners = {};
+    attributes = {};
     constructor(tag) { this.tag = tag; }
     get value() { return this.valueSet ?? (this.tag === "select" ? this.children[0]?.value ?? "" : ""); }
     set value(value) { this.valueSet = value; }
     get options() { return this.tag === "select" ? this.children : undefined; }
     addEventListener(event, listener) { this.listeners[event] = listener; }
+    setAttribute(name, value) { this.attributes[name] = value; }
     async decode() {}
     append(...children) { this.children.push(...children); }
     replaceChildren(...children) { this.children = children; }

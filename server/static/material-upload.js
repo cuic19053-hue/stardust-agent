@@ -1,7 +1,34 @@
 (() => {
   "use strict";
 
-  function create({ state, api }) {
+  function create({ state, api, observe = api }) {
+    let tusLoading;
+
+    function loadTusUpload() {
+      if (window.tus?.Upload) return Promise.resolve(window.tus.Upload);
+      tusLoading ??= new Promise((resolve, reject) => {
+        const script = document.createElement("script");
+        const failed = () => {
+          clearTimeout(timer);
+          script.remove();
+          reject(new Error("断点续传组件加载失败，请重新选择同一文件重试。"));
+        };
+        const timer = setTimeout(failed, 15000);
+        script.src = "/static/vendor/tus-js-client-4.3.1.js";
+        script.onload = () => {
+          if (!window.tus?.Upload) return failed();
+          clearTimeout(timer);
+          resolve(window.tus.Upload);
+        };
+        script.onerror = failed;
+        document.head.append(script);
+      }).catch(error => {
+        tusLoading = null;
+        throw error;
+      });
+      return tusLoading;
+    }
+
     function uploadLimitMB() {
       const bytes = Number(state.authConfig?.max_upload_bytes);
       return Math.floor((bytes > 0 ? Math.min(bytes, 50_000_000) : 50_000_000) / 1_000_000);
@@ -15,7 +42,7 @@
         : "";
     }
 
-    async function uploadFilesToCloud(fileList, kind, projectId = state.project.id, isLeader = false, reportProgress = () => {}, expectedPhoto) {
+    async function uploadFilesToCloud(fileList, kind, projectId = state.project.id, isLeader = false, reportProgress = () => {}, expectedPhoto, reportReceipt = () => {}) {
       if (!state.authClient || !state.authSession?.user?.id) {
         throw new Error("登录状态已失效，请重新登录后上传。");
       }
@@ -46,32 +73,69 @@
       }
 
       const documents = [];
-      for (const file of fileList) {
+      let recognition = Promise.resolve();
+      function record(index, item) {
+        documents[index] = item;
+        reportReceipt(index, item);
+      }
+
+      function failed(error, name, saved, registrationSent = false) {
+        const item = { document: saved || { original_name: name }, error: error?.message || "未收到上传结果。" };
+        if (saved) {
+          item.processing_status = "unknown";
+          item.error = `原文件已保存，识别进度待确认。${item.error}`;
+        } else if (registrationSent && !registrationRejected(error)) {
+          item.save_status = "unknown";
+        }
+        return item;
+      }
+
+      async function recognize(index, saved) {
+        try {
+          checkAccount();
+          record(index, { document: saved, processing_status: "running" });
+          const processed = await observe(`/api/documents/${saved.id}/process`, { method: "POST" },
+            120000, "未收到识别结果，请稍后核对材料状态。");
+          const item = documentReceipt(processed, saved.id);
+          if (!item || (!item.error && !["ready", "needs_review", "error"].includes(item.document.extraction_status)))
+            throw new Error("未收到该材料的处理结果。");
+          if (item.document.extraction_status === "error" && !item.error)
+            item.error = item.document.extraction_warning || "识别失败，请重试。";
+          record(index, item);
+        } catch (error) {
+          record(index, failed(error, saved.original_name, saved));
+        }
+      }
+
+      for (const [index, file] of fileList.entries()) {
         const extension = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
         const contentType = file.type || mimeByExtension[extension] || "application/octet-stream";
         const max = Math.min(state.authConfig?.max_upload_bytes || 50_000_000, 50_000_000);
         if (!mimeByExtension[extension] || (kind === "photo" && !extension.match(/^\.(png|jpe?g|webp)$/))) {
-          documents.push({ error: "暂不支持该文件格式。", document: { original_name: file.name } });
+          record(index, { error: "暂不支持该文件格式。", document: { original_name: file.name } });
           continue;
         }
         if (!file.size || file.size > max) {
-          documents.push({ error: `文件为空或超过 ${Math.floor(max / 1_000_000)} MB。`, document: { original_name: file.name } });
+          record(index, { error: `文件为空或超过 ${Math.floor(max / 1_000_000)} MB。`, document: { original_name: file.name } });
           continue;
         }
         let registrationSent = false;
         let saved;
         try {
           checkAccount();
+          const progress = message => reportProgress(`${index + 1}/${fileList.length} · ${message}`);
           const direct = state.authConfig?.direct_spring === true;
           const endpoint = !direct && state.authConfig?.storage_upload_endpoint;
           if (!direct && !endpoint && file.size > 4_000_000)
             throw new Error("大文件通道尚未启用，请联系管理员完成 Cloudflare 配置；不要反复重传。");
+          progress(`${file.name}：正在准备文件…`);
           const intent = await cloudUploadIntent(file, isLeader ? "leader-photo" : kind, projectId);
           checkAccount();
           if (!intent.uploaded) {
             if (endpoint) {
-              await uploadResumable(file, intent, contentType, endpoint, reportProgress);
+              await uploadResumable(file, intent, contentType, endpoint, progress);
             } else {
+              progress(`${file.name}：正在上传原文件…`);
               const bucket = state.authClient.storage.from("stardust-project-files");
               // The SDK's default Blob field has an empty name. Tomcat expects a named multipart part.
               const body = direct ? new FormData() : file;
@@ -92,9 +156,9 @@
             try { localStorage.setItem(intent.key, JSON.stringify(intent)); } catch {}
           }
           checkAccount();
-          reportProgress(`${file.name}：原文件已上传，正在登记…`);
+          progress(`${file.name}：原文件已上传，正在登记…`);
           registrationSent = true;
-          const registered = await api(`/api/projects/${projectId}/documents/from-storage`, {
+          const registered = await observe(`/api/projects/${projectId}/documents/from-storage`, {
             method: "POST",
             headers: { "Content-Type": "application/json", ...(isLeader && expectedPhoto
               ? { "X-Expected-Leader-Photo": expectedPhoto } : {}) },
@@ -107,32 +171,23 @@
               process_now: false,
               is_leader: isLeader,
             }),
-          });
+          }, 30000, "材料登记结果待确认。");
           saved = documentReceipt(registered, intent.documentId)?.document;
           if (!saved) throw new Error("未收到该材料的登记结果。");
           if (!saved.original_name) saved = { ...saved, original_name: file.name };
           // An acknowledged material survives parsing errors/timeouts and can be retried by ID.
           try { localStorage.removeItem(intent.key); } catch {}
           checkAccount();
-          reportProgress(`${file.name}：原文件已保存，正在提取文字…`);
-          const processed = await api(`/api/documents/${saved.id}/process`, { method: "POST" });
-          const item = documentReceipt(processed, saved.id);
-          if (!item || (!item.error && !["ready", "needs_review", "error"].includes(item.document.extraction_status)))
-            throw new Error("未收到该材料的处理结果。");
-          if (item.document.extraction_status === "error" && !item.error)
-            item.error = item.document.extraction_warning || "识别失败，请重试。";
-          documents.push(item);
+          record(index, { document: saved, processing_status: "queued" });
+          // At most one recognition per batch; upload and registration can continue independently.
+          const registeredDocument = saved;
+          recognition = recognition.then(() => recognize(index, registeredDocument));
         } catch (error) {
-          const item = { document: saved || { original_name: file.name }, error: error?.message || "未收到上传结果。" };
-          if (saved) {
-            item.processing_status = "unknown";
-            item.error = `原文件已保存，识别进度待确认。${item.error}`;
-          } else if (registrationSent && !registrationRejected(error)) {
-            item.save_status = "unknown";
-          }
-          documents.push(item);
+          record(index, failed(error, file.name, saved, registrationSent));
         }
       }
+      reportProgress("原文件上传阶段已结束，正在等待文字识别…");
+      await recognition;
       return { documents };
     }
 
@@ -175,15 +230,16 @@
     }
 
     async function uploadResumable(file, intent, contentType, endpoint, reportProgress = () => {}) {
-      if (!window.tus?.Upload) throw new Error("断点续传组件未加载，请刷新网页后重试。");
       const expectedUser = state.authSession.user.id;
       // Only accept our own dedicated route; never send a JWT to a supplied external URL.
       if (endpoint !== "/uploads/resumable") throw new Error("上传通道配置无效。");
+      reportProgress(`${file.name}：正在连接断点续传通道…`);
       const health = await fetch("/uploads/health", { cache: "no-store" });
       if (!health.ok || !(health.headers.get("content-type") || "").includes("application/json"))
         throw new Error("大文件通道暂不可用，请联系管理员检查 Worker 路由。");
+      const Upload = await loadTusUpload();
       await new Promise((resolve, reject) => {
-        const uploader = new window.tus.Upload(file, {
+        const uploader = new Upload(file, {
           endpoint,
           chunkSize: 6 * 1024 * 1024,
           retryDelays: [0, 1000, 3000, 5000, 10000],

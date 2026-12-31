@@ -10,13 +10,9 @@
     }
   }
 
-  async function fetchWordFile(url, { token, expectedDigest, controller = new AbortController() } = {}) {
+  async function fetchWordFile(url, { token, expectedDigest, controller = new AbortController(), onProgress } = {}) {
     const headers = token ? { Authorization: `Bearer ${token}` } : {};
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, 45000);
+    const watcher = window.FileTransfer.watch(controller, 45000);
     try {
       const response = await fetch(url, {
         headers, signal: controller.signal, cache: "no-store", mode: "same-origin", redirect: "error",
@@ -28,7 +24,8 @@
       const digest = response.headers?.get("Repr-Digest");
       if (expectedDigest && digest && digest !== expectedDigest)
         throw new WordDownloadError("云端已有更新的导出版本，请重新导出当前项目。", 409);
-      const blob = await response.blob();
+      const blob = await window.FileTransfer.read(response, watcher, onProgress);
+      watcher.stop();
       if (response.status === 206 || blob.type.split(";")[0] !== wordType || blob.size < 22)
         throw new WordDownloadError("收到的文件格式有误或内容不完整。");
       const signature = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
@@ -43,9 +40,9 @@
       return blob;
     } catch (error) {
       if (error instanceof WordDownloadError) throw error;
-      throw new WordDownloadError(timedOut ? "Word 下载超时。" : "Word 下载中断，请检查网络。");
+      throw new WordDownloadError(watcher.timedOut ? "Word 文件传输长时间没有进度。" : "Word 下载中断，请检查网络。");
     } finally {
-      clearTimeout(timer);
+      watcher.stop();
     }
   }
 
@@ -122,7 +119,15 @@
     async function downloadCurrent(isCurrent) {
       const { url, projectId, worker, digest, warnings } = pendingDownload;
       downloadController = new AbortController();
-      const options = { expectedDigest: digest, controller: downloadController };
+      for (const button of exportButtons()) if (button) button.textContent = "正在下载 Word…";
+      const options = {
+        expectedDigest: digest,
+        controller: downloadController,
+        onProgress(progress) {
+          if (!isCurrent()) return;
+          for (const button of exportButtons()) if (button) button.textContent = `正在下载 Word… ${progress}`;
+        },
+      };
       const blob = worker
         ? await fetchWordFile(url, { ...options, token: state.authSession?.access_token })
         : await fetchExportBlob(url, projectId, options);
@@ -229,11 +234,15 @@
       const attempt = attemptFor(projectId);
       const endpoint = `/api/projects/${encodeURIComponent(projectId)}/export`;
       if (!retry) pendingDownload = null;
-      for (const button of exportButtons()) {
-        if (!button) continue;
-        button.disabled = true;
-        button.textContent = retry ? "正在下载…" : attempt ? "正在检查…" : "正在生成…";
-      }
+      const showProgress = message => {
+        if (!isCurrentExport()) return;
+        for (const button of exportButtons()) {
+          if (!button) continue;
+          button.disabled = true;
+          button.textContent = message;
+        }
+      };
+      showProgress(retry ? "正在下载 Word…" : attempt ? "正在检查导出任务…" : "正在准备导出…");
       try {
         if (retry) {
           await downloadCurrent(isCurrentExport);
@@ -255,6 +264,7 @@
           throw new Error("材料任务服务尚未就绪，请稍后刷新项目。");
         if (!isCurrentExport()) return;
         if (!options.skipChatDrafts) {
+          showProgress("正在核对已保存的草稿…");
           const preview = await api(`/api/projects/${projectId}/chat-drafts`);
           if (!isCurrentExport()) return;
           if (preview.items.some(item => !item.already_saved)) {
@@ -274,13 +284,15 @@
         const requestId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
           byte => byte.toString(16).padStart(2, "0")).join("");
         if (worker) {
+          showProgress("正在提交 Word 导出任务…");
           await window.MaterialPilot.exportDocument({ allow_empty_draft: allowEmpty, idempotency_key: requestId },
             isCurrentExport,
             (url, warnings) => downloadWorkerResult(url, warnings, projectId, isCurrentExport),
-            entry => { if (isCurrentExport()) rememberAttempt(projectId, entry); });
+            entry => { if (isCurrentExport()) rememberAttempt(projectId, entry); }, showProgress);
           return;
         }
         rememberAttempt(projectId, { kind: "classic", id: requestId });
+        showProgress("正在生成 Word…");
         const result = await requestExport(endpoint, {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ allow_empty_draft: allowEmpty, request_id: requestId }),

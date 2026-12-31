@@ -3,6 +3,7 @@
 
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -1294,9 +1295,11 @@ def test_sensitive_endpoints_are_never_cached_or_echo_invalid_secrets(client, mo
     assert 'no-cache' in response.headers['cache-control']
     assert '/static/app.js?v=' in response.text
     assert '/static/app.css?v=' in response.text
-    for script in ('material-upload.js', 'draft-recovery.js', 'section-edits.js', 'fact-edits.js', 'word-export.js'):
+    scripts = re.findall(r'<template\b[^>]*\bdata-src="/static/([^"?]+)\?v=[a-f0-9]+"', response.text)
+    assert re.search(r'<script\b[^>]*\bsrc="/static/auth-entry\.js\?v=[a-f0-9]+"', response.text)
+    for script in ('file-transfer.js', 'material-upload.js', 'draft-recovery.js', 'section-edits.js', 'fact-edits.js', 'word-export.js'):
         assert '/static/' + script + '?v=' in response.text
-        assert response.text.index('/static/' + script) < response.text.index('/static/app.js')
+        assert scripts.index(script) < scripts.index('app.js')
     body = client.get('/api/ping').json()
     assert body['status'] == 'ok'
     assert body.get('layout_rev') == 3  # 发版标记，用于部署后核对线上版本
